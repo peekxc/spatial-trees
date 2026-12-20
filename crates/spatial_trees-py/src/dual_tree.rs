@@ -5,9 +5,12 @@ use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2}
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use spatial_trees_core::{
-    GeneralMetric, Precomputed, TraversalConfig, TraversalOrder, TraversalStats, dual_tree_knn,
-    dual_tree_mst, dual_tree_mutual_reachability_mst, dual_tree_radius, prim_mst_coords,
-    prim_mst_precomputed,
+    CauchyKernel, CentroidSummary, ConstantScalarModel, ConstantVectorModel, DualKernelConfig,
+    DualKernelStats, GaussianKernel, GeneralMetric, InverseDistanceKernel, InverseSquareKernel,
+    LaplaceKernel, LinearScalarModel, LinearVectorModel, LogarithmicKernel, Matern32Kernel,
+    Precomputed, QuadTree, ScalarCauchyKernel, TraversalConfig, TraversalOrder, TraversalStats,
+    dual_tree_knn, dual_tree_mst, dual_tree_mutual_reachability_mst, dual_tree_radius,
+    evaluate_dual_kernel_sum, prim_mst_coords, prim_mst_precomputed,
 };
 
 use crate::covertree::PyCoverTree;
@@ -408,6 +411,256 @@ pub fn prim_condensed_mst<'py>(
         })
         .map_err(to_py_err)?;
     mst_to_py(py, res)
+}
+
+type DualKernelStatsTuple = (u64, u64, u64, StatsTuple);
+type DualKernelVecReturn<'py> = (Bound<'py, PyArray2<f64>>, DualKernelStatsTuple);
+type DualKernelScalarReturn<'py> = (Bound<'py, PyArray1<f64>>, DualKernelStatsTuple);
+type DualKernelSpec = (String, u8, f64, f64);
+type DualKernelTravTuple = (String, bool, bool, usize);
+
+fn dual_kernel_stats_to_tuple(s: DualKernelStats) -> DualKernelStatsTuple {
+    (
+        s.p2p_evals,
+        s.m2l_evals,
+        s.m2p_evals,
+        stats_to_tuple(s.traversal),
+    )
+}
+
+fn build_dual_kernel_config(theta: f64, trav: DualKernelTravTuple) -> PyResult<DualKernelConfig> {
+    let (traversal, pruning, exclude_self, m2p_threshold) = trav;
+    let order = TraversalOrder::from_name(&traversal).map_err(to_py_err)?;
+    let cfg = DualKernelConfig {
+        theta,
+        order,
+        pruning,
+        exclude_self,
+        m2p_threshold,
+    };
+    cfg.validate().map_err(to_py_err)?;
+    Ok(cfg)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_dual_vector_kernel(
+    q_tree: &QuadTree,
+    r_tree: &QuadTree,
+    sources: &[f64],
+    kernel: &str,
+    order: u8,
+    param: f64,
+    cfg: DualKernelConfig,
+) -> Result<(Vec<[f64; 2]>, DualKernelStats), spatial_trees_core::TreeError> {
+    match (kernel, order) {
+        ("inverse_square", 0) => {
+            evaluate_dual_kernel_sum::<CentroidSummary, ConstantVectorModel, _>(
+                q_tree,
+                r_tree,
+                sources,
+                &InverseSquareKernel::new(param),
+                cfg,
+            )
+        }
+        ("inverse_square", 1) => evaluate_dual_kernel_sum::<CentroidSummary, LinearVectorModel, _>(
+            q_tree,
+            r_tree,
+            sources,
+            &InverseSquareKernel::new(param),
+            cfg,
+        ),
+        ("inverse_distance", 0) => {
+            evaluate_dual_kernel_sum::<CentroidSummary, ConstantVectorModel, _>(
+                q_tree,
+                r_tree,
+                sources,
+                &InverseDistanceKernel::new(param),
+                cfg,
+            )
+        }
+        ("inverse_distance", 1) => {
+            evaluate_dual_kernel_sum::<CentroidSummary, LinearVectorModel, _>(
+                q_tree,
+                r_tree,
+                sources,
+                &InverseDistanceKernel::new(param),
+                cfg,
+            )
+        }
+        ("cauchy", 0) => evaluate_dual_kernel_sum::<CentroidSummary, ConstantVectorModel, _>(
+            q_tree,
+            r_tree,
+            sources,
+            &CauchyKernel::new(param),
+            cfg,
+        ),
+        ("cauchy", 1) => evaluate_dual_kernel_sum::<CentroidSummary, LinearVectorModel, _>(
+            q_tree,
+            r_tree,
+            sources,
+            &CauchyKernel::new(param),
+            cfg,
+        ),
+        _ => Err(spatial_trees_core::TreeError::InvalidParameter(format!(
+            "unsupported dual-tree vector kernel/order pair ({kernel:?}, {order})"
+        ))),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_dual_scalar_kernel(
+    q_tree: &QuadTree,
+    r_tree: &QuadTree,
+    sources: &[f64],
+    kernel: &str,
+    order: u8,
+    param: f64,
+    cfg: DualKernelConfig,
+) -> Result<(Vec<f64>, DualKernelStats), spatial_trees_core::TreeError> {
+    match (kernel, order) {
+        ("gaussian", 0) => evaluate_dual_kernel_sum::<CentroidSummary, ConstantScalarModel, _>(
+            q_tree,
+            r_tree,
+            sources,
+            &GaussianKernel::new(param),
+            cfg,
+        ),
+        ("gaussian", 1) => evaluate_dual_kernel_sum::<CentroidSummary, LinearScalarModel, _>(
+            q_tree,
+            r_tree,
+            sources,
+            &GaussianKernel::new(param),
+            cfg,
+        ),
+        ("logarithmic", 0) => evaluate_dual_kernel_sum::<CentroidSummary, ConstantScalarModel, _>(
+            q_tree,
+            r_tree,
+            sources,
+            &LogarithmicKernel::new(param),
+            cfg,
+        ),
+        ("logarithmic", 1) => evaluate_dual_kernel_sum::<CentroidSummary, LinearScalarModel, _>(
+            q_tree,
+            r_tree,
+            sources,
+            &LogarithmicKernel::new(param),
+            cfg,
+        ),
+        ("laplace", 0) => evaluate_dual_kernel_sum::<CentroidSummary, ConstantScalarModel, _>(
+            q_tree,
+            r_tree,
+            sources,
+            &LaplaceKernel::new(param),
+            cfg,
+        ),
+        ("laplace", 1) => evaluate_dual_kernel_sum::<CentroidSummary, LinearScalarModel, _>(
+            q_tree,
+            r_tree,
+            sources,
+            &LaplaceKernel::new(param),
+            cfg,
+        ),
+        ("scalar_cauchy", 0) => {
+            evaluate_dual_kernel_sum::<CentroidSummary, ConstantScalarModel, _>(
+                q_tree,
+                r_tree,
+                sources,
+                &ScalarCauchyKernel::new(param),
+                cfg,
+            )
+        }
+        ("scalar_cauchy", 1) => evaluate_dual_kernel_sum::<CentroidSummary, LinearScalarModel, _>(
+            q_tree,
+            r_tree,
+            sources,
+            &ScalarCauchyKernel::new(param),
+            cfg,
+        ),
+        ("matern32", 0) => evaluate_dual_kernel_sum::<CentroidSummary, ConstantScalarModel, _>(
+            q_tree,
+            r_tree,
+            sources,
+            &Matern32Kernel::new(param),
+            cfg,
+        ),
+        ("matern32", 1) => evaluate_dual_kernel_sum::<CentroidSummary, LinearScalarModel, _>(
+            q_tree,
+            r_tree,
+            sources,
+            &Matern32Kernel::new(param),
+            cfg,
+        ),
+        _ => Err(spatial_trees_core::TreeError::InvalidParameter(format!(
+            "unsupported dual-tree scalar kernel/order pair ({kernel:?}, {order})"
+        ))),
+    }
+}
+
+#[pyfunction]
+pub fn dual_quadtree_kernel_sum_vector<'py>(
+    py: Python<'py>,
+    query_tree: &PyQuadTree,
+    ref_tree: &PyQuadTree,
+    sources: PyReadonlyArray1<'py, f64>,
+    kernel_cfg: DualKernelSpec,
+    trav_cfg: DualKernelTravTuple,
+) -> PyResult<DualKernelVecReturn<'py>> {
+    let (kernel_name, order, theta, param) = kernel_cfg;
+    let cfg = build_dual_kernel_config(theta, trav_cfg)?;
+    let s_vals = sources.as_slice()?.to_vec();
+    let (vecs, stats) = py
+        .allow_threads(|| {
+            dispatch_dual_vector_kernel(
+                &query_tree.inner,
+                &ref_tree.inner,
+                &s_vals,
+                &kernel_name,
+                order,
+                param,
+                cfg,
+            )
+        })
+        .map_err(to_py_err)?;
+    let m = vecs.len();
+    let mut flat = Vec::with_capacity(m * 2);
+    for [fx, fy] in vecs {
+        flat.push(fx);
+        flat.push(fy);
+    }
+    let arr =
+        Array2::from_shape_vec((m, 2), flat).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    Ok((arr.into_pyarray(py), dual_kernel_stats_to_tuple(stats)))
+}
+
+#[pyfunction]
+pub fn dual_quadtree_kernel_sum_scalar<'py>(
+    py: Python<'py>,
+    query_tree: &PyQuadTree,
+    ref_tree: &PyQuadTree,
+    sources: PyReadonlyArray1<'py, f64>,
+    kernel_cfg: DualKernelSpec,
+    trav_cfg: DualKernelTravTuple,
+) -> PyResult<DualKernelScalarReturn<'py>> {
+    let (kernel_name, order, theta, param) = kernel_cfg;
+    let cfg = build_dual_kernel_config(theta, trav_cfg)?;
+    let s_vals = sources.as_slice()?.to_vec();
+    let (vals, stats) = py
+        .allow_threads(|| {
+            dispatch_dual_scalar_kernel(
+                &query_tree.inner,
+                &ref_tree.inner,
+                &s_vals,
+                &kernel_name,
+                order,
+                param,
+                cfg,
+            )
+        })
+        .map_err(to_py_err)?;
+    Ok((
+        PyArray1::from_vec(py, vals),
+        dual_kernel_stats_to_tuple(stats),
+    ))
 }
 
 fn mst_to_py<'py>(py: Python<'py>, res: spatial_trees_core::MstResult) -> PyResult<MstReturn<'py>> {

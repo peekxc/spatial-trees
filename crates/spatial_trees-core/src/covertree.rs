@@ -13,6 +13,7 @@ use ndarray::ArrayView2;
 
 use crate::inspect::CoverTreeStructure;
 use crate::metrics::{GeneralMetric, Precomputed};
+use crate::parallel::{build_csr_with_scratch, fill_knn_with_scratch, map_with_scratch};
 use crate::tree::MetricTree;
 use crate::types::{
     CsrGraph, Distance, KnnResult, NULL_NODE, NodeId, PointId, TreeError, ensure_all_finite,
@@ -657,24 +658,29 @@ impl CoverTree {
         }
 
         let approx = 1.0 + eps;
-        let mut indices = Vec::with_capacity(num_queries * k_eff);
-        let mut distances = Vec::with_capacity(num_queries * k_eff);
-        let mut best: BinaryHeap<MaxNeighbor> = BinaryHeap::with_capacity(k_eff + 1);
-        let mut pq: BinaryHeap<MinNodeCand> = BinaryHeap::with_capacity(64);
-        let mut row = Vec::with_capacity(k_eff);
-
-        for qi in 0..num_queries {
-            let q = &q_coords[qi * self.dim..(qi + 1) * self.dim];
-            self.knn_single(q, k_eff, approx, &mut best, &mut pq);
-            row.clear();
-            while let Some(item) = best.pop() {
-                row.push(item);
-            }
-            for item in row.iter().rev() {
-                indices.push(item.id);
-                distances.push(item.dist);
-            }
-        }
+        let (indices, distances) = fill_knn_with_scratch(
+            num_queries,
+            k_eff,
+            || {
+                (
+                    BinaryHeap::<MaxNeighbor>::with_capacity(k_eff + 1),
+                    BinaryHeap::<MinNodeCand>::with_capacity(64),
+                    Vec::<MaxNeighbor>::with_capacity(k_eff),
+                )
+            },
+            |(best, pq, row), qi, idx_row, dist_row| {
+                let q = &q_coords[qi * self.dim..(qi + 1) * self.dim];
+                self.knn_single(q, k_eff, approx, best, pq);
+                row.clear();
+                while let Some(item) = best.pop() {
+                    row.push(item);
+                }
+                for (slot, item) in row.iter().rev().enumerate() {
+                    idx_row[slot] = item.id;
+                    dist_row[slot] = item.dist;
+                }
+            },
+        );
 
         Ok(KnnResult {
             num_queries,
@@ -714,12 +720,14 @@ impl CoverTree {
             return Ok(vec![0; num_queries]);
         }
 
-        let mut counts = Vec::with_capacity(num_queries);
-        let mut stack = Vec::with_capacity(64);
-        for qi in 0..num_queries {
-            let q = &q_coords[qi * self.dim..(qi + 1) * self.dim];
-            counts.push(self.count_radius_single(q, radius, &mut stack));
-        }
+        let counts = map_with_scratch(
+            num_queries,
+            || Vec::<(NodeId, Distance)>::with_capacity(64),
+            |stack, qi| {
+                let q = &q_coords[qi * self.dim..(qi + 1) * self.dim];
+                self.count_radius_single(q, radius, stack)
+            },
+        );
         Ok(counts)
     }
 
@@ -753,30 +761,14 @@ impl CoverTree {
             return Ok(CsrGraph::empty(num_queries));
         }
 
-        let mut indptr = Vec::with_capacity(num_queries + 1);
-        indptr.push(0);
-        let mut indices = Vec::new();
-        let mut data = Vec::new();
-        let mut stack = Vec::with_capacity(64);
-        let mut hits = Vec::new();
-
-        for qi in 0..num_queries {
-            let q = &q_coords[qi * self.dim..(qi + 1) * self.dim];
-            hits.clear();
-            self.radius_single(q, radius, &mut stack, &mut hits);
-            hits.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-            for &(d, id) in &hits {
-                indices.push(id);
-                data.push(d);
-            }
-            indptr.push(indices.len());
-        }
-
-        Ok(CsrGraph {
-            indptr,
-            indices,
-            data,
-        })
+        Ok(build_csr_with_scratch(
+            num_queries,
+            || Vec::<(NodeId, Distance)>::with_capacity(64),
+            |stack, qi, hits| {
+                let q = &q_coords[qi * self.dim..(qi + 1) * self.dim];
+                self.radius_single(q, radius, stack, hits);
+            },
+        ))
     }
 
     /// Exports a read-only structural snapshot of the logical cover hierarchy for visualization.

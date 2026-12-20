@@ -118,6 +118,7 @@ print(f"points inside [-0.5, 0.5]^3: {len(hits)}")
 |---|---|---|
 | Exact or $(1 + \varepsilon)$ $k$-NN | Single-tree search | `tree.query_knn(queries, k, eps=0.0)` |
 | Self / all-pairs $k$-NN | Dual-tree or WSPD search | [dual_knn][spatial_trees.dual_tree.dual_knn] / [Wspd.all_nearest_neighbors][spatial_trees.wspd.Wspd.all_nearest_neighbors] |
+| High-D approximate $k$-NN | NN-Descent graph & beam search | [NNDescent](nn_descent.md) / [nn_descent][spatial_trees.nn_descent.nn_descent] |
 | Radius neighbor counts | Exact ball count | `tree.count_radius(queries, radius)` |
 | $\varepsilon$-ball neighbor graph | CSR adjacency graph | `tree.query_radius` / [dual_radius_graph][spatial_trees.dual_tree.dual_radius_graph] |
 | Axis-aligned box range | Orthogonal window | `KdTree.query_box` / `SplitTree.query_box` / `QuadTree.query_box` / `SpatialBTree.query_box` |

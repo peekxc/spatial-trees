@@ -10,8 +10,13 @@ description.workspace = true
 [lib]
 bench = false
 
+[features]
+default = []
+parallel = ["dep:rayon"]
+
 [dependencies]
 ndarray = "0.16"
+rayon = { version = "1.10", optional = true }
 
 [dev-dependencies]
 divan = "0.1"

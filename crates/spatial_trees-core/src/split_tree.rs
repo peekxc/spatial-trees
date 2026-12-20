@@ -14,6 +14,7 @@ use ndarray::ArrayView2;
 use crate::bounds::AabbView;
 use crate::inspect::SplitTreeStructure;
 use crate::metrics::{LpMetric, Metric};
+use crate::parallel::{build_csr_with_scratch, fill_knn_with_scratch, map_with_scratch};
 use crate::tree::MetricTree;
 use crate::types::{
     CsrGraph, Distance, KnnResult, NULL_NODE, NodeId, PointId, TreeError, ensure_all_finite,
@@ -468,99 +469,103 @@ impl<M: Metric> SplitTree<M> {
             });
         }
         let k_eff = k.min(self.n_points);
-        let mut indices = Vec::with_capacity(num_queries * k_eff);
-        let mut distances = Vec::with_capacity(num_queries * k_eff);
-        if num_queries == 0 || k_eff == 0 {
-            return Ok(KnnResult {
-                num_queries,
-                k: k_eff,
-                indices,
-                distances,
-            });
-        }
-
-        let mut q_buf = vec![0.0_f64; self.dim];
-        let mut heap: BinaryHeap<Neighbor> = BinaryHeap::with_capacity(k_eff + 1);
-        let mut stack: Vec<(NodeId, f64)> = Vec::with_capacity(self.height as usize * 2 + 16);
-        let mut sorted: Vec<Neighbor> = Vec::with_capacity(k_eff);
-
+        let mut q_coords = Vec::with_capacity(num_queries * self.dim);
         for row in queries.rows() {
-            for (d, &v) in row.iter().enumerate() {
+            for &v in row {
                 if !v.is_finite() {
                     return Err(TreeError::NonFiniteValue(
                         "queries contains non-finite values".to_string(),
                     ));
                 }
-                q_buf[d] = v;
-            }
-            heap.clear();
-            stack.clear();
-            let root_lb = self.metric.min_dist_point_aabb(&q_buf, self.node_aabb(0));
-            stack.push((0, root_lb));
-            let inv_one_plus_eps = 1.0 / (1.0 + eps);
-
-            while let Some((nid, lb)) = stack.pop() {
-                if heap.len() == k_eff {
-                    let worst = heap.peek().map_or(f64::INFINITY, |n| n.dist);
-                    if lb > worst * inv_one_plus_eps {
-                        continue;
-                    }
-                }
-                let node = self.nodes[nid as usize];
-                if node.is_leaf() {
-                    for pos in node.points_begin as usize..node.points_end as usize {
-                        let dist = self.metric.distance(&q_buf, self.coord_at_pos(pos));
-                        let cand = Neighbor {
-                            dist,
-                            id: self.order[pos],
-                        };
-                        if heap.len() < k_eff {
-                            heap.push(cand);
-                        } else if let Some(&top) = heap.peek()
-                            && cand < top
-                        {
-                            heap.pop();
-                            heap.push(cand);
-                        }
-                    }
-                    continue;
-                }
-                let l_lb = self
-                    .metric
-                    .min_dist_point_aabb(&q_buf, self.node_aabb(node.left));
-                let r_lb = self
-                    .metric
-                    .min_dist_point_aabb(&q_buf, self.node_aabb(node.right));
-                let cutoff = if heap.len() == k_eff {
-                    heap.peek().map_or(f64::INFINITY, |n| n.dist) * inv_one_plus_eps
-                } else {
-                    f64::INFINITY
-                };
-                if l_lb <= r_lb {
-                    if r_lb <= cutoff {
-                        stack.push((node.right, r_lb));
-                    }
-                    if l_lb <= cutoff {
-                        stack.push((node.left, l_lb));
-                    }
-                } else {
-                    if l_lb <= cutoff {
-                        stack.push((node.left, l_lb));
-                    }
-                    if r_lb <= cutoff {
-                        stack.push((node.right, r_lb));
-                    }
-                }
-            }
-
-            sorted.clear();
-            sorted.extend(heap.drain());
-            sorted.sort_unstable();
-            for nb in &sorted {
-                indices.push(nb.id);
-                distances.push(nb.dist);
+                q_coords.push(v);
             }
         }
+        if num_queries == 0 || k_eff == 0 {
+            return Ok(KnnResult::empty(num_queries, k_eff));
+        }
+
+        let inv_one_plus_eps = 1.0 / (1.0 + eps);
+        let stack_cap = self.height as usize * 2 + 16;
+        let (indices, distances) = fill_knn_with_scratch(
+            num_queries,
+            k_eff,
+            || {
+                (
+                    BinaryHeap::<Neighbor>::with_capacity(k_eff + 1),
+                    Vec::<(NodeId, f64)>::with_capacity(stack_cap),
+                    Vec::<Neighbor>::with_capacity(k_eff),
+                )
+            },
+            |(heap, stack, sorted), qi, idx_row, dist_row| {
+                let q = &q_coords[qi * self.dim..(qi + 1) * self.dim];
+                heap.clear();
+                stack.clear();
+                let root_lb = self.metric.min_dist_point_aabb(q, self.node_aabb(0));
+                stack.push((0, root_lb));
+
+                while let Some((nid, lb)) = stack.pop() {
+                    if heap.len() == k_eff {
+                        let worst = heap.peek().map_or(f64::INFINITY, |n| n.dist);
+                        if lb > worst * inv_one_plus_eps {
+                            continue;
+                        }
+                    }
+                    let node = self.nodes[nid as usize];
+                    if node.is_leaf() {
+                        for pos in node.points_begin as usize..node.points_end as usize {
+                            let dist = self.metric.distance(q, self.coord_at_pos(pos));
+                            let cand = Neighbor {
+                                dist,
+                                id: self.order[pos],
+                            };
+                            if heap.len() < k_eff {
+                                heap.push(cand);
+                            } else if let Some(&top) = heap.peek()
+                                && cand < top
+                            {
+                                heap.pop();
+                                heap.push(cand);
+                            }
+                        }
+                        continue;
+                    }
+                    let l_lb = self
+                        .metric
+                        .min_dist_point_aabb(q, self.node_aabb(node.left));
+                    let r_lb = self
+                        .metric
+                        .min_dist_point_aabb(q, self.node_aabb(node.right));
+                    let cutoff = if heap.len() == k_eff {
+                        heap.peek().map_or(f64::INFINITY, |n| n.dist) * inv_one_plus_eps
+                    } else {
+                        f64::INFINITY
+                    };
+                    if l_lb <= r_lb {
+                        if r_lb <= cutoff {
+                            stack.push((node.right, r_lb));
+                        }
+                        if l_lb <= cutoff {
+                            stack.push((node.left, l_lb));
+                        }
+                    } else {
+                        if l_lb <= cutoff {
+                            stack.push((node.left, l_lb));
+                        }
+                        if r_lb <= cutoff {
+                            stack.push((node.right, r_lb));
+                        }
+                    }
+                }
+
+                sorted.clear();
+                sorted.extend(heap.drain());
+                sorted.sort_unstable();
+                for (slot, nb) in sorted.iter().enumerate() {
+                    idx_row[slot] = nb.id;
+                    dist_row[slot] = nb.dist;
+                }
+            },
+        );
 
         Ok(KnnResult {
             num_queries,
@@ -588,76 +593,58 @@ impl<M: Metric> SplitTree<M> {
                 actual: q_dim,
             });
         }
-        let mut indptr = Vec::with_capacity(num_queries + 1);
-        indptr.push(0);
-        let mut indices = Vec::new();
-        let mut data = Vec::new();
-        if self.nodes.is_empty() || num_queries == 0 {
-            indptr.resize(num_queries + 1, 0);
-            return Ok(CsrGraph {
-                indptr,
-                indices,
-                data,
-            });
-        }
-
-        let mut q_buf = vec![0.0_f64; self.dim];
-        let mut stack: Vec<NodeId> = Vec::with_capacity(self.height as usize * 2 + 16);
-        let mut row_hits: Vec<Neighbor> = Vec::new();
+        let mut q_coords = Vec::with_capacity(num_queries * self.dim);
         for row in queries.rows() {
-            for (d, &v) in row.iter().enumerate() {
+            for &v in row {
                 if !v.is_finite() {
                     return Err(TreeError::NonFiniteValue(
                         "queries contains non-finite values".to_string(),
                     ));
                 }
-                q_buf[d] = v;
+                q_coords.push(v);
             }
-            row_hits.clear();
-            stack.clear();
-            stack.push(0);
-            while let Some(nid) = stack.pop() {
-                let aabb = self.node_aabb(nid);
-                if self.metric.min_dist_point_aabb(&q_buf, aabb) > radius {
-                    continue;
-                }
-                let node = self.nodes[nid as usize];
-                if self.metric.max_dist_point_aabb(&q_buf, aabb) <= radius {
-                    for pos in node.points_begin as usize..node.points_end as usize {
-                        row_hits.push(Neighbor {
-                            dist: self.metric.distance(&q_buf, self.coord_at_pos(pos)),
-                            id: self.order[pos],
-                        });
-                    }
-                    continue;
-                }
-                if node.is_leaf() {
-                    for pos in node.points_begin as usize..node.points_end as usize {
-                        let dist = self.metric.distance(&q_buf, self.coord_at_pos(pos));
-                        if dist <= radius {
-                            row_hits.push(Neighbor {
-                                dist,
-                                id: self.order[pos],
-                            });
-                        }
-                    }
-                } else {
-                    stack.push(node.right);
-                    stack.push(node.left);
-                }
-            }
-            row_hits.sort_unstable();
-            for nb in &row_hits {
-                indices.push(nb.id);
-                data.push(nb.dist);
-            }
-            indptr.push(indices.len());
         }
-        Ok(CsrGraph {
-            indptr,
-            indices,
-            data,
-        })
+        if self.nodes.is_empty() || num_queries == 0 {
+            return Ok(CsrGraph::empty(num_queries));
+        }
+
+        let stack_cap = self.height as usize * 2 + 16;
+        Ok(build_csr_with_scratch(
+            num_queries,
+            || Vec::<NodeId>::with_capacity(stack_cap),
+            |stack, qi, row_hits| {
+                let q = &q_coords[qi * self.dim..(qi + 1) * self.dim];
+                stack.clear();
+                stack.push(0);
+                while let Some(nid) = stack.pop() {
+                    let aabb = self.node_aabb(nid);
+                    if self.metric.min_dist_point_aabb(q, aabb) > radius {
+                        continue;
+                    }
+                    let node = self.nodes[nid as usize];
+                    if self.metric.max_dist_point_aabb(q, aabb) <= radius {
+                        for pos in node.points_begin as usize..node.points_end as usize {
+                            row_hits.push((
+                                self.metric.distance(q, self.coord_at_pos(pos)),
+                                self.order[pos],
+                            ));
+                        }
+                        continue;
+                    }
+                    if node.is_leaf() {
+                        for pos in node.points_begin as usize..node.points_end as usize {
+                            let dist = self.metric.distance(q, self.coord_at_pos(pos));
+                            if dist <= radius {
+                                row_hits.push((dist, self.order[pos]));
+                            }
+                        }
+                    } else {
+                        stack.push(node.right);
+                        stack.push(node.left);
+                    }
+                }
+            },
+        ))
     }
 
     /// Counts reference points within closed metric ball `radius` for each query row.
@@ -678,48 +665,54 @@ impl<M: Metric> SplitTree<M> {
                 actual: q_dim,
             });
         }
-        if self.nodes.is_empty() || num_queries == 0 {
-            return Ok(vec![0; num_queries]);
-        }
-
-        let mut counts = Vec::with_capacity(num_queries);
-        let mut q_buf = vec![0.0_f64; self.dim];
-        let mut stack: Vec<NodeId> = Vec::with_capacity(self.height as usize * 2 + 16);
+        let mut q_coords = Vec::with_capacity(num_queries * self.dim);
         for row in queries.rows() {
-            for (d, &v) in row.iter().enumerate() {
+            for &v in row {
                 if !v.is_finite() {
                     return Err(TreeError::NonFiniteValue(
                         "queries contains non-finite values".to_string(),
                     ));
                 }
-                q_buf[d] = v;
+                q_coords.push(v);
             }
-            let mut cnt = 0usize;
-            stack.clear();
-            stack.push(0);
-            while let Some(nid) = stack.pop() {
-                let aabb = self.node_aabb(nid);
-                if self.metric.min_dist_point_aabb(&q_buf, aabb) > radius {
-                    continue;
-                }
-                let node = self.nodes[nid as usize];
-                if self.metric.max_dist_point_aabb(&q_buf, aabb) <= radius {
-                    cnt += (node.points_end - node.points_begin) as usize;
-                    continue;
-                }
-                if node.is_leaf() {
-                    for pos in node.points_begin as usize..node.points_end as usize {
-                        if self.metric.distance(&q_buf, self.coord_at_pos(pos)) <= radius {
-                            cnt += 1;
-                        }
-                    }
-                } else {
-                    stack.push(node.right);
-                    stack.push(node.left);
-                }
-            }
-            counts.push(cnt);
         }
+        if self.nodes.is_empty() || num_queries == 0 {
+            return Ok(vec![0; num_queries]);
+        }
+
+        let stack_cap = self.height as usize * 2 + 16;
+        let counts = map_with_scratch(
+            num_queries,
+            || Vec::<NodeId>::with_capacity(stack_cap),
+            |stack, qi| {
+                let q = &q_coords[qi * self.dim..(qi + 1) * self.dim];
+                let mut cnt = 0usize;
+                stack.clear();
+                stack.push(0);
+                while let Some(nid) = stack.pop() {
+                    let aabb = self.node_aabb(nid);
+                    if self.metric.min_dist_point_aabb(q, aabb) > radius {
+                        continue;
+                    }
+                    let node = self.nodes[nid as usize];
+                    if self.metric.max_dist_point_aabb(q, aabb) <= radius {
+                        cnt += (node.points_end - node.points_begin) as usize;
+                        continue;
+                    }
+                    if node.is_leaf() {
+                        for pos in node.points_begin as usize..node.points_end as usize {
+                            if self.metric.distance(q, self.coord_at_pos(pos)) <= radius {
+                                cnt += 1;
+                            }
+                        }
+                    } else {
+                        stack.push(node.right);
+                        stack.push(node.left);
+                    }
+                }
+                cnt
+            },
+        );
         Ok(counts)
     }
 

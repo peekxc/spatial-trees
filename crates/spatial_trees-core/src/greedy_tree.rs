@@ -14,6 +14,7 @@ use ndarray::ArrayView2;
 
 use crate::inspect::GreedyTreeStructure;
 use crate::metrics::{GeneralMetric, Precomputed};
+use crate::parallel::{build_csr_with_scratch, fill_knn_with_scratch, map_with_scratch};
 use crate::tree::MetricTree;
 use crate::types::{
     CsrGraph, Distance, KnnResult, NULL_NODE, NodeId, PointId, TreeError, ensure_all_finite,
@@ -383,67 +384,76 @@ impl GreedyTree {
         }
 
         let approx_factor = 1.0 + eps;
-        let mut indices = Vec::with_capacity(num_queries * k_eff);
-        let mut distances = Vec::with_capacity(num_queries * k_eff);
-        let mut knn_heap: BinaryHeap<MaxNeighbor> = BinaryHeap::with_capacity(k_eff + 1);
-        let mut pq: BinaryHeap<MinNodeEntry> = BinaryHeap::new();
+        let (indices, distances) = fill_knn_with_scratch(
+            num_queries,
+            k_eff,
+            || {
+                (
+                    BinaryHeap::<MaxNeighbor>::with_capacity(k_eff + 1),
+                    BinaryHeap::<MinNodeEntry>::new(),
+                    Vec::<MaxNeighbor>::with_capacity(k_eff),
+                )
+            },
+            |(knn_heap, pq, sorted), qi, idx_row, dist_row| {
+                let q = &q_coords[qi * self.dim..(qi + 1) * self.dim];
+                knn_heap.clear();
+                pq.clear();
 
-        for qi in 0..num_queries {
-            let q = &q_coords[qi * self.dim..(qi + 1) * self.dim];
-            knn_heap.clear();
-            pq.clear();
+                let root = self.nodes[0];
+                let root_cd = self.dist_to_query(root.center, q);
+                pq.push(MinNodeEntry {
+                    lb: (root_cd - root.radius).max(0.0),
+                    center_dist: root_cd,
+                    node: 0,
+                });
 
-            let root = self.nodes[0];
-            let root_cd = self.dist_to_query(root.center, q);
-            pq.push(MinNodeEntry {
-                lb: (root_cd - root.radius).max(0.0),
-                center_dist: root_cd,
-                node: 0,
-            });
+                while let Some(top) = pq.pop() {
+                    let bound = if knn_heap.len() == k_eff {
+                        knn_heap.peek().map_or(f64::INFINITY, |h| h.dist)
+                    } else {
+                        f64::INFINITY
+                    };
+                    if top.lb * approx_factor > bound {
+                        break;
+                    }
+                    let node = self.nodes[top.node as usize];
+                    if node.is_leaf() {
+                        push_knn(knn_heap, k_eff, top.center_dist, node.center);
+                        continue;
+                    }
+                    // Left child shares `node.center`, so we reuse `top.center_dist` with 0 distance calls!
+                    let left = self.nodes[node.left as usize];
+                    let lb_l = (top.center_dist - left.radius).max(0.0);
+                    if lb_l * approx_factor <= bound {
+                        pq.push(MinNodeEntry {
+                            lb: lb_l,
+                            center_dist: top.center_dist,
+                            node: node.left,
+                        });
+                    }
+                    let right = self.nodes[node.right as usize];
+                    let rd = self.dist_to_query(right.center, q);
+                    let lb_r = (rd - right.radius).max(0.0);
+                    if lb_r * approx_factor <= bound {
+                        pq.push(MinNodeEntry {
+                            lb: lb_r,
+                            center_dist: rd,
+                            node: node.right,
+                        });
+                    }
+                }
 
-            while let Some(top) = pq.pop() {
-                let bound = if knn_heap.len() == k_eff {
-                    knn_heap.peek().map_or(f64::INFINITY, |h| h.dist)
-                } else {
-                    f64::INFINITY
-                };
-                if top.lb * approx_factor > bound {
-                    break;
+                sorted.clear();
+                sorted.extend(knn_heap.drain());
+                sorted.sort_unstable_by(|a, b| {
+                    a.dist.total_cmp(&b.dist).then_with(|| a.id.cmp(&b.id))
+                });
+                for (slot, h) in sorted.iter().enumerate() {
+                    idx_row[slot] = h.id;
+                    dist_row[slot] = h.dist;
                 }
-                let node = self.nodes[top.node as usize];
-                if node.is_leaf() {
-                    push_knn(&mut knn_heap, k_eff, top.center_dist, node.center);
-                    continue;
-                }
-                // Left child shares `node.center`, so we reuse `top.center_dist` with 0 distance calls!
-                let left = self.nodes[node.left as usize];
-                let lb_l = (top.center_dist - left.radius).max(0.0);
-                if lb_l * approx_factor <= bound {
-                    pq.push(MinNodeEntry {
-                        lb: lb_l,
-                        center_dist: top.center_dist,
-                        node: node.left,
-                    });
-                }
-                let right = self.nodes[node.right as usize];
-                let rd = self.dist_to_query(right.center, q);
-                let lb_r = (rd - right.radius).max(0.0);
-                if lb_r * approx_factor <= bound {
-                    pq.push(MinNodeEntry {
-                        lb: lb_r,
-                        center_dist: rd,
-                        node: node.right,
-                    });
-                }
-            }
-
-            let mut sorted: Vec<MaxNeighbor> = knn_heap.drain().collect();
-            sorted.sort_unstable_by(|a, b| a.dist.total_cmp(&b.dist).then_with(|| a.id.cmp(&b.id)));
-            for h in sorted {
-                indices.push(h.id);
-                distances.push(h.dist);
-            }
-        }
+            },
+        );
         Ok(KnnResult {
             num_queries,
             k: k_eff,
@@ -482,52 +492,37 @@ impl GreedyTree {
             return Ok(CsrGraph::empty(num_queries));
         }
 
-        let mut indptr = Vec::with_capacity(num_queries + 1);
-        indptr.push(0);
-        let mut indices = Vec::new();
-        let mut data = Vec::new();
-        let mut stack: Vec<(NodeId, Distance)> = Vec::with_capacity(64);
-        let mut hits: Vec<(Distance, PointId)> = Vec::new();
+        Ok(build_csr_with_scratch(
+            num_queries,
+            || Vec::<(NodeId, Distance)>::with_capacity(64),
+            |stack, qi, hits| {
+                let q = &q_coords[qi * self.dim..(qi + 1) * self.dim];
+                stack.clear();
+                let root_cd = self.dist_to_query(self.nodes[0].center, q);
+                stack.push((0, root_cd));
 
-        for qi in 0..num_queries {
-            let q = &q_coords[qi * self.dim..(qi + 1) * self.dim];
-            hits.clear();
-            stack.clear();
-            let root_cd = self.dist_to_query(self.nodes[0].center, q);
-            stack.push((0, root_cd));
-
-            while let Some((nid, cd)) = stack.pop() {
-                let node = self.nodes[nid as usize];
-                if cd - node.radius > radius {
-                    continue;
-                }
-                if node.is_leaf() {
-                    if cd <= radius {
-                        hits.push((cd, node.center));
+                while let Some((nid, cd)) = stack.pop() {
+                    let node = self.nodes[nid as usize];
+                    if cd - node.radius > radius {
+                        continue;
                     }
-                    continue;
+                    if node.is_leaf() {
+                        if cd <= radius {
+                            hits.push((cd, node.center));
+                        }
+                        continue;
+                    }
+                    // Entire ball enclosed fast path? Still need exact distances for CSR.
+                    let rd = self.dist_to_query(self.nodes[node.right as usize].center, q);
+                    if rd - self.nodes[node.right as usize].radius <= radius {
+                        stack.push((node.right, rd));
+                    }
+                    if cd - self.nodes[node.left as usize].radius <= radius {
+                        stack.push((node.left, cd));
+                    }
                 }
-                // Entire ball enclosed fast path? Still need exact distances for CSR.
-                let rd = self.dist_to_query(self.nodes[node.right as usize].center, q);
-                if rd - self.nodes[node.right as usize].radius <= radius {
-                    stack.push((node.right, rd));
-                }
-                if cd - self.nodes[node.left as usize].radius <= radius {
-                    stack.push((node.left, cd));
-                }
-            }
-            hits.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-            for &(d, id) in &hits {
-                indices.push(id);
-                data.push(d);
-            }
-            indptr.push(indices.len());
-        }
-        Ok(CsrGraph {
-            indptr,
-            indices,
-            data,
-        })
+            },
+        ))
     }
 
     /// Counts reference points within closed metric radius `radius` per query row
@@ -560,39 +555,41 @@ impl GreedyTree {
             return Ok(vec![0; num_queries]);
         }
 
-        let mut counts = Vec::with_capacity(num_queries);
-        let mut stack: Vec<(NodeId, Distance)> = Vec::with_capacity(64);
-        for qi in 0..num_queries {
-            let q = &q_coords[qi * self.dim..(qi + 1) * self.dim];
-            let mut cnt = 0usize;
-            stack.clear();
-            let root_cd = self.dist_to_query(self.nodes[0].center, q);
-            stack.push((0, root_cd));
-            while let Some((nid, cd)) = stack.pop() {
-                let node = self.nodes[nid as usize];
-                if cd - node.radius > radius {
-                    continue;
-                }
-                if cd + node.radius <= radius {
-                    cnt += (node.points_end - node.points_begin) as usize;
-                    continue;
-                }
-                if node.is_leaf() {
-                    if cd <= radius {
-                        cnt += 1;
+        let counts = map_with_scratch(
+            num_queries,
+            || Vec::<(NodeId, Distance)>::with_capacity(64),
+            |stack, qi| {
+                let q = &q_coords[qi * self.dim..(qi + 1) * self.dim];
+                let mut cnt = 0usize;
+                stack.clear();
+                let root_cd = self.dist_to_query(self.nodes[0].center, q);
+                stack.push((0, root_cd));
+                while let Some((nid, cd)) = stack.pop() {
+                    let node = self.nodes[nid as usize];
+                    if cd - node.radius > radius {
+                        continue;
                     }
-                    continue;
+                    if cd + node.radius <= radius {
+                        cnt += (node.points_end - node.points_begin) as usize;
+                        continue;
+                    }
+                    if node.is_leaf() {
+                        if cd <= radius {
+                            cnt += 1;
+                        }
+                        continue;
+                    }
+                    let rd = self.dist_to_query(self.nodes[node.right as usize].center, q);
+                    if rd - self.nodes[node.right as usize].radius <= radius {
+                        stack.push((node.right, rd));
+                    }
+                    if cd - self.nodes[node.left as usize].radius <= radius {
+                        stack.push((node.left, cd));
+                    }
                 }
-                let rd = self.dist_to_query(self.nodes[node.right as usize].center, q);
-                if rd - self.nodes[node.right as usize].radius <= radius {
-                    stack.push((node.right, rd));
-                }
-                if cd - self.nodes[node.left as usize].radius <= radius {
-                    stack.push((node.left, cd));
-                }
-            }
-            counts.push(cnt);
-        }
+                cnt
+            },
+        );
         Ok(counts)
     }
 

@@ -17,7 +17,7 @@ Because pruning relies purely on the triangle inequality via each node's cached 
 
 ## Building and querying
 
-Construct a [CoverTree][spatial_trees.covertree.CoverTree] over coordinate arrays with any supported [metric](metrics.md) ($L_p$, `"cosine"`, `"haversine"`, `"hamming"`, `"canberra"`, `"jaccard"`, `"jensen_shannon"`, `"hellinger"`, or precomputed distance matrices).
+Construct a [CoverTree][spatial_trees.covertree.CoverTree] over coordinate arrays with any supported [metric](../algorithms/metrics.md) ($L_p$, `"cosine"`, `"haversine"`, `"hamming"`, `"canberra"`, `"jaccard"`, `"jensen_shannon"`, `"hellinger"`, or precomputed distance matrices).
 
 ```python exec="on" source="material-block" session="ct"
 import numpy as np

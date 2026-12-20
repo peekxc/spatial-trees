@@ -10,6 +10,7 @@ try:
 except importlib.metadata.PackageNotFoundError:
     __version__ = "0.1.0"
 
+from ._core import has_parallel
 from .btree import (
     BTree,
     SpatialBTree,
@@ -20,11 +21,12 @@ from .btree import (
 )
 from .covertree import CoverTree
 from .display import register_ipython_display, to_html, to_svg
-from .dual_tree import dual_knn, dual_radius_graph
+from .dual_tree import dual_kernel_sum, dual_knn, dual_radius_graph
 from .greedy_tree import GreedyTree, greedy_permutation
 from .kdtree import KdTree
 from .metrics import Minkowski, MutualReachability
 from .mst import mst, prim_mst
+from .nn_descent import NNDescent, nn_descent
 from .quadtree import (
     Cauchy,
     Gaussian,
@@ -44,12 +46,15 @@ from .types import (
     ClosestPairsResult,
     CoverTreeStructure,
     DiameterResult,
+    DualKernelResult,
     GreedyPermutation,
     GreedyTreeStructure,
     IntervalTreeStructure,
     KdTreeStructure,
     KnnResult,
     MstResult,
+    NNDescentStats,
+    NNDescentStructure,
     QuadTreeStructure,
     RadiusGraph,
     SegmentTreeStructure,
@@ -80,7 +85,11 @@ __all__ = [
     "CoverTree",
     "CoverTreeStructure",
     "DiameterResult",
+    "DualKernelResult",
     "MstResult",
+    "NNDescent",
+    "NNDescentStats",
+    "NNDescentStructure",
     "Gaussian",
     "GreedyPermutation",
     "GreedyTree",
@@ -112,11 +121,14 @@ __all__ = [
     "approx_diameter",
     "approx_mst",
     "closest_pair",
+    "dual_kernel_sum",
     "dual_knn",
     "dual_radius_graph",
     "mst",
+    "nn_descent",
     "ensure",
     "greedy_permutation",
+    "has_parallel",
     "hilbert_decode",
     "hilbert_encode",
     "k_closest_pairs",

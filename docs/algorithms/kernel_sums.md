@@ -8,9 +8,9 @@ $$
 \Phi(t) = \sum_{x \in X} w_x \, K(t, x) \qquad \text{for every } t \in T.
 $$
 
-Direct summation requires $\Theta(m n)$ kernel evaluations. The [Barnes–Hut algorithm](https://en.wikipedia.org/wiki/Barnes%E2%80%93Hut_simulation)[^1] reduces this cost to $O((m + n) \log n)$ by organizing $X$ in a [QuadTree][spatial_trees.quadtree.QuadTree], summarizing each spatial cell $u$ with a low-dimensional algebraic summary, and substituting a far-field approximation whenever a cell is well separated from the target $t$.
+Direct summation requires $\Theta(m n)$ kernel evaluations. Organizing $X$ in a [QuadTree][spatial_trees.quadtree.QuadTree] reduces this cost to $O((m + n) \log n)$ via single-tree [Barnes–Hut summation](https://en.wikipedia.org/wiki/Barnes%E2%80%93Hut_simulation)[^1], or to $O(m + n)$ post-build time via dual-tree Taylor Fast Multipole evaluation ([dual_kernel_sum][spatial_trees.dual_tree.dual_kernel_sum])[^3][^4] when targets are indexed in a second tree.
 
-Kernel sums of this form unify repulsive layout gradients, [kernel density estimation](https://en.wikipedia.org/wiki/Kernel_density_estimation), radial basis interpolation, and two-dimensional Green's-function evaluations. The engine in `spatial_trees` separates the quadtree traversal from both the cell summary and the kernel formula so built-in compiled kernels and arbitrary caller-defined expansions share one mathematical framework.
+Kernel sums of this form unify repulsive layout gradients, [kernel density estimation](https://en.wikipedia.org/wiki/Kernel_density_estimation), radial basis interpolation, and two-dimensional Green's-function evaluations. The engine in `spatial_trees` separates spatial traversal from both the cell summary and the kernel formula so built-in compiled kernels and arbitrary caller-defined expansions share one mathematical framework.
 
 ## Cell summaries and Taylor expansion
 
@@ -46,7 +46,7 @@ $$
 \frac{s_u}{\|t - c_u\|_2} < \theta,
 $$
 
-where $\theta \ge 0$ is the opening angle. Setting $\theta = 0$ disables far-field acceptance and recovers exact $O(m n)$ direct summation; keeping $\theta$ fixed while raising the expansion order from `0` to `2` eliminates the leading $O(\theta^2)$ truncation error without changing the number of tree nodes visited.
+where $\theta \ge 0$ is the opening angle. Setting $\theta = 0$ disables far-field acceptance while still traversing the quadtree down to every leaf—useful for validating tree traversal parity against exact summation—and keeping $\theta$ fixed while raising the expansion order from `0` to `2` eliminates the leading $O(\theta^2)$ truncation error without changing the number of visited cells.
 
 ## Associative merging
 
@@ -129,6 +129,104 @@ Fixing a planar point set and opening angle $\theta = 0.5$ isolates the accuracy
         rel = np.linalg.norm(res.values - ref) / np.linalg.norm(ref)
         print(f"{type(ker).__name__:12s} order=2 rel_l2={rel:.2e}, far={res.far_field_evals}")
     ```
+
+## Dual-tree evaluation (Taylor FMM)
+
+Single-tree Barnes–Hut expands $K(t, x)$ in the source variable $x$ only and walks $T_X$ independently for each target $t$, spending $O(\log n)$ cell evaluations per target. Indexing targets in a second [QuadTree][spatial_trees.quadtree.QuadTree] $T_Q$ allows grouping distant targets as well as distant sources—the central idea behind the [Fast Multipole Method](https://andyljones.com/posts/multipole-methods.html)[^3]—and reduces post-build evaluation to $O(m + n)$ time via the same [dual-tree traversal engine](dual_tree.md) used for proximity search[^4].
+
+For a target cell $u$ centered at $c_u$ with side $s_u$ and a disjoint source cell $v$ with centroid $c_v$, total weight $W_v$, and side $s_v$, the dual-tree engine accepts the pair $(u, v)$ whenever
+
+$$
+\frac{s_u + s_v}{\|c_u - c_v\|_2} < \theta.
+$$
+
+This two-sided separation criterion mirrors a planar [well-separated pair decomposition](wspd.md), producing $O(\theta^{-2}(m + n))$ accepted cell pairs across all levels. On each accepted pair, expanding $K(t, c_v)$ in the target variable $t$ around $c_u$ yields a local polynomial valid for every target $t \in T_u$:
+
+$$
+\sum_{x \in X_v} w_x \, K(t, x) \approx
+\underbrace{W_v \, K(c_u, c_v)}_{\text{order } 0}
++ \underbrace{W_v \, D_t K(c_u, c_v) \, (t - c_u)}_{\text{order } 1 \text{ correction}},
+$$
+
+where $D_t K(c_u, c_v)$ is the gradient $\nabla_t K(c_u, c_v)^\top$ for scalar kernels or the $2 \times 2$ Jacobian for vector kernels. Evaluation proceeds in three linear-time passes once $T_Q$ and $T_X$ are built: a bottom-up pass accumulates source summaries on $T_X$, the dual-tree traversal accumulates cell-to-cell local models (falling back to direct cell-to-point evaluation on small target leaves and exact point-to-point sums on unseparated leaf pairs), and a top-down pass shifts each parent model to its children and evaluates leaf polynomials at target coordinates.
+
+```python exec="on" html="1" session="ks-fmm-svg"
+svg = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 156" width="740" height="156" role="img" aria-label="Three-pass dual-tree Taylor FMM pipeline" style="max-width:100%;height:auto;font-family:Inter,system-ui,sans-serif;">
+  <defs>
+    <marker id="fmm-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#64748b"/>
+    </marker>
+  </defs>
+  <rect x="0.5" y="0.5" width="739" height="155" rx="8" fill="#ffffff" stroke="#d8dee9"/>
+  <text x="16" y="24" font-size="11.5" font-weight="600" fill="#1e293b">Three-Pass Dual-Tree Taylor FMM (O(m + n) after tree construction)</text>
+
+  <rect x="16" y="42" width="196" height="96" rx="6" fill="#f8fafc" stroke="#0984e3" stroke-width="1.3"/>
+  <text x="114" y="62" font-size="10.5" font-weight="600" fill="#0f172a" text-anchor="middle">1. Upward Pass (T_X)</text>
+  <text x="114" y="82" font-size="9" fill="#334155" text-anchor="middle">Leaf summaries (P2M)</text>
+  <text x="114" y="99" font-size="9" fill="#334155" text-anchor="middle">Merge children (M2M)</text>
+  <text x="114" y="122" font-size="8.5" fill="#64748b" text-anchor="middle">O(n) bottom-up centroids</text>
+
+  <line x1="212" y1="90" x2="246" y2="90" stroke="#64748b" stroke-width="1.4" marker-end="url(#fmm-arr)"/>
+
+  <rect x="250" y="42" width="236" height="96" rx="6" fill="#eef2ff" stroke="#6c5ce7" stroke-width="1.3"/>
+  <text x="368" y="62" font-size="10.5" font-weight="600" fill="#0f172a" text-anchor="middle">2. Dual-Tree Pass (T_Q x T_X)</text>
+  <text x="368" y="82" font-size="9" fill="#334155" text-anchor="middle">(s_u + s_v) / d &lt; theta  -&gt;  M2L / M2P</text>
+  <text x="368" y="99" font-size="9" fill="#334155" text-anchor="middle">Unseparated leaves  -&gt;  exact P2P</text>
+  <text x="368" y="122" font-size="8.5" fill="#4338ca" text-anchor="middle">O(m + n) well-separated cell pairs</text>
+
+  <line x1="486" y1="90" x2="520" y2="90" stroke="#64748b" stroke-width="1.4" marker-end="url(#fmm-arr)"/>
+
+  <rect x="524" y="42" width="200" height="96" rx="6" fill="#f0fdf4" stroke="#00b894" stroke-width="1.3"/>
+  <text x="624" y="62" font-size="10.5" font-weight="600" fill="#0f172a" text-anchor="middle">3. Downward Pass (T_Q)</text>
+  <text x="624" y="82" font-size="9" fill="#334155" text-anchor="middle">Shift parent models (L2L)</text>
+  <text x="624" y="99" font-size="9" fill="#334155" text-anchor="middle">Evaluate leaf targets (L2P)</text>
+  <text x="624" y="122" font-size="8.5" fill="#0f766e" text-anchor="middle">O(m) top-down polynomial shifts</text>
+</svg>"""  # markdown-exec: hide
+print(svg)  # markdown-exec: hide
+```
+
+| Method | Trees | Opening test | Post-build cost | Orders | API |
+|---|---|---|---|---|---|
+| Direct | None | None | $\Theta(m n)$ | Exact | `theta=0.0` / `evaluate_direct` |
+| Barnes–Hut | $T_X$ | $s_v / \lVert t - c_v \rVert_2 < \theta$ | $O((m + n) \log n)$ | `0`, `2` (source) | [QuadTree.barnes_hut][spatial_trees.quadtree.QuadTree.barnes_hut] |
+| Dual-tree Taylor FMM | $T_Q, T_X$ | $(s_u + s_v) / \lVert c_u - c_v \rVert_2 < \theta$ | $O(m + n)$ | `0`, `1` (target) | [dual_kernel_sum][spatial_trees.dual_tree.dual_kernel_sum] |
+
+Calling [dual_kernel_sum][spatial_trees.dual_tree.dual_kernel_sum] on a single `QuadTree` evaluates monochromatic all-pairs sums; passing both a query tree and a reference tree evaluates bichromatic sums.
+
+=== "Order 0 (constant local)"
+
+    ```python exec="on" source="material-block" session="ks-cmp"
+    from spatial_trees import dual_kernel_sum
+
+    dt0 = dual_kernel_sum(tree, kernel=kernel, order=0, theta=0.5, m2p_threshold=0)
+    err_dt0 = np.linalg.norm(dt0.values - exact) / np.linalg.norm(exact)
+    print(f"order=0 rel_l2={err_dt0:.2e}, p2p={dt0.p2p_evals}, m2l={dt0.m2l_evals}")
+    ```
+
+=== "Order 1 (linear local)"
+
+    ```python exec="on" source="material-block" session="ks-cmp"
+    dt1 = dual_kernel_sum(tree, kernel=kernel, order=1, theta=0.5, m2p_threshold=0)
+    err_dt1 = np.linalg.norm(dt1.values - exact) / np.linalg.norm(exact)
+    print(f"order=1 rel_l2={err_dt1:.2e}, p2p={dt1.p2p_evals}, m2l={dt1.m2l_evals}")
+    ```
+
+=== "Bichromatic"
+
+    ```python exec="on" source="material-block" session="ks-cmp"
+    q_pts = rng.uniform(-6.0, 6.0, size=(80, 2))
+    q_tree = QuadTree(q_pts, leaf_size=4)
+    g_ker = Gaussian(2.5)
+    b_ref = tree.barnes_hut(targets=q_pts, kernel=g_ker, theta=0.0, exclude_self=False).values
+    b_dt = dual_kernel_sum(q_tree, tree, kernel=g_ker, order=1, theta=0.4)
+    b_err = np.linalg.norm(b_dt.values - b_ref) / np.linalg.norm(b_ref)
+    print(f"bichromatic rel_l2={b_err:.2e}, m2l={b_dt.m2l_evals}, m2p={b_dt.m2p_evals}")
+    ```
+
+??? info "FMM operator terminology, low-rank matrices, and Black-Box Chebyshev FMM"
+    - Traditional FMM literature labels the algebraic steps with three-letter acronyms: `P2M` (`CellSummary::from_point`) and `M2M` (`CellSummary::merge`) build source summaries bottom-up; `M2L` (`DualKernelSum::cell_to_cell`) translates a source summary into a target cell's `LocalModel`; `M2P` (`KernelSum::far_field`) directly evaluates a source summary on a small target leaf; `L2L` (`LocalModel::shift`) translates a parent Taylor polynomial to its children; `L2P` (`LocalModel::eval_at`) evaluates leaf polynomials at target points; and `P2P` (`KernelSum::direct`) sums unseparated leaf pairs directly.
+    - From a linear-algebraic viewpoint, the dense $m \times n$ kernel matrix $K_{ij} = K(t_i, x_j)$ is partitioned by the dual-tree traversal into $O(m + n)$ smooth off-diagonal blocks $(u, v)$ plus a sparse diagonal band of near-field leaves. Each smooth block admits a low-rank $\mathcal{H}^2$ factorization $K_{u, v} \approx U_u C_{u, v} V_v^\top$ whose nested bases $V_v$ (source summaries) and $U_u$ (target Taylor models) are applied once upward and once downward.
+    - **Black-Box Chebyshev FMM** (Fong & Darve 2009) replaces symbolic Taylor derivatives with $p \times p$ tensor-product Chebyshev interpolation per box, achieving arbitrary accuracy $p$ for any smooth kernel without deriving derivatives. It carries a larger per-cell constant factor ($O(p^3)$–$O(p^4)$) aimed at high-precision PDE solvers and is intentionally outside the scope of `spatial_trees`, which targets compact bundles and fast low-to-moderate accuracy sums via low-order Taylor expansions.
 
 ## Custom user-defined expansions
 
@@ -225,3 +323,5 @@ In Rust (`spatial_trees_core::dual_tree::barnes_hut`), the exact same protocol i
 
 [^1]: Barnes, J., & Hut, P. (1986). *A hierarchical $O(N \log N)$ force-calculation algorithm*. Nature, 324(6096), 446–449.
 [^2]: Chan, T. F., Golub, G. H., & LeVeque, R. J. (1979). *Updating formulae and a pairwise algorithm for computing sample variances*. Stanford University Technical Report STAN-CS-79-773.
+[^3]: Greengard, L., & Rokhlin, V. (1987). *A fast algorithm for particle simulations*. Journal of Computational Physics, 73(2), 325–348.
+[^4]: Yokota, R. (2012). *An FMM based on dual tree traversal for many-core architectures*. arXiv:1209.3516.

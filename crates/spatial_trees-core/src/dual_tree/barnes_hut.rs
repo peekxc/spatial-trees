@@ -6,6 +6,7 @@
 //! second-order central-moment summaries ([`QuadraticSummary`]), and arbitrary user-defined
 //! geometric or statistical expansions.
 
+use crate::parallel::map_with_scratch;
 use crate::quadtree::QuadTree;
 use crate::tree::{MetricTree, tree_postorder};
 use crate::types::{NULL_NODE, NodeId, PointId, TreeError};
@@ -437,8 +438,8 @@ impl KernelSum<QuadraticSummary> for CauchyKernel {
 /// Scalar Gaussian kernel $K(t, s) = \exp(-\|t - s\|^2 / (2 h^2))$ for fast 2D density sums.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GaussianKernel {
-    inv_h2: f64,
-    half_inv_h2: f64,
+    pub(crate) inv_h2: f64,
+    pub(crate) half_inv_h2: f64,
 }
 
 impl GaussianKernel {
@@ -580,7 +581,7 @@ impl KernelSum<QuadraticSummary> for LogarithmicKernel {
 /// Scalar Laplace (exponential) kernel $K(t, s) = \exp(-\|t - s\|_2 / h)$.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LaplaceKernel {
-    inv_h: f64,
+    pub(crate) inv_h: f64,
 }
 
 impl LaplaceKernel {
@@ -656,7 +657,7 @@ impl KernelSum<QuadraticSummary> for LaplaceKernel {
 /// $K(t, s) = 1 / (1 + \|t - s\|_2^2 / h^2)$.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScalarCauchyKernel {
-    inv_h2: f64,
+    pub(crate) inv_h2: f64,
 }
 
 impl ScalarCauchyKernel {
@@ -726,9 +727,9 @@ impl KernelSum<QuadraticSummary> for ScalarCauchyKernel {
 /// $K(t, s) = (1 + \sqrt{3}\|t - s\|_2 / h)\exp(-\sqrt{3}\|t - s\|_2 / h)$.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Matern32Kernel {
-    c: f64,
-    c2_half: f64,
-    c3_half: f64,
+    pub(crate) c: f64,
+    pub(crate) c2_half: f64,
+    pub(crate) c3_half: f64,
 }
 
 impl Matern32Kernel {
@@ -892,66 +893,81 @@ where
     let order = tree.order();
     let theta_sq = theta * theta;
 
-    let mut outputs = vec![K::Output::default(); targets.len()];
-    let mut stats = BarnesHutStats::default();
-    let mut stack: Vec<NodeId> = Vec::with_capacity(64);
+    let results = map_with_scratch(
+        targets.len(),
+        || Vec::<NodeId>::with_capacity(64),
+        |stack, ti| {
+            let target = targets[ti];
+            let skip_id = self_ids.map(|ids| ids[ti]);
+            let mut acc = K::Output::default();
+            let mut direct_evals = 0u64;
+            let mut far_field_evals = 0u64;
+            stack.clear();
+            stack.push(0);
 
-    for (ti, &target) in targets.iter().enumerate() {
-        let skip_id = self_ids.map(|ids| ids[ti]);
-        let mut acc = K::Output::default();
-        stack.clear();
-        stack.push(0);
-
-        while let Some(nid) = stack.pop() {
-            let node = nodes[nid as usize];
-            let summary = &summaries[nid as usize];
-            if summary.is_empty() {
-                continue;
-            }
-            let count = node.points_end - node.points_begin;
-            let contains_self = skip_id.is_some_and(|sid| {
-                let pos = tree.inv_order()[sid as usize];
-                pos >= node.points_begin && pos < node.points_end
-            });
-
-            if !contains_self && count > 1 && theta > 0.0 {
-                let c = summary.center();
-                let dx = target[0] - c[0];
-                let dy = target[1] - c[1];
-                let d2 = dx * dx + dy * dy;
-                // Opening criterion: cell_side / dist < theta  <=>  cell_side^2 < theta^2 * d2.
-                if d2 > 0.0 && (node.cell_side * node.cell_side) < theta_sq * d2 {
-                    kernel.accumulate(&mut acc, kernel.far_field(target, summary));
-                    stats.far_field_evals += 1;
+            while let Some(nid) = stack.pop() {
+                let node = nodes[nid as usize];
+                let count = node.points_end - node.points_begin;
+                if count == 0 {
                     continue;
                 }
-            }
+                let summary = &summaries[nid as usize];
+                let contains_self = skip_id.is_some_and(|sid| {
+                    let pos = tree.inv_order()[sid as usize];
+                    pos >= node.points_begin && pos < node.points_end
+                });
 
-            if node.is_leaf() {
-                for pos in node.points_begin as usize..node.points_end as usize {
-                    let pid = order[pos];
-                    if skip_id == Some(pid) {
+                if !contains_self && count > 1 && theta > 0.0 && !summary.is_empty() {
+                    let c = summary.center();
+                    let dx = target[0] - c[0];
+                    let dy = target[1] - c[1];
+                    let d2 = dx * dx + dy * dy;
+                    // Opening criterion: cell_side / dist < theta  <=>  cell_side^2 < theta^2 * d2.
+                    if d2 > 0.0 && (node.cell_side * node.cell_side) < theta_sq * d2 {
+                        kernel.accumulate(&mut acc, kernel.far_field(target, summary));
+                        far_field_evals += 1;
                         continue;
                     }
-                    let delta = kernel.direct(target, coords[pos], values[pid as usize]);
-                    kernel.accumulate(&mut acc, delta);
-                    stats.direct_evals += 1;
                 }
-            } else {
-                for &cid in &node.children {
-                    if cid != NULL_NODE {
-                        stack.push(cid);
+
+                if node.is_leaf() {
+                    for pos in node.points_begin as usize..node.points_end as usize {
+                        let pid = order[pos];
+                        if skip_id == Some(pid) {
+                            continue;
+                        }
+                        let delta = kernel.direct(target, coords[pos], values[pid as usize]);
+                        kernel.accumulate(&mut acc, delta);
+                        direct_evals += 1;
+                    }
+                } else {
+                    for &cid in &node.children {
+                        if cid != NULL_NODE {
+                            stack.push(cid);
+                        }
                     }
                 }
             }
-        }
-        outputs[ti] = acc;
+            (acc, direct_evals, far_field_evals)
+        },
+    );
+
+    let mut outputs = Vec::with_capacity(targets.len());
+    let mut stats = BarnesHutStats::default();
+    for (acc, direct_evals, far_field_evals) in results {
+        outputs.push(acc);
+        stats.direct_evals += direct_evals;
+        stats.far_field_evals += far_field_evals;
     }
 
     Ok((outputs, stats))
 }
 
-/// Exact $O(m n)$ direct kernel summation reference for validating [`evaluate_barnes_hut`].
+/// Exact $O(m n)$ direct kernel summation reference for validating hierarchical solvers.
+///
+/// Evaluates every `(target, source)` pair directly in a flat double loop (optionally
+/// parallelized across targets with Rayon) without constructing cell summaries or traversing
+/// tree nodes, guaranteeing exactness even for cancelling signed source weights.
 pub fn evaluate_direct<S, K>(
     tree: &QuadTree,
     values: &[S::Value],
@@ -963,6 +979,45 @@ where
     S: CellSummary,
     K: KernelSum<S>,
 {
-    let (out, _) = evaluate_barnes_hut::<S, K>(tree, values, targets, kernel, 0.0, self_ids)?;
+    if values.len() != tree.num_points() {
+        return Err(TreeError::InvalidParameter(format!(
+            "values length {} does not match n_points {}",
+            values.len(),
+            tree.num_points()
+        )));
+    }
+    if let Some(ids) = self_ids
+        && ids.len() != targets.len()
+    {
+        return Err(TreeError::InvalidParameter(format!(
+            "self_ids length {} does not match targets length {}",
+            ids.len(),
+            targets.len()
+        )));
+    }
+    if tree.num_points() == 0 || targets.is_empty() {
+        return Ok(vec![K::Output::default(); targets.len()]);
+    }
+
+    let coords = tree.tree_coords();
+    let order = tree.order();
+    let out = map_with_scratch(
+        targets.len(),
+        || (),
+        |(), ti| {
+            let target = targets[ti];
+            let skip_id = self_ids.map(|ids| ids[ti]);
+            let mut acc = K::Output::default();
+            for (pos, &src_pos) in coords.iter().enumerate() {
+                let pid = order[pos];
+                if skip_id == Some(pid) {
+                    continue;
+                }
+                let delta = kernel.direct(target, src_pos, values[pid as usize]);
+                kernel.accumulate(&mut acc, delta);
+            }
+            acc
+        },
+    );
     Ok(out)
 }

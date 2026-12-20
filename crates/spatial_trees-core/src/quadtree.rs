@@ -7,6 +7,7 @@ use std::ops::{BitOr, BitOrAssign};
 use ndarray::ArrayView2;
 
 use crate::inspect::QuadTreeStructure;
+use crate::parallel::{build_csr_with_scratch, fill_knn_with_scratch, map_with_scratch};
 use crate::tree::MetricTree;
 use crate::types::{
     CsrGraph, Distance, KnnResult, NULL_NODE, NodeId, PointId, TreeError, ensure_all_finite,
@@ -411,37 +412,42 @@ impl QuadTree {
         } else {
             radius * radius
         };
-        let mut counts = Vec::with_capacity(m);
-        let mut stack = Vec::with_capacity(64);
-        for &q in &q_pts {
-            stack.clear();
-            stack.push(0);
-            let mut cnt = 0usize;
-            while let Some(nid) = stack.pop() {
-                let node = self.nodes[nid as usize];
-                if node.bbox.min_dist_sq_point(q) > r_sq {
-                    continue;
-                }
-                if node.bbox.max_dist_sq_point(q) <= r_sq {
-                    cnt += (node.points_end - node.points_begin) as usize;
-                    continue;
-                }
-                if node.is_leaf() {
-                    for &pt in &self.coords[node.points_begin as usize..node.points_end as usize] {
-                        if dist_sq_2d(q, pt) <= r_sq {
-                            cnt += 1;
+        let counts = map_with_scratch(
+            m,
+            || Vec::<NodeId>::with_capacity(64),
+            |stack, qi| {
+                let q = q_pts[qi];
+                stack.clear();
+                stack.push(0);
+                let mut cnt = 0usize;
+                while let Some(nid) = stack.pop() {
+                    let node = self.nodes[nid as usize];
+                    if node.bbox.min_dist_sq_point(q) > r_sq {
+                        continue;
+                    }
+                    if node.bbox.max_dist_sq_point(q) <= r_sq {
+                        cnt += (node.points_end - node.points_begin) as usize;
+                        continue;
+                    }
+                    if node.is_leaf() {
+                        for &pt in
+                            &self.coords[node.points_begin as usize..node.points_end as usize]
+                        {
+                            if dist_sq_2d(q, pt) <= r_sq {
+                                cnt += 1;
+                            }
+                        }
+                    } else {
+                        for &c in &node.children {
+                            if c != NULL_NODE {
+                                stack.push(c);
+                            }
                         }
                     }
-                } else {
-                    for &c in &node.children {
-                        if c != NULL_NODE {
-                            stack.push(c);
-                        }
-                    }
                 }
-            }
-            counts.push(cnt);
-        }
+                cnt
+            },
+        );
         Ok(counts)
     }
 
@@ -508,24 +514,29 @@ impl QuadTree {
             return Ok(KnnResult::empty(m, k_eff));
         }
 
-        let mut indices = Vec::with_capacity(m * k_eff);
-        let mut distances = Vec::with_capacity(m * k_eff);
-        let mut heap: BinaryHeap<HeapNeighbor> = BinaryHeap::with_capacity(k_eff + 1);
-        let mut stack: Vec<(NodeId, f64)> = Vec::with_capacity(64);
-        let mut cands: [(NodeId, f64); 4] = [(NULL_NODE, 0.0); 4];
-        let mut row_buf = Vec::with_capacity(k_eff);
-
-        for &q in &q_pts {
-            self.knn_single(q, k_eff, &mut heap, &mut stack, &mut cands);
-            row_buf.clear();
-            while let Some(item) = heap.pop() {
-                row_buf.push(item);
-            }
-            for item in row_buf.iter().rev() {
-                indices.push(item.id);
-                distances.push(item.dist_sq.max(0.0).sqrt());
-            }
-        }
+        let (indices, distances) = fill_knn_with_scratch(
+            m,
+            k_eff,
+            || {
+                (
+                    BinaryHeap::<HeapNeighbor>::with_capacity(k_eff + 1),
+                    Vec::<(NodeId, f64)>::with_capacity(64),
+                    [(NULL_NODE, 0.0); 4],
+                    Vec::<HeapNeighbor>::with_capacity(k_eff),
+                )
+            },
+            |(heap, stack, cands, row_buf), qi, idx_row, dist_row| {
+                self.knn_single(q_pts[qi], k_eff, heap, stack, cands);
+                row_buf.clear();
+                while let Some(item) = heap.pop() {
+                    row_buf.push(item);
+                }
+                for (slot, item) in row_buf.iter().rev().enumerate() {
+                    idx_row[slot] = item.id;
+                    dist_row[slot] = item.dist_sq.max(0.0).sqrt();
+                }
+            },
+        );
 
         Ok(KnnResult {
             num_queries: m,
@@ -563,29 +574,13 @@ impl QuadTree {
         } else {
             radius * radius
         };
-        let mut indptr = Vec::with_capacity(m + 1);
-        indptr.push(0);
-        let mut indices = Vec::new();
-        let mut data = Vec::new();
-        let mut stack = Vec::with_capacity(64);
-        let mut hits = Vec::new();
-
-        for &q in &q_pts {
-            hits.clear();
-            self.radius_single(q, r_sq, &mut stack, &mut hits);
-            hits.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-            for &(d, id) in &hits {
-                indices.push(id);
-                data.push(d);
-            }
-            indptr.push(indices.len());
-        }
-
-        Ok(CsrGraph {
-            indptr,
-            indices,
-            data,
-        })
+        Ok(build_csr_with_scratch(
+            m,
+            || Vec::<NodeId>::with_capacity(64),
+            |stack, qi, hits| {
+                self.radius_single(q_pts[qi], r_sq, stack, hits);
+            },
+        ))
     }
 
     /// Exports a read-only structural snapshot for visualization and notebook inspection.

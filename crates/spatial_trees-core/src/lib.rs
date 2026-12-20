@@ -11,6 +11,8 @@ pub mod greedy_tree;
 pub mod inspect;
 pub mod kdtree;
 pub mod metrics;
+pub mod nn_descent;
+pub mod parallel;
 pub mod quadtree;
 pub mod segment_tree;
 pub mod split_tree;
@@ -27,12 +29,15 @@ pub use btree::{
 pub use covertree::{CoverMetric, CoverNode, CoverTree};
 pub use dsu::DisjointSet;
 pub use dual_tree::{
-    BarnesHutStats, CauchyKernel, CellSummary, CentroidSummary, DualTreeRule, GaussianKernel,
-    InverseDistanceKernel, InverseSquareKernel, KernelSum, LaplaceKernel, LogarithmicKernel,
-    Matern32Kernel, MstResult, MutualReachabilityTreeMetric, QuadraticSummary, ScalarCauchyKernel,
-    TraversalConfig, TraversalOrder, TraversalStats, build_summaries, dual_tree_knn, dual_tree_mst,
+    BarnesHutStats, CauchyKernel, CellSummary, CentroidSummary, ConstantScalarModel,
+    ConstantVectorModel, DualKernelConfig, DualKernelStats, DualKernelSum, DualTreeRule,
+    GaussianKernel, InverseDistanceKernel, InverseSquareKernel, KernelSum, LaplaceKernel,
+    LinearScalarModel, LinearVectorModel, LocalModel, LogarithmicKernel, Matern32Kernel, MstResult,
+    MutualReachabilityTreeMetric, QuadraticSummary, ScalarCauchyKernel, TraversalConfig,
+    TraversalOrder, TraversalStats, build_summaries, dual_tree_knn, dual_tree_mst,
     dual_tree_mst_with_metric, dual_tree_mutual_reachability_mst, dual_tree_radius,
-    evaluate_barnes_hut, evaluate_direct, prim_mst_coords, prim_mst_precomputed, traverse_dual,
+    evaluate_barnes_hut, evaluate_direct, evaluate_dual_kernel_sum, prim_mst_coords,
+    prim_mst_precomputed, traverse_dual,
 };
 pub use greedy_tree::{
     GreedyMetric, GreedyNode, GreedyPermutation, GreedyTree, compute_greedy_permutation,
@@ -46,6 +51,8 @@ pub use metrics::{
     Angular, Canberra, Chebyshev, Euclidean, GeneralMetric, Hamming, Haversine, Hellinger, Jaccard,
     JensenShannon, LpMetric, Manhattan, Metric, Minkowski, MutualReachability, Precomputed,
 };
+pub use nn_descent::{NNDescent, NNDescentConfig, NNDescentStats, NNDescentStructure};
+pub use parallel::has_parallel;
 pub use quadtree::{BBox2D, QuadNode, QuadTree};
 pub use segment_tree::{
     IntervalBoundary, IntervalIndex, IntervalTree, Monoid, MonoidSegmentTree, RangeAggregate,
@@ -1842,5 +1849,417 @@ mod tests {
         }
         assert!((union_area_2d(&rects).unwrap() - oracle_area).abs() <= 1e-12);
         assert!((union_perimeter_2d(&rects).unwrap() - oracle_perim).abs() <= 1e-12);
+    }
+
+    #[test]
+    fn parallel_batch_queries_and_barnes_hut_match_oracles() {
+        // Use m = 320 >= PAR_THRESHOLD (256) to exercise Rayon parallel paths under `--features parallel`.
+        let mut rng = Rng(0xFACE_0123);
+        let refs = rng.uniform_matrix(180, 2);
+        let queries = rng.uniform_matrix(320, 2);
+
+        let kd = KdTree::build(
+            refs.view(),
+            LpMetric::Euclidean,
+            8,
+            SplitRule::SlidingMidpoint,
+        )
+        .expect("kd");
+        let ct = CoverTree::build(refs.view(), CoverMetric::Euclidean, 1.4).expect("ct");
+        let gt = GreedyTree::build(refs.view(), GreedyMetric::Euclidean, 0).expect("gt");
+        let st = SplitTree::build(refs.view(), LpMetric::Euclidean).expect("st");
+        let qt = QuadTree::build(refs.view(), None, 8, 24).expect("qt");
+
+        let kd_knn = kd.query_knn(queries.view(), 5).expect("kd knn");
+        let ct_knn = ct.query_knn(queries.view(), 5).expect("ct knn");
+        let gt_knn = gt.query_knn(queries.view(), 5, 0.0).expect("gt knn");
+        let st_knn = st.query_knn(queries.view(), 5).expect("st knn");
+        let qt_knn = qt.query_knn(queries.view(), 5).expect("qt knn");
+        for other in [&ct_knn, &gt_knn, &st_knn, &qt_knn] {
+            assert_eq!(kd_knn.indices, other.indices);
+            for (a, b) in kd_knn.distances.iter().zip(other.distances.iter()) {
+                assert!((a - b).abs() <= 1e-11);
+            }
+        }
+
+        let r = 0.65;
+        let kd_rad = kd.query_radius(queries.view(), r).expect("kd rad");
+        let ct_rad = ct.query_radius(queries.view(), r).expect("ct rad");
+        let gt_rad = gt.query_radius(queries.view(), r).expect("gt rad");
+        let st_rad = st.query_radius(queries.view(), r).expect("st rad");
+        let qt_rad = qt.query_radius(queries.view(), r).expect("qt rad");
+        for other in [&ct_rad, &gt_rad, &st_rad, &qt_rad] {
+            assert_eq!(kd_rad.indptr, other.indptr);
+            assert_eq!(kd_rad.indices, other.indices);
+        }
+
+        let kd_cnt = kd.count_radius(queries.view(), r).expect("kd cnt");
+        assert_eq!(kd_cnt, ct.count_radius(queries.view(), r).expect("ct cnt"));
+        assert_eq!(kd_cnt, gt.count_radius(queries.view(), r).expect("gt cnt"));
+        assert_eq!(kd_cnt, st.count_radius(queries.view(), r).expect("st cnt"));
+        assert_eq!(kd_cnt, qt.count_radius(queries.view(), r).expect("qt cnt"));
+
+        let weights = vec![1.0_f64; refs.nrows()];
+        let targets: Vec<[f64; 2]> = queries
+            .rows()
+            .into_iter()
+            .map(|row| [row[0], row[1]])
+            .collect();
+        let kernel = GaussianKernel::new(0.8);
+        let (bh_out, bh_stats) =
+            evaluate_barnes_hut::<CentroidSummary, _>(&qt, &weights, &targets, &kernel, 0.0, None)
+                .expect("bh");
+        let direct = evaluate_direct::<CentroidSummary, _>(&qt, &weights, &targets, &kernel, None)
+            .expect("direct");
+        assert_eq!(bh_stats.direct_evals, (refs.nrows() * targets.len()) as u64);
+        for (a, b) in bh_out.iter().zip(direct.iter()) {
+            assert!((a - b).abs() <= 1e-12);
+        }
+    }
+
+    #[test]
+    fn nn_descent_recall_beam_search_and_degeneracies() {
+        let mut rng = Rng(0x55AA_1234);
+        let pts = rng.uniform_matrix(240, 12);
+        let queries = rng.uniform_matrix(280, 12);
+
+        let cfg = NNDescentConfig {
+            n_neighbors: 12,
+            seed: 7,
+            ..NNDescentConfig::default()
+        };
+        let index = NNDescent::build(pts.view(), GeneralMetric::Euclidean, cfg).expect("build");
+        let graph = index.neighbor_graph();
+        assert_eq!(graph.num_queries, 240);
+        assert_eq!(graph.k, 12);
+
+        // Compare neighbor graph recall against brute-force non-self exact 12-NN.
+        let exact_all = brute_knn(&pts, &pts, 13, &Euclidean);
+        let mut hits = 0usize;
+        let total = 240 * 12;
+        for i in 0..240 {
+            let exact_row = &exact_all.indices[i * 13 + 1..(i + 1) * 13];
+            let got_row = &graph.indices[i * 12..(i + 1) * 12];
+            for &g in got_row {
+                assert_ne!(g, i as PointId, "self-loop in neighbor_graph");
+                if exact_row.contains(&g) {
+                    hits += 1;
+                }
+            }
+        }
+        let recall = hits as f64 / total as f64;
+        assert!(recall >= 0.96, "graph recall too low: {recall:.4}");
+
+        // Out-of-sample beam search recall (m = 280 >= PAR_THRESHOLD exercises Rayon path).
+        let exact_q = brute_knn(&pts, &queries, 10, &Euclidean);
+        let approx_q = index.query_knn(queries.view(), 10, 0.25).expect("query");
+        let mut q_hits = 0usize;
+        for qi in 0..280 {
+            let er = &exact_q.indices[qi * 10..(qi + 1) * 10];
+            let gr = &approx_q.indices[qi * 10..(qi + 1) * 10];
+            for &g in gr {
+                if er.contains(&g) {
+                    q_hits += 1;
+                }
+            }
+        }
+        let q_recall = q_hits as f64 / (280.0 * 10.0);
+        assert!(q_recall >= 0.95, "query recall too low: {q_recall:.4}");
+
+        // Precomputed metric space recall.
+        let n_pre = 80;
+        let p_pre = rng.uniform_matrix(n_pre, 4);
+        let mut sq = vec![0.0_f64; n_pre * n_pre];
+        for i in 0..n_pre {
+            for j in (i + 1)..n_pre {
+                let d = Manhattan.distance(row_slice(&p_pre, i), row_slice(&p_pre, j));
+                sq[i * n_pre + j] = d;
+                sq[j * n_pre + i] = d;
+            }
+        }
+        let pre = Precomputed::from_square(n_pre, &sq).expect("pre");
+        let pre_idx = NNDescent::from_precomputed(
+            pre,
+            NNDescentConfig {
+                n_neighbors: 8,
+                seed: 11,
+                ..NNDescentConfig::default()
+            },
+        )
+        .expect("pre build");
+        assert_eq!(pre_idx.neighbor_graph().k, 8);
+        assert!(pre_idx.query_knn(p_pre.view(), 4, 0.1).is_err());
+
+        // Degenerates: empty and singleton.
+        let empty = Array2::<f64>::zeros((0, 3));
+        let e_idx = NNDescent::build(empty.view(), GeneralMetric::Euclidean, cfg).expect("empty");
+        assert_eq!(e_idx.neighbor_graph().k, 0);
+        assert_eq!(e_idx.query_knn(empty.view(), 5, 0.1).unwrap().k, 0);
+
+        let one = Array2::from_shape_vec((1, 2), vec![1.0, 2.0]).unwrap();
+        let o_idx = NNDescent::build(one.view(), GeneralMetric::Euclidean, cfg).expect("one");
+        assert_eq!(o_idx.neighbor_graph().k, 0);
+        let oq = o_idx.query_knn(one.view(), 3, 0.1).unwrap();
+        assert_eq!(oq.k, 1);
+        assert_eq!(oq.indices, vec![0]);
+    }
+
+    #[test]
+    fn evaluate_direct_and_barnes_hut_cancelling_signed_weights() {
+        // Adjacent pairs with exact +1 / -1 cancelling weights inside shared cells.
+        let coords = vec![
+            0.0, 0.0, 0.1, 0.05, 0.2, 0.1, 0.25, 0.15, 5.0, 5.0, 5.1, 5.05, 5.2, 5.1, 5.25, 5.15,
+            -4.0, 3.0, -3.9, 3.1, -3.8, 3.05, -3.7, 3.15,
+        ];
+        let n = coords.len() / 2;
+        let pts = Array2::from_shape_vec((n, 2), coords).expect("shape");
+        let weights: Vec<f64> = (0..n)
+            .map(|i| if i % 2 == 0 { 1.0 } else { -1.0 })
+            .collect();
+        let qt = QuadTree::build(pts.view(), Some(&weights), 4, 16).expect("qt");
+        let targets: Vec<[f64; 2]> = pts.rows().into_iter().map(|r| [r[0], r[1]]).collect();
+        let self_ids: Vec<PointId> = (0..n as PointId).collect();
+        let ker = InverseDistanceKernel::new(0.2);
+
+        let mut oracle = vec![[0.0_f64; 2]; n];
+        for i in 0..n {
+            for j in 0..n {
+                if i == j {
+                    continue;
+                }
+                let rx = targets[i][0] - targets[j][0];
+                let ry = targets[i][1] - targets[j][1];
+                let coeff = weights[j] / (rx * rx + ry * ry + 0.04);
+                oracle[i][0] += rx * coeff;
+                oracle[i][1] += ry * coeff;
+            }
+        }
+
+        let direct =
+            evaluate_direct::<CentroidSummary, _>(&qt, &weights, &targets, &ker, Some(&self_ids))
+                .expect("direct");
+        let (bh_zero, bh_stats) = evaluate_barnes_hut::<CentroidSummary, _>(
+            &qt,
+            &weights,
+            &targets,
+            &ker,
+            0.0,
+            Some(&self_ids),
+        )
+        .expect("bh");
+        assert_eq!(bh_stats.far_field_evals, 0);
+        assert_eq!(bh_stats.direct_evals, (n * (n - 1)) as u64);
+        for i in 0..n {
+            assert!((direct[i][0] - oracle[i][0]).abs() <= 1e-13);
+            assert!((direct[i][1] - oracle[i][1]).abs() <= 1e-13);
+            assert!((bh_zero[i][0] - oracle[i][0]).abs() <= 1e-13);
+            assert!((bh_zero[i][1] - oracle[i][1]).abs() <= 1e-13);
+        }
+    }
+
+    #[test]
+    fn dual_tree_fmm_derivatives_l2l_and_convergence() {
+        // 1. Central finite-difference verification of M2L gradients and Jacobians.
+        let s = CentroidSummary {
+            weight: 2.3,
+            centroid: [-1.4, 0.7],
+        };
+        let t = [2.1, -1.9];
+        let h = 1e-6;
+
+        let check_scalar =
+            |k: &dyn DualKernelSum<CentroidSummary, LinearScalarModel, Output = f64>| {
+                let m = k.cell_to_cell(t, &s);
+                let f0 = k.far_field(t, &s);
+                assert!((m.val - f0).abs() <= 1e-13);
+                let gx = (k.far_field([t[0] + h, t[1]], &s) - k.far_field([t[0] - h, t[1]], &s))
+                    / (2.0 * h);
+                let gy = (k.far_field([t[0], t[1] + h], &s) - k.far_field([t[0], t[1] - h], &s))
+                    / (2.0 * h);
+                assert!((m.grad[0] - gx).abs() <= 1e-8);
+                assert!((m.grad[1] - gy).abs() <= 1e-8);
+            };
+        check_scalar(&GaussianKernel::new(2.2));
+        check_scalar(&LogarithmicKernel::new(0.3));
+        check_scalar(&LaplaceKernel::new(2.2));
+        check_scalar(&ScalarCauchyKernel::new(2.2));
+        check_scalar(&Matern32Kernel::new(2.2));
+
+        let check_vec =
+            |k: &dyn DualKernelSum<CentroidSummary, LinearVectorModel, Output = [f64; 2]>| {
+                let m = k.cell_to_cell(t, &s);
+                let f0 = k.far_field(t, &s);
+                assert!((m.val[0] - f0[0]).abs() <= 1e-13);
+                assert!((m.val[1] - f0[1]).abs() <= 1e-13);
+                let px = k.far_field([t[0] + h, t[1]], &s);
+                let mx = k.far_field([t[0] - h, t[1]], &s);
+                let py = k.far_field([t[0], t[1] + h], &s);
+                let my = k.far_field([t[0], t[1] - h], &s);
+                for row in 0..2 {
+                    let dfdx = (px[row] - mx[row]) / (2.0 * h);
+                    let dfdy = (py[row] - my[row]) / (2.0 * h);
+                    assert!((m.jac[row][0] - dfdx).abs() <= 1e-8);
+                    assert!((m.jac[row][1] - dfdy).abs() <= 1e-8);
+                }
+            };
+        check_vec(&InverseSquareKernel::new(0.3));
+        check_vec(&InverseDistanceKernel::new(0.3));
+        check_vec(&CauchyKernel::new(2.2));
+
+        // 2. L2L shift associativity.
+        let d1 = [0.4, -0.7];
+        let d2 = [-0.25, 0.9];
+        let sm = LinearScalarModel {
+            val: 1.5,
+            grad: [-0.8, 1.2],
+        };
+        let sm_a = sm.shift(d1).shift(d2);
+        let sm_b = sm.shift([d1[0] + d2[0], d1[1] + d2[1]]);
+        assert!((sm_a.val - sm_b.val).abs() <= 1e-14);
+        assert!((sm_a.grad[0] - sm_b.grad[0]).abs() <= 1e-14);
+        assert!((sm_a.grad[1] - sm_b.grad[1]).abs() <= 1e-14);
+
+        let vm = LinearVectorModel {
+            val: [0.6, -1.1],
+            jac: [[0.3, -0.2], [-0.2, 0.7]],
+        };
+        let vm_a = vm.shift(d1).shift(d2);
+        let vm_b = vm.shift([d1[0] + d2[0], d1[1] + d2[1]]);
+        for i in 0..2 {
+            assert!((vm_a.val[i] - vm_b.val[i]).abs() <= 1e-14);
+        }
+
+        // 3. Monochromatic & bichromatic parity, pure-M2L order-1 accuracy, and degeneracies.
+        let mut rng = Rng(0xF00D_CAFE);
+        let pts = rng.uniform_matrix(150, 2);
+        let q_pts = rng.uniform_matrix(80, 2);
+        let weights: Vec<f64> = (0..150).map(|_| 0.5 + rng.next_f64() * 1.5).collect();
+        let qt = QuadTree::build(pts.view(), Some(&weights), 6, 24).expect("qt");
+        let q_tree = QuadTree::build(q_pts.view(), None, 6, 24).expect("q_tree");
+        let targets: Vec<[f64; 2]> = pts.rows().into_iter().map(|r| [r[0], r[1]]).collect();
+        let self_ids: Vec<PointId> = (0..150 as PointId).collect();
+
+        let ker = InverseDistanceKernel::new(0.25);
+        let exact =
+            evaluate_direct::<CentroidSummary, _>(&qt, &weights, &targets, &ker, Some(&self_ids))
+                .expect("direct");
+
+        for order in [
+            TraversalOrder::DepthFirst,
+            TraversalOrder::BestFirst,
+            TraversalOrder::BreadthFirst,
+        ] {
+            let cfg = DualKernelConfig {
+                theta: 0.6,
+                order,
+                pruning: false,
+                exclude_self: true,
+                m2p_threshold: 0,
+            };
+            let (out, stats) = evaluate_dual_kernel_sum::<CentroidSummary, LinearVectorModel, _>(
+                &qt, &qt, &weights, &ker, cfg,
+            )
+            .expect("fmm no-prune");
+            assert_eq!(stats.m2l_evals, 0);
+            assert_eq!(stats.m2p_evals, 0);
+            assert_eq!(stats.p2p_evals, 150 * 149);
+            for i in 0..150 {
+                assert!((out[i][0] - exact[i][0]).abs() <= 1e-11);
+                assert!((out[i][1] - exact[i][1]).abs() <= 1e-11);
+            }
+        }
+
+        let cfg_m2l = DualKernelConfig {
+            theta: 0.5,
+            order: TraversalOrder::DepthFirst,
+            pruning: true,
+            exclude_self: true,
+            m2p_threshold: 0,
+        };
+        let (out0, st0) = evaluate_dual_kernel_sum::<CentroidSummary, ConstantVectorModel, _>(
+            &qt, &qt, &weights, &ker, cfg_m2l,
+        )
+        .expect("fmm0");
+        let (out1, st1) = evaluate_dual_kernel_sum::<CentroidSummary, LinearVectorModel, _>(
+            &qt, &qt, &weights, &ker, cfg_m2l,
+        )
+        .expect("fmm1");
+        assert!(st0.m2l_evals > 0 && st1.m2l_evals == st0.m2l_evals);
+        let rel_err = |a: &[[f64; 2]]| -> f64 {
+            let num: f64 = a
+                .iter()
+                .zip(exact.iter())
+                .map(|(x, y)| (x[0] - y[0]).powi(2) + (x[1] - y[1]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            let den: f64 = exact
+                .iter()
+                .map(|y| y[0] * y[0] + y[1] * y[1])
+                .sum::<f64>()
+                .sqrt();
+            num / den
+        };
+        let e0 = rel_err(&out0);
+        let e1 = rel_err(&out1);
+        assert!(e1 < e0, "order=1 ({e1:.4e}) should beat order=0 ({e0:.4e})");
+        assert!(e1 < 2e-2, "order=1 error too large: {e1:.4e}");
+
+        let g_ker = GaussianKernel::new(3.0);
+        let b_targets: Vec<[f64; 2]> = q_pts.rows().into_iter().map(|r| [r[0], r[1]]).collect();
+        let b_exact =
+            evaluate_direct::<CentroidSummary, _>(&qt, &weights, &b_targets, &g_ker, None)
+                .expect("b_direct");
+        let (b_fmm, b_st) = evaluate_dual_kernel_sum::<CentroidSummary, LinearScalarModel, _>(
+            &q_tree,
+            &qt,
+            &weights,
+            &g_ker,
+            DualKernelConfig {
+                theta: 0.4,
+                exclude_self: false,
+                ..DualKernelConfig::default()
+            },
+        )
+        .expect("b_fmm");
+        assert!(b_st.m2l_evals + b_st.m2p_evals > 0);
+        let num: f64 = b_fmm
+            .iter()
+            .zip(b_exact.iter())
+            .map(|(x, y)| (x - y).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        let den: f64 = b_exact.iter().map(|y| y * y).sum::<f64>().sqrt();
+        assert!(
+            num / den < 1e-2,
+            "bichromatic Gaussian rel err {}",
+            num / den
+        );
+
+        let empty_pts = Array2::<f64>::zeros((0, 2));
+        let empty_qt = QuadTree::build(empty_pts.view(), None, 4, 8).expect("empty");
+        let (eo, est) = evaluate_dual_kernel_sum::<CentroidSummary, LinearVectorModel, _>(
+            &empty_qt,
+            &empty_qt,
+            &[],
+            &ker,
+            DualKernelConfig::default(),
+        )
+        .expect("empty fmm");
+        assert!(eo.is_empty() && est.p2p_evals == 0 && est.m2l_evals == 0);
+
+        let one_pts = Array2::from_shape_vec((1, 2), vec![1.0, -2.0]).expect("one");
+        let one_qt = QuadTree::build(one_pts.view(), None, 4, 8).expect("one qt");
+        let (oo, _) = evaluate_dual_kernel_sum::<CentroidSummary, LinearScalarModel, _>(
+            &one_qt,
+            &one_qt,
+            &[3.0],
+            &g_ker,
+            DualKernelConfig {
+                exclude_self: false,
+                ..DualKernelConfig::default()
+            },
+        )
+        .expect("one fmm");
+        assert!((oo[0] - 3.0).abs() <= 1e-13);
     }
 }

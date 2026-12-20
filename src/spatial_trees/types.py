@@ -405,6 +405,29 @@ class BarnesHutResult:
 
 
 @dataclass(frozen=True)
+class DualKernelResult:
+    """Output of a dual-tree Taylor FMM hierarchical kernel summation.
+
+    This container holds the per-target evaluated kernel sums (2D vectors or scalar
+    values) together with exact point-to-point, cell-to-cell, cell-to-point, and
+    dual-tree traversal counters.
+
+    Attributes:
+        values: ``(m, 2)`` vector sums or ``(m,)`` scalar sums for the target tree.
+        p2p_evals: Total exact point-to-point leaf kernel evaluations performed.
+        m2l_evals: Total cell-to-cell far-field translations accumulated into target cells.
+        m2p_evals: Total cell-to-point hybrid far-field evaluations on small target leaves.
+        stats: Underlying [TraversalStats][spatial_trees.types.TraversalStats] diagnostics.
+    """
+
+    values: Points
+    p2p_evals: int
+    m2l_evals: int
+    m2p_evals: int
+    stats: TraversalStats
+
+
+@dataclass(frozen=True)
 class MstResult:
     """Minimum spanning tree output returned by Dual-Tree Borůvka.
 
@@ -520,6 +543,55 @@ class DiameterResult:
     distance: float
     upper_bound: float
     approx_ratio: float
+
+
+@dataclass(frozen=True)
+class NNDescentStats:
+    """Diagnostic counters collected during NN-Descent graph construction.
+
+    Attributes:
+        iterations: Number of local-join iterations executed.
+        distance_evals: Total pairwise distance evaluations performed.
+        graph_updates: Total heap insertions and replacements accepted.
+        n_trees: Number of random-projection initialization trees built.
+        search_graph_edges: Directed edge count in the diversified search graph.
+    """
+
+    iterations: int
+    distance_evals: int
+    graph_updates: int
+    n_trees: int
+    search_graph_edges: int
+
+
+@dataclass(frozen=True)
+class NNDescentStructure:
+    """Read-only structural snapshot of an NN-Descent proximity graph.
+
+    This container exposes the approximate neighbor graph, diversified search-graph
+    out-degrees, build diagnostics, and optional planar coordinates for visualization.
+
+    Attributes:
+        n_points: Number of indexed points.
+        dim: Ambient coordinate dimensionality (``0`` for precomputed spaces).
+        k: Built neighbor-graph degree.
+        metric: Canonical metric name.
+        neighbor_indices: ``(n_points, k)`` approximate neighbor IDs.
+        neighbor_distances: ``(n_points, k)`` approximate neighbor distances.
+        search_degrees: ``(n_points,)`` out-degrees in the diversified search graph.
+        stats: [NNDescentStats][spatial_trees.types.NNDescentStats] diagnostics.
+        points: Optional ``(n_points, 2)`` coordinates when ``dim == 2``.
+    """
+
+    n_points: int
+    dim: int
+    k: int
+    metric: str
+    neighbor_indices: Indices
+    neighbor_distances: Distances
+    search_degrees: Indices
+    stats: NNDescentStats
+    points: Points | None = None
 
 
 def as_points(data: ArrayLike, *, name: str = "points") -> Points:

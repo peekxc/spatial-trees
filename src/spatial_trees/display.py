@@ -12,6 +12,7 @@ from .btree import BTree
 from .covertree import CoverTree
 from .greedy_tree import GreedyTree
 from .kdtree import KdTree
+from .nn_descent import NNDescent
 from .quadtree import QuadTree
 from .segment_tree import IntervalTree, SegmentTree
 from .split_tree import SplitTree
@@ -22,6 +23,7 @@ from .types import (
     IntervalTreeStructure,
     KdTreeStructure,
     MstResult,
+    NNDescentStructure,
     Points,
     QuadTreeStructure,
     RadiusGraph,
@@ -42,6 +44,7 @@ type Displayable = (
     | BTree
     | Wspd
     | MstResult
+    | NNDescent
     | RadiusGraph
 )
 
@@ -515,6 +518,120 @@ def _render_mst_svg(
             width - 32.0,
             panel_h,
         )
+    parts.append("</svg>")
+    return "\n".join(parts)
+
+
+def _draw_nn_descent_edges(
+    parts: list[str],
+    px: np.ndarray,
+    py: np.ndarray,
+    struct: NNDescentStructure,
+    search_csr: RadiusGraph,
+    n_draw: int,
+) -> None:
+    k_draw = min(struct.k, 4)
+    for u in range(n_draw):
+        for j in range(k_draw):
+            v = int(struct.neighbor_indices[u, j])
+            if 0 <= v < n_draw:
+                parts.append(
+                    f'<line x1="{px[u]:.1f}" y1="{py[u]:.1f}" x2="{px[v]:.1f}" y2="{py[v]:.1f}" '
+                    'stroke="#0984e3" stroke-width="0.7" opacity="0.26"/>'
+                )
+    for u in range(n_draw):
+        row_s = int(search_csr.indptr[u])
+        row_e = min(int(search_csr.indptr[u + 1]), row_s + 3)
+        for p_idx in range(row_s, row_e):
+            v = int(search_csr.indices[p_idx])
+            if 0 <= v < n_draw:
+                parts.append(
+                    f'<line x1="{px[u]:.1f}" y1="{py[u]:.1f}" x2="{px[v]:.1f}" y2="{py[v]:.1f}" '
+                    'stroke="#d63031" stroke-width="0.95" opacity="0.45"/>'
+                )
+
+
+def _draw_nn_descent_2d_panel(
+    parts: list[str],
+    struct: NNDescentStructure,
+    search_csr: RadiusGraph,
+    x0: float,
+    y0: float,
+    w: float,
+    h: float,
+    max_points: int,
+) -> None:
+    pts = struct.points
+    if pts is None or pts.shape[0] == 0:
+        return
+    parts.append(
+        f'<rect class="mt-panel" x="{x0:.1f}" y="{y0:.1f}" '
+        f'width="{w:.1f}" height="{h:.1f}" rx="6"/>'
+    )
+    pad = 16.0
+    mins = np.min(pts, axis=0)
+    maxs = np.max(pts, axis=0)
+    span_x = float(maxs[0] - mins[0]) or 1.0
+    span_y = float(maxs[1] - mins[1]) or 1.0
+    us_w, us_h = max(w - 2.0 * pad, 10.0), max(h - 2.0 * pad, 10.0)
+    scale = min(us_w / span_x, us_h / span_y)
+    ox = x0 + pad + 0.5 * (us_w - span_x * scale)
+    oy = y0 + pad + 0.5 * (us_h - span_y * scale)
+    px = ox + (pts[:, 0] - float(mins[0])) * scale
+    py = oy + (float(maxs[1]) - pts[:, 1]) * scale
+
+    n_draw = min(pts.shape[0], max_points)
+    _draw_nn_descent_edges(parts, px, py, struct, search_csr, n_draw)
+    for u in range(n_draw):
+        parts.append(f'<circle class="mt-pt" cx="{px[u]:.1f}" cy="{py[u]:.1f}" r="2.2"/>')
+
+
+def _render_nn_descent_svg(
+    index: NNDescent,
+    *,
+    width: int,
+    height: int,
+    max_points: int,
+) -> str:
+    struct = index.structure()
+    header = f"NNDescent (metric={struct.metric})"
+    st = struct.stats
+    sub = (
+        f"n={struct.n_points}, k={struct.k}, iters={st.iterations}, "
+        f"rp_trees={st.n_trees}, search_edges={st.search_graph_edges}"
+    )
+    if struct.n_points == 0 or struct.k == 0:
+        return _render_empty_svg(header, f"empty graph ({sub})", width)
+    parts = _svg_open(width, height, f"{header} diagram with {sub}")
+    parts.append(f'<text class="mt-title" x="16" y="24">{html.escape(header)}</text>')
+    parts.append(f'<text class="mt-sub" x="16" y="40">{html.escape(sub)}</text>')
+    top_y = 52.0
+    panel_h = max(height - top_y - 14.0, 60.0)
+    gap = 12.0
+    panel_w = (width - 32.0 - gap) * 0.5
+    if struct.points is not None and struct.points.shape[1] == 2:
+        _draw_nn_descent_2d_panel(
+            parts, struct, index.search_graph(), 16.0, top_y, panel_w, panel_h, max_points
+        )
+    else:
+        _draw_histogram_panel(
+            parts,
+            struct.neighbor_distances.ravel(),
+            "Neighbor distance distribution",
+            16.0,
+            top_y,
+            panel_w,
+            panel_h,
+        )
+    _draw_histogram_panel(
+        parts,
+        struct.search_degrees.astype(np.float64),
+        "Diversified search-graph out-degree",
+        16.0 + panel_w + gap,
+        top_y,
+        panel_w,
+        panel_h,
+    )
     parts.append("</svg>")
     return "\n".join(parts)
 
@@ -2019,6 +2136,10 @@ def to_svg(
             lambda o: _render_mst_svg(o, width=width, height=height, max_points=max_points),
         ),
         (
+            NNDescent,
+            lambda o: _render_nn_descent_svg(o, width=width, height=height, max_points=max_points),
+        ),
+        (
             RadiusGraph,
             lambda o: _render_radius_svg(o, width=width, height=height, max_points=max_points),
         ),
@@ -2092,6 +2213,7 @@ def register_ipython_display() -> bool:
         BTree,
         Wspd,
         MstResult,
+        NNDescent,
         RadiusGraph,
     ):
         html_fmt.for_type(cls, to_html)

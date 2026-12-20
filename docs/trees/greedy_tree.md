@@ -26,7 +26,7 @@ Because every left descent reuses its parent's exact distance $d(q, c(u))$ with 
 
 ## Greedy permutations and $r$-nets
 
-Compute an exact greedy permutation directly with [greedy_permutation][spatial_trees.greedy_tree.greedy_permutation], or build a [GreedyTree][spatial_trees.greedy_tree.GreedyTree] to extract $r$-nets and run proximity queries over any supported [metric](metrics.md) ($L_p$, spherical, discrete/statistical, or precomputed distance matrices).
+Compute an exact greedy permutation directly with [greedy_permutation][spatial_trees.greedy_tree.greedy_permutation], or build a [GreedyTree][spatial_trees.greedy_tree.GreedyTree] to extract $r$-nets and run proximity queries over any supported [metric](../algorithms/metrics.md) ($L_p$, spherical, discrete/statistical, or precomputed distance matrices).
 
 ```python exec="on" source="material-block" session="gt"
 import numpy as np

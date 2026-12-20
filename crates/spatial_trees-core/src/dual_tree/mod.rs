@@ -4,6 +4,7 @@
 //! a reference [`crate::tree::MetricTree`], a [`TraversalOrder`], and a [`DualTreeRule`].
 
 pub mod barnes_hut;
+pub mod fmm;
 pub mod knn;
 pub mod mst;
 pub mod radius;
@@ -14,6 +15,10 @@ pub use barnes_hut::{
     InverseDistanceKernel, InverseSquareKernel, KernelSum, LaplaceKernel, LogarithmicKernel,
     Matern32Kernel, QuadraticSummary, ScalarCauchyKernel, build_summaries, evaluate_barnes_hut,
     evaluate_direct,
+};
+pub use fmm::{
+    ConstantScalarModel, ConstantVectorModel, DualKernelConfig, DualKernelStats, DualKernelSum,
+    LinearScalarModel, LinearVectorModel, LocalModel, evaluate_dual_kernel_sum,
 };
 pub use knn::dual_tree_knn;
 pub use mst::{

@@ -2,7 +2,7 @@
 
 --8<-- "docs/_includes/attribution.html"
 
-Planar $O(n \log n)$ summation via [QuadTree.barnes_hut][spatial_trees.quadtree.QuadTree.barnes_hut] using centroid (`order=0`) and second-moment (`order=2`) Taylor expansions—see [Kernel Sums](../guides/kernel_sums.md#cell-summaries-and-taylor-expansion) for why the linear (`order=1`) moment vanishes identically about the weighted centroid. Every run reports verified relative $L_2$ error against exact $O(n^2)$ summation[^env].
+Planar $O(n \log n)$ summation via [QuadTree.barnes_hut][spatial_trees.quadtree.QuadTree.barnes_hut] using centroid (`order=0`) and second-moment (`order=2`) Taylor expansions—see [Kernel Sums](../algorithms/kernel_sums.md#cell-summaries-and-taylor-expansion) for why the linear (`order=1`) moment vanishes identically about the weighted centroid. Every run reports verified relative $L_2$ error against exact $O(n^2)$ summation[^env].
 
 ## Scaling with $n$
 

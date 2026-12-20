@@ -8,7 +8,7 @@ $$
 W_u = \sum_{x \in X_u} w_x, \qquad c_u = \frac{1}{W_u} \sum_{x \in X_u} w_x \, x.
 $$
 
-Because every node tracks both exact geometric bounds and hierarchical moments, the same [QuadTree][spatial_trees.quadtree.QuadTree] answers exact rectangle range queries, $k$-nearest-neighbor searches, closed-disk radius graphs, dual-tree minimum spanning trees, and $O(n \log n)$ [hierarchical kernel sums](kernel_sums.md).
+Because every node tracks both exact geometric bounds and hierarchical moments, the same [QuadTree][spatial_trees.quadtree.QuadTree] answers exact rectangle range queries, $k$-nearest-neighbor searches, closed-disk radius graphs, dual-tree minimum spanning trees, and $O(n \log n)$ [hierarchical kernel sums](../algorithms/kernel_sums.md).
 
 ## Spatial queries
 
@@ -62,7 +62,7 @@ Calling [QuadTree.barnes_hut][spatial_trees.quadtree.QuadTree.barnes_hut] evalua
     print(f"rel_l2={err:.2e}, direct={ord2.direct_evals}, far={ord2.far_field_evals}")
     ```
 
-See the [Hierarchical Kernel Sums](kernel_sums.md) guide for full Taylor derivations, the complete table of built-in kernels, and examples of custom user-defined expansions via [QuadTree.evaluate_kernel][spatial_trees.quadtree.QuadTree.evaluate_kernel].
+See the [Hierarchical Kernel Sums](../algorithms/kernel_sums.md) guide for full Taylor derivations, the complete table of built-in kernels, and examples of custom user-defined expansions via [QuadTree.evaluate_kernel][spatial_trees.quadtree.QuadTree.evaluate_kernel].
 
 ## Operations
 

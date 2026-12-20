@@ -49,10 +49,12 @@ develop *args:
 rust-lint:
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets -- -D warnings
+    cargo clippy -p spatial_trees-core -p spatial_trees-py --features parallel --all-targets -- -D warnings
 
 # Run pure-Rust unit tests for the independent core crate.
 rust-test *args:
     cargo test -p spatial_trees-core "$@"
+    cargo test -p spatial_trees-core --features parallel "$@"
 
 # Run pure-Rust divan microbenchmarks for the core crate.
 rust-bench *args:

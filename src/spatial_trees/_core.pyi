@@ -352,6 +352,24 @@ def dual_quadtree_mutual_reachability_mst(
     config: ConfigTuple,
 ) -> tuple[NDArray[np.int64], NDArray[np.float64], StatsTuple]: ...
 
+type DualKernelStatsTuple = tuple[int, int, int, StatsTuple]
+type DualKernelTravTuple = tuple[str, bool, bool, int]
+
+def dual_quadtree_kernel_sum_vector(
+    query_tree: _QuadTree,
+    ref_tree: _QuadTree,
+    sources: NDArray[np.float64],
+    kernel_cfg: BhConfig,
+    trav_cfg: DualKernelTravTuple,
+) -> tuple[NDArray[np.float64], DualKernelStatsTuple]: ...
+def dual_quadtree_kernel_sum_scalar(
+    query_tree: _QuadTree,
+    ref_tree: _QuadTree,
+    sources: NDArray[np.float64],
+    kernel_cfg: BhConfig,
+    trav_cfg: DualKernelTravTuple,
+) -> tuple[NDArray[np.float64], DualKernelStatsTuple]: ...
+
 class _GreedyTree:
     def __init__(
         self,
@@ -747,3 +765,78 @@ class _Wspd:
         self,
         method: str = "approx",
     ) -> tuple[NDArray[np.int64], NDArray[np.float64], StatsTuple]: ...
+
+class NNDescent:
+    def __init__(
+        self,
+        points: NDArray[np.float64],
+        n_neighbors: int = 15,
+        metric: str = "euclidean",
+        p: float | None = None,
+        n_trees: int | None = None,
+        leaf_size: int | None = None,
+        max_candidates: int | None = None,
+        max_iters: int | None = None,
+        delta: float = 0.001,
+        pruning_degree_multiplier: float = 1.5,
+        diversify_prob: float = 1.0,
+        seed: int = 42,
+    ) -> None: ...
+    @staticmethod
+    def from_precomputed_square(
+        matrix: NDArray[np.float64],
+        n_neighbors: int = 15,
+        max_candidates: int | None = None,
+        max_iters: int | None = None,
+        delta: float = 0.001,
+        pruning_degree_multiplier: float = 1.5,
+        diversify_prob: float = 1.0,
+        seed: int = 42,
+    ) -> NNDescent: ...
+    @staticmethod
+    def from_precomputed_condensed(
+        n_points: int,
+        condensed: NDArray[np.float64],
+        n_neighbors: int = 15,
+        max_candidates: int | None = None,
+        max_iters: int | None = None,
+        delta: float = 0.001,
+        pruning_degree_multiplier: float = 1.5,
+        diversify_prob: float = 1.0,
+        seed: int = 42,
+    ) -> NNDescent: ...
+    @property
+    def n_points(self) -> int: ...
+    @property
+    def dim(self) -> int: ...
+    @property
+    def n_neighbors(self) -> int: ...
+    @property
+    def metric(self) -> str: ...
+    @property
+    def stats(self) -> tuple[int, int, int, int, int]: ...
+    def neighbor_graph(self) -> tuple[NDArray[np.int64], NDArray[np.float64]]: ...
+    def search_graph(
+        self,
+    ) -> tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.float64]]: ...
+    def query_knn(
+        self,
+        queries: NDArray[np.float64],
+        k: int = 10,
+        epsilon: float = 0.1,
+    ) -> tuple[NDArray[np.int64], NDArray[np.float64]]: ...
+    def structure(
+        self,
+    ) -> tuple[
+        int,
+        int,
+        int,
+        str,
+        NDArray[np.int64],
+        NDArray[np.float64],
+        NDArray[np.int64],
+        tuple[int, int, int, int, int],
+        NDArray[np.float64] | None,
+    ]: ...
+
+def has_parallel() -> bool: ...

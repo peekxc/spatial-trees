@@ -15,7 +15,7 @@ hide:
 
 - **[Proximity Search](proximity.md)**
 
-    Euclidean ($d = 2 \dots 16$), 2D tori in $\mathbb{R}^{20}$–$\mathbb{R}^{100}$, non-$L_p$ metrics, vEB compaction, and comparisons against `pykdtree`, `scikit-learn`, `PyKeOps`, `kiddo`, and `rstar`.
+    2D/3D and $d \le 6$ Euclidean clouds, rotated 2D tori in $\mathbb{R}^{20}$–$\mathbb{R}^{100}$, non-$L_p$ metrics, fixed-radius search, Rayon parallel scaling, high-$d$ `NNDescent`, and isolated `memray` memory footprints vs. `scipy`, `pykdtree`, `scikit-learn`, `PyKeOps`, `pynndescent`, `kiddo`, and `rstar`.
 
 - **[Spanning Trees (MST)](mst.md)**
 
@@ -59,8 +59,9 @@ hide:
 
 | Workload | `spatial-trees` | Baseline | Ratio |
 |---|---:|---:|---:|
-| `KdTree` ($d=8$, $n=10\text{k}$, $k=10$) | **7.19 ms** | 22.57 ms (`scipy.cKDTree`) | **$3.1\times$** |
-| `GreedyTree` (2D torus in $\mathbb{R}^{100}$, $k=10$) | **18.67 ms** | 19.57 ms (`pykdtree`) / 35.68 ms (`scipy`) | **Fastest** |
+| `QuadTree` 2D radius ($n=10\text{k}$, ~22 nbrs, 1T) | **0.36 ms** | 0.81 ms (`scipy.cKDTree`) / 0.58 ms (`sklearn`) | **$2.2\times$** |
+| `KdTree` 3D $k$-NN ($n=25\text{k}, m=2\text{k}$, MT) | **0.63 ms** | 1.14 ms (`scipy` MT) / 0.40 ms (`pykdtree` MT) | **$1.8\times$ vs `scipy`** |
+| `GreedyTree` (2D torus in $\mathbb{R}^{100}$, 1T) | **1.97 ms** | 3.13 ms (`scipy`) / 4.48 ms (`pykdtree`) | **Fastest** |
 | `KdTree` Rust $k$-NN ($d=8$, $n=10\text{k}$, $k=10$) | **5.67 ms** | 6.30 ms (`kiddo`) / 33.40 ms (`rstar`) | **Fastest** |
 | Metric MST (`haversine` $S^2$, $n=2\text{k}$) | **23.59 ms** | 59.34 ms (`prim_mst`) | **$2.5\times$** |
 | Mutual-Reachability MST (2D, $n=8\text{k}$, 1T) | **30.52 ms** | 45.77 ms (`fast-hdbscan` 1T) | **$1.5\times$** |
@@ -71,6 +72,12 @@ hide:
 ## Reproducing
 
 ```bash
+uv run --no-project --refresh-package spatial-trees \
+    --config-settings-package 'spatial-trees:build-args=--features=parallel' \
+    --with-editable . --with scipy --with pykdtree --with scikit-learn \
+    --with pykeops --with pynndescent --with memray \
+    python benchmarks/bench_proximity.py
+
 just bench benchmarks/bench_suite.py
 just rust-bench
 

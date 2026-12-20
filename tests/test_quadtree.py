@@ -17,6 +17,7 @@ from spatial_trees import (
     Matern32,
     QuadTree,
     ScalarCauchy,
+    dual_kernel_sum,
     dual_knn,
     dual_radius_graph,
     mst,
@@ -238,5 +239,131 @@ def test_quadtree_degeneracies_and_validation() -> None:
         lambda: Gaussian(bandwidth=0.0),
     )
     for fn in invalid_calls:
+        with pytest.raises(ValueError):
+            fn()
+
+
+def test_dual_kernel_sum_parity_convergence_and_signed_weights() -> None:
+    rng = np.random.default_rng(83)
+    pts = rng.uniform(-8.0, 8.0, size=(140, 2))
+    q_pts = rng.uniform(-8.0, 8.0, size=(70, 2))
+    weights = rng.uniform(0.5, 2.5, size=140)
+    r_tree = QuadTree(pts, weights=weights, leaf_size=6, max_depth=24)
+    q_tree = QuadTree(q_pts, leaf_size=6, max_depth=24)
+
+    kernels: tuple[KernelSpec, ...] = (
+        InverseSquare(eps=0.25),
+        InverseDistance(eps=0.25),
+        Cauchy(bandwidth=2.5),
+        Gaussian(bandwidth=2.5),
+        Logarithmic(eps=0.25),
+        Laplace(bandwidth=2.5),
+        ScalarCauchy(bandwidth=2.5),
+        Matern32(bandwidth=2.5),
+        "inverse_distance",
+        "gaussian",
+    )
+    no_self_skip = (Gaussian, Laplace, ScalarCauchy, Matern32)
+    no_self_names = {"gaussian", "laplace", "scalar_cauchy", "matern32"}
+
+    for kernel in kernels:
+        ex_self = not isinstance(kernel, no_self_skip) and kernel not in no_self_names
+        exact = r_tree.barnes_hut(
+            kernel=kernel,
+            order=0,
+            theta=0.0,
+            eps=0.25,
+            bandwidth=2.5,
+            exclude_self=ex_self,
+        ).values
+        # Exact parity when pruning=False or theta=0.0.
+        noprune = dual_kernel_sum(
+            r_tree,
+            kernel=kernel,
+            order=1,
+            theta=0.6,
+            eps=0.25,
+            bandwidth=2.5,
+            pruning=False,
+            exclude_self=ex_self,
+        )
+        assert noprune.m2l_evals == 0 and noprune.m2p_evals == 0
+        assert np.allclose(noprune.values, exact, atol=1e-11)
+
+        # Pure M2L: order=1 strictly improves on order=0 at theta=0.5.
+        res0 = dual_kernel_sum(
+            r_tree,
+            kernel=kernel,
+            order=0,
+            theta=0.5,
+            eps=0.25,
+            bandwidth=2.5,
+            exclude_self=ex_self,
+            m2p_threshold=0,
+        )
+        res1 = dual_kernel_sum(
+            r_tree,
+            kernel=kernel,
+            order=1,
+            theta=0.5,
+            eps=0.25,
+            bandwidth=2.5,
+            exclude_self=ex_self,
+            m2p_threshold=0,
+        )
+        assert res1.m2l_evals > 0
+        assert _rel_l2(res1.values, exact) < _rel_l2(res0.values, exact)
+
+    # All three traversal orders agree on exactness when theta=0.0.
+    ker_ref = InverseDistance(eps=0.25)
+    exact_ref = r_tree.barnes_hut(kernel=ker_ref, theta=0.0).values
+    for trav in ("dfs", "best_first", "bfs"):
+        res = dual_kernel_sum(r_tree, kernel=ker_ref, order=1, theta=0.0, traversal=trav)
+        assert np.allclose(res.values, exact_ref, atol=1e-11)
+
+    # Bichromatic query tree vs. reference tree.
+    b_exact = r_tree.barnes_hut(
+        targets=q_pts, kernel=Gaussian(2.5), theta=0.0, exclude_self=False
+    ).values
+    b_res = dual_kernel_sum(q_tree, r_tree, kernel=Gaussian(2.5), order=1, theta=0.4)
+    assert b_res.values.shape == (70,)
+    assert b_res.m2l_evals + b_res.m2p_evals > 0
+    assert _rel_l2(b_res.values, b_exact) < 1e-2
+
+    # Cancelling signed weights (+1 / -1) must remain exact at theta=0.0 for both solvers.
+    signed_pts = np.array(
+        [
+            [0.0, 0.0],
+            [0.1, 0.05],
+            [0.2, 0.1],
+            [0.25, 0.15],
+            [5.0, 5.0],
+            [5.1, 5.05],
+            [5.2, 5.1],
+            [5.25, 5.15],
+        ],
+        dtype=np.float64,
+    )
+    signed_w = np.array([1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0], dtype=np.float64)
+    s_tree = QuadTree(signed_pts, weights=signed_w, leaf_size=4)
+    diff = signed_pts[:, None, :] - signed_pts[None, :, :]
+    r2 = np.sum(diff * diff, axis=2) + 0.04
+    np.fill_diagonal(r2, np.inf)
+    oracle = np.einsum("ijc,ij,j->ic", diff, 1.0 / r2, signed_w)
+    bh_s = s_tree.barnes_hut(kernel=InverseDistance(0.2), theta=0.0).values
+    dt_s = dual_kernel_sum(s_tree, kernel=InverseDistance(0.2), theta=0.0).values
+    assert np.allclose(bh_s, oracle, atol=1e-12)
+    assert np.allclose(dt_s, oracle, atol=1e-12)
+
+    # Degenerates and validation errors.
+    empty = QuadTree(np.zeros((0, 2)))
+    assert dual_kernel_sum(empty).values.shape == (0, 2)
+    bad_calls = (
+        lambda: dual_kernel_sum(r_tree, theta=-0.1),
+        lambda: dual_kernel_sum(r_tree, order=2),  # pyrefly: ignore[bad-argument-type]
+        lambda: dual_kernel_sum(r_tree, m2p_threshold=-1),
+        lambda: dual_kernel_sum(r_tree, traversal="invalid"),  # pyrefly: ignore[bad-argument-type]
+    )
+    for fn in bad_calls:
         with pytest.raises(ValueError):
             fn()

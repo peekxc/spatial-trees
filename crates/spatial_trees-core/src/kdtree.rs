@@ -8,6 +8,7 @@ use ndarray::ArrayView2;
 use crate::bounds::AabbView;
 use crate::inspect::KdTreeStructure;
 use crate::metrics::{LpMetric, Metric};
+use crate::parallel::{build_csr_with_scratch, fill_knn_with_scratch, map_with_scratch};
 use crate::tree::MetricTree;
 use crate::types::{
     CsrGraph, Distance, KnnResult, NULL_NODE, NodeId, PointId, TreeError, ensure_all_finite,
@@ -295,24 +296,29 @@ impl<M: Metric> KdTree<M> {
         }
 
         let inv_approx = 1.0 / (1.0 + eps);
-        let mut indices = Vec::with_capacity(num_queries * k_eff);
-        let mut distances = Vec::with_capacity(num_queries * k_eff);
-        let mut heap: BinaryHeap<HeapNeighbor> = BinaryHeap::with_capacity(k_eff + 1);
-        let mut stack: Vec<(NodeId, Distance)> = Vec::with_capacity(64);
-        let mut row_buf: Vec<HeapNeighbor> = Vec::with_capacity(k_eff);
-
-        for qi in 0..num_queries {
-            let q = &q_coords[qi * self.dim..(qi + 1) * self.dim];
-            self.knn_single(q, k_eff, eps, inv_approx, &mut heap, &mut stack);
-            row_buf.clear();
-            while let Some(item) = heap.pop() {
-                row_buf.push(item);
-            }
-            for item in row_buf.iter().rev() {
-                indices.push(item.id);
-                distances.push(self.metric.finalize_distance(item.raw_dist));
-            }
-        }
+        let (indices, distances) = fill_knn_with_scratch(
+            num_queries,
+            k_eff,
+            || {
+                (
+                    BinaryHeap::<HeapNeighbor>::with_capacity(k_eff + 1),
+                    Vec::<(NodeId, Distance)>::with_capacity(64),
+                    Vec::<HeapNeighbor>::with_capacity(k_eff),
+                )
+            },
+            |(heap, stack, row_buf), qi, idx_row, dist_row| {
+                let q = &q_coords[qi * self.dim..(qi + 1) * self.dim];
+                self.knn_single(q, k_eff, eps, inv_approx, heap, stack);
+                row_buf.clear();
+                while let Some(item) = heap.pop() {
+                    row_buf.push(item);
+                }
+                for (slot, item) in row_buf.iter().rev().enumerate() {
+                    idx_row[slot] = item.id;
+                    dist_row[slot] = self.metric.finalize_distance(item.raw_dist);
+                }
+            },
+        );
 
         Ok(KnnResult {
             num_queries,
@@ -342,12 +348,14 @@ impl<M: Metric> KdTree<M> {
         }
 
         let raw_r = self.metric.raw_from_distance(radius);
-        let mut counts = Vec::with_capacity(num_queries);
-        let mut stack: Vec<NodeId> = Vec::with_capacity(64);
-        for qi in 0..num_queries {
-            let q = &q_coords[qi * self.dim..(qi + 1) * self.dim];
-            counts.push(self.count_radius_single(q, raw_r, &mut stack));
-        }
+        let counts = map_with_scratch(
+            num_queries,
+            || Vec::<NodeId>::with_capacity(64),
+            |stack, qi| {
+                let q = &q_coords[qi * self.dim..(qi + 1) * self.dim];
+                self.count_radius_single(q, raw_r, stack)
+            },
+        );
         Ok(counts)
     }
 
@@ -441,30 +449,14 @@ impl<M: Metric> KdTree<M> {
         }
 
         let raw_r = self.metric.raw_from_distance(radius);
-        let mut indptr = Vec::with_capacity(num_queries + 1);
-        indptr.push(0);
-        let mut indices = Vec::new();
-        let mut data = Vec::new();
-        let mut stack: Vec<NodeId> = Vec::with_capacity(64);
-        let mut row_hits: Vec<(Distance, PointId)> = Vec::new();
-
-        for qi in 0..num_queries {
-            let q = &q_coords[qi * self.dim..(qi + 1) * self.dim];
-            row_hits.clear();
-            self.radius_single(q, raw_r, &mut stack, &mut row_hits);
-            row_hits.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-            for &(dist, id) in &row_hits {
-                indices.push(id);
-                data.push(dist);
-            }
-            indptr.push(indices.len());
-        }
-
-        Ok(CsrGraph {
-            indptr,
-            indices,
-            data,
-        })
+        Ok(build_csr_with_scratch(
+            num_queries,
+            || Vec::<NodeId>::with_capacity(64),
+            |stack, qi, row_hits| {
+                let q = &q_coords[qi * self.dim..(qi + 1) * self.dim];
+                self.radius_single(q, raw_r, stack, row_hits);
+            },
+        ))
     }
 
     /// Reorders the node arena and bounding-box buffers in $O(n)$ time into the specified

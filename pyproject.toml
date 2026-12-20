@@ -84,7 +84,7 @@ layers = [
     "spatial_trees.wspd",
     "spatial_trees.mst",
     "spatial_trees.dual_tree",
-    "spatial_trees.kdtree | spatial_trees.covertree | spatial_trees.greedy_tree | spatial_trees.split_tree | spatial_trees.quadtree | spatial_trees.segment_tree | spatial_trees.btree",
+    "spatial_trees.kdtree | spatial_trees.covertree | spatial_trees.greedy_tree | spatial_trees.split_tree | spatial_trees.quadtree | spatial_trees.segment_tree | spatial_trees.btree | spatial_trees.nn_descent",
     "spatial_trees.metrics",
     "spatial_trees.types",
     "spatial_trees.utility",
