@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import math
 
-import numpy as np
 from numpy.typing import ArrayLike
 
-from ._core import _GreedyTree
+from ._core import _GreedyTree, py_greedy_permutation
 from .metrics import MetricSpec, normalize_cover_metric
 from .types import (
+    GreedyMethodName,
     GreedyPermutation,
     GreedyTreeStructure,
     Indices,
@@ -18,10 +18,21 @@ from .types import (
     Points,
     RadiusGraph,
     as_points,
+    as_precomputed_distances,
 )
-from .utility import ensure, infer_condensed_size
+from .utility import ensure, validate_layout, validate_nonneg_finite, validate_radius
 
-_VALID_LAYOUTS = frozenset({"dfs", "bfs", "veb"})
+_VALID_METHODS = frozenset({"auto", "gonzalez", "clarkson", "fvm"})
+
+
+def _validate_build_opts(method: str, approx: float) -> float:
+    ensure(
+        method in _VALID_METHODS,
+        f"method must be 'auto', 'gonzalez', 'clarkson', or 'fvm', got {method!r}",
+    )
+    a = float(approx)
+    ensure(math.isfinite(a) and a >= 1.0, f"approx must be finite and >= 1.0, got {approx}")
+    return a
 
 
 class GreedyTree:
@@ -39,6 +50,9 @@ class GreedyTree:
         p: Optional Minkowski exponent when ``metric="minkowski"``.
         start: Zero-based index of the initial seed point $p_0$ (ignored when ``n == 0``).
         layout: Arena memory layout (``"dfs"``, ``"bfs"``, or cache-oblivious ``"veb"``).
+        method: Permutation builder (``"auto"``, ``"gonzalez"``, ``"clarkson"``, or ``"fvm"``).
+        approx: Approximation factor $\\alpha \\ge 1.0$ (``1.0`` produces an exact greedy
+            permutation; tree covering balls remain exact for queries at all values).
 
     See Also:
         [greedy_permutation][spatial_trees.greedy_tree.greedy_permutation],
@@ -58,13 +72,24 @@ class GreedyTree:
         p: float | None = None,
         start: int = 0,
         layout: LayoutName = "dfs",
+        method: GreedyMethodName = "auto",
+        approx: float = 1.0,
     ) -> None:
         pts = as_points(points, name="points")
         metric_name, order = normalize_cover_metric(metric, p=p)
-        ensure(layout in _VALID_LAYOUTS, f"layout must be 'dfs', 'bfs', or 'veb', got {layout!r}")
+        validate_layout(layout)
+        approx_f = _validate_build_opts(method, approx)
         if pts.shape[0] > 0:
             ensure(0 <= start < pts.shape[0], f"start index {start} out of range")
-        self._core = _GreedyTree(pts, metric=metric_name, p=order, start=start, layout=layout)
+        self._core = _GreedyTree(
+            pts,
+            metric=metric_name,
+            p=order,
+            start=start,
+            layout=layout,
+            method=method,
+            approx=approx_f,
+        )
 
     @classmethod
     def from_precomputed(
@@ -74,6 +99,8 @@ class GreedyTree:
         n_points: int | None = None,
         start: int = 0,
         layout: LayoutName = "dfs",
+        method: GreedyMethodName = "auto",
+        approx: float = 1.0,
     ) -> GreedyTree:
         """Build a greedy tree from a square ``(n, n)`` or condensed distance matrix.
 
@@ -82,27 +109,27 @@ class GreedyTree:
             n_points: Optional point count disambiguating ``n=0`` vs ``n=1`` when condensed.
             start: Zero-based seed point index $p_0$.
             layout: Arena memory layout (``"dfs"``, ``"bfs"``, or ``"veb"``).
+            method: Permutation builder (``"auto"``, ``"gonzalez"``, ``"clarkson"``, or ``"fvm"``).
+            approx: Approximation factor $\\alpha \\ge 1.0$.
 
         Returns:
             Constructed [GreedyTree][spatial_trees.greedy_tree.GreedyTree] over the finite metric.
         """
-        ensure(layout in _VALID_LAYOUTS, f"layout must be 'dfs', 'bfs', or 'veb', got {layout!r}")
-        arr = np.ascontiguousarray(np.asarray(distances, dtype=np.float64))
-        valid = bool(np.all(np.isfinite(arr)) and np.all(arr >= 0.0))
-        ensure(valid, "precomputed distances must be finite and non-negative")
+        validate_layout(layout)
+        approx_f = _validate_build_opts(method, approx)
+        arr, n = as_precomputed_distances(distances, n_points=n_points)
+        n_total = arr.shape[0] if n is None else n
+        if n_total > 0:
+            ensure(0 <= start < n_total, f"start index {start} out of range")
         inst = cls.__new__(cls)
-        if arr.ndim == 2:
-            ensure(arr.shape[0] == arr.shape[1], f"distance matrix must be square, got {arr.shape}")
-            if arr.shape[0] > 0:
-                ensure(0 <= start < arr.shape[0], f"start index {start} out of range")
-            inst._core = _GreedyTree.from_square(arr, start=start, layout=layout)
-            return inst
-        ensure(arr.ndim == 1, f"precomputed distances must be 1D or 2D, got {arr.ndim}D")
-        n = infer_condensed_size(int(arr.shape[0])) if n_points is None else n_points
-        ensure(n >= 0, f"n_points must be non-negative, got {n}")
-        if n > 0:
-            ensure(0 <= start < n, f"start index {start} out of range")
-        inst._core = _GreedyTree.from_condensed(n, arr, start=start, layout=layout)
+        if n is None:
+            inst._core = _GreedyTree.from_square(
+                arr, start=start, layout=layout, method=method, approx=approx_f
+            )
+        else:
+            inst._core = _GreedyTree.from_condensed(
+                n, arr, start=start, layout=layout, method=method, approx=approx_f
+            )
         return inst
 
     def __len__(self) -> int:
@@ -147,6 +174,11 @@ class GreedyTree:
         return self._core.layout
 
     @property
+    def approx(self) -> float:
+        """Return the permutation approximation factor $\\alpha \\ge 1.0$."""
+        return self._core.approx
+
+    @property
     def points(self) -> Points:
         """Return stored ``(n, d)`` coordinates (empty for precomputed spaces)."""
         return self._core.points()
@@ -173,7 +205,7 @@ class GreedyTree:
         Returns:
             This greedy tree instance for chaining.
         """
-        ensure(layout in _VALID_LAYOUTS, f"layout must be 'dfs', 'bfs', or 'veb', got {layout!r}")
+        validate_layout(layout)
         self._core.compact(layout)
         return self
 
@@ -198,9 +230,7 @@ class GreedyTree:
         Returns:
             1D ``int64`` array of landmark point indices forming a covering net at ``radius``.
         """
-        r = float(radius)
-        ensure((not math.isnan(r)) and r >= 0.0, f"radius must be non-negative, got {radius}")
-        return self._core.net_at_radius(r)
+        return self._core.net_at_radius(validate_radius(radius))
 
     def query_knn(self, queries: ArrayLike, k: int = 1, *, eps: float = 0.0) -> KnnResult:
         """Find exact or $(1 + \\varepsilon)$-approximate $k$ nearest neighbors per query.
@@ -214,11 +244,9 @@ class GreedyTree:
             [KnnResult][spatial_trees.types.KnnResult] with neighbor indices and distances.
         """
         ensure(k >= 0, f"k must be non-negative, got {k}")
-        eps_f = float(eps)
-        ensure(math.isfinite(eps_f) and eps_f >= 0.0, f"eps must be finite and >= 0, got {eps}")
+        eps_f = validate_nonneg_finite(eps, "eps")
         ensure(self.metric != "precomputed", "use dual_knn on precomputed GreedyTree instances")
-        q = as_points(queries, name="queries")
-        ensure(q.shape[1] == self.dim, f"query dim {q.shape[1]} != tree dim {self.dim}")
+        q = as_points(queries, name="queries", dim=self.dim)
         indices, distances = self._core.query_knn(q, k, eps_f)
         return KnnResult(indices=indices, distances=distances)
 
@@ -232,11 +260,9 @@ class GreedyTree:
         Returns:
             [RadiusGraph][spatial_trees.types.RadiusGraph] storing sorted CSR neighbors.
         """
-        r = float(radius)
-        ensure((not math.isnan(r)) and r >= 0.0, f"radius must be non-negative, got {radius}")
+        r = validate_radius(radius)
         ensure(self.metric != "precomputed", "use dual_radius_graph on precomputed GreedyTree")
-        q = as_points(queries, name="queries")
-        ensure(q.shape[1] == self.dim, f"query dim {q.shape[1]} != tree dim {self.dim}")
+        q = as_points(queries, name="queries", dim=self.dim)
         indptr, indices, data = self._core.query_radius(q, r)
         return RadiusGraph(indptr=indptr, indices=indices, data=data)
 
@@ -253,11 +279,9 @@ class GreedyTree:
         Returns:
             ``(m,)`` ``int64`` array of neighbor counts per query row.
         """
-        r = float(radius)
-        ensure((not math.isnan(r)) and r >= 0.0, f"radius must be non-negative, got {radius}")
+        r = validate_radius(radius)
         ensure(self.metric != "precomputed", "count_radius is unsupported on precomputed trees")
-        q = as_points(queries, name="queries")
-        ensure(q.shape[1] == self.dim, f"query dim {q.shape[1]} != tree dim {self.dim}")
+        q = as_points(queries, name="queries", dim=self.dim)
         return self._core.count_radius(q, r)
 
     def verify_invariants(self) -> None:
@@ -266,35 +290,8 @@ class GreedyTree:
 
     def structure(self) -> GreedyTreeStructure:
         """Export a read-only structural snapshot for inspection and visualization."""
-        (n_points, dim, n_nodes, height), arrays = self._core.structure()
-        (
-            left,
-            right,
-            parent,
-            depth,
-            centers,
-            radii,
-            permutation,
-            predecessors,
-            insertion_radii,
-            points,
-        ) = arrays
-        return GreedyTreeStructure(
-            n_points=n_points,
-            dim=dim,
-            n_nodes=n_nodes,
-            height=height,
-            left=left,
-            right=right,
-            parent=parent,
-            depth=depth,
-            centers=centers,
-            radii=radii,
-            permutation=permutation,
-            predecessors=predecessors,
-            insertion_radii=insertion_radii,
-            points=points,
-        )
+        meta, arrays = self._core.structure()
+        return GreedyTreeStructure(*meta, *arrays)
 
 
 def greedy_permutation(
@@ -303,21 +300,46 @@ def greedy_permutation(
     metric: MetricSpec = "euclidean",
     p: float | None = None,
     start: int = 0,
+    method: GreedyMethodName = "auto",
+    approx: float = 1.0,
+    max_points: int | None = None,
+    min_radius: float | None = None,
 ) -> GreedyPermutation:
-    """Compute an exact greedy permutation (Gonzalez farthest-point traversal) of ``points``.
+    """Compute an exact or $\\alpha$-approximate greedy permutation of ``points``.
 
-    This function returns the full greedy ordering, nearest predecessor map, and
-    monotonically non-increasing insertion radii in $O(n \\log \\Delta)$ time for doubling
-    metric spaces.
+    This function returns the greedy ordering, predecessor map, and monotonically
+    non-increasing insertion radii directly without constructing a tree arena.
 
     Args:
         points: ``(n, d)`` numeric coordinates.
         metric: Metric name or [Minkowski][spatial_trees.metrics.Minkowski] descriptor.
         p: Optional Minkowski exponent when ``metric="minkowski"``.
         start: Zero-based index of the initial seed point $p_0$.
+        method: Permutation builder (``"auto"``, ``"gonzalez"``, ``"clarkson"``, or ``"fvm"``).
+        approx: Approximation factor $\\alpha \\ge 1.0$ (``1.0`` guarantees an exact ordering).
+        max_points: Optional prefix length cap stopping traversal early.
+        min_radius: Optional insertion-radius lower threshold stopping traversal early.
 
     Returns:
         [GreedyPermutation][spatial_trees.types.GreedyPermutation] holding ``order``,
         ``predecessors``, and ``radii``.
     """
-    return GreedyTree(points, metric=metric, p=p, start=start).permutation
+    pts = as_points(points, name="points")
+    metric_name, order = normalize_cover_metric(metric, p=p)
+    approx_f = _validate_build_opts(method, approx)
+    if pts.shape[0] > 0:
+        ensure(0 <= start < pts.shape[0], f"start index {start} out of range")
+    if max_points is not None:
+        ensure(max_points >= 0, f"max_points must be non-negative, got {max_points}")
+    min_rad = None if min_radius is None else validate_radius(min_radius, name="min_radius")
+    perm_order, preds, radii = py_greedy_permutation(
+        pts,
+        metric=metric_name,
+        p=order,
+        start=start,
+        method=method,
+        approx=approx_f,
+        max_points=max_points,
+        min_radius=min_rad,
+    )
+    return GreedyPermutation(order=perm_order, predecessors=preds, radii=radii)

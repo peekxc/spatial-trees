@@ -2,6 +2,11 @@
 
 --8<-- "docs/_includes/attribution.html"
 
+<p class="mt-page-badges">
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/tree/main/crates/spatial_trees-core/src/dual_tree" title="Rust module spatial_trees_core::dual_tree"><span class="mt-badge-key">rust</span><span class="mt-badge-val">dual_tree</span></a>
+  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/all (182.0 KB gz)"><span class="mt-badge-key">wasm/all</span><span class="mt-badge-val">182.0 KB gz</span></a>
+</p>
+
 A **dual-tree traversal** evaluates a pairwise geometric query between a query set $Q$ and a reference set $X$ by simultaneously traversing a query tree $T_Q$ and a reference tree $T_X$[^1]. Rather than querying each point $q \in Q$ independently, the traverser scores pairs of nodes $(u, v) \in T_Q \times T_X$ using exact inter-node distance bounds:
 
 $$

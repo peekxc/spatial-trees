@@ -2,6 +2,11 @@
 
 --8<-- "docs/_includes/attribution.html"
 
+<p class="mt-page-badges">
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/quadtree.rs" title="Rust module spatial_trees_core::quadtree"><span class="mt-badge-key">rust</span><span class="mt-badge-val">quadtree</span></a>
+  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/quadtree (21.8 KB gz)"><span class="mt-badge-key">wasm/quadtree</span><span class="mt-badge-val">21.8 KB gz</span></a>
+</p>
+
 A [quadtree](https://en.wikipedia.org/wiki/Quadtree) recursively partitions a planar point set $X \subset \mathbb{R}^2$ into four square sub-cells (`SW`, `SE`, `NW`, `NE`) until each leaf holds at most `leaf_size` points or reaches `max_depth`. Each node $u$ stores its tight bounding box for exact spatial and dual-tree queries alongside its accumulated weight $W_u$ and weighted centroid $c_u$:
 
 $$

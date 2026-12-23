@@ -1,20 +1,26 @@
 //! PyO3 bindings for [`spatial_trees_core::NNDescent`].
 
-use ndarray::Array2;
-use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
-use pyo3::exceptions::PyValueError;
+use numpy::{PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
 use spatial_trees_core::{GeneralMetric, NNDescent, NNDescentConfig, Precomputed};
 
-use crate::kdtree::to_py_err;
+use crate::convert::{
+    CsrArrays, KnnArrays, csr_to_py, extract_square_matrix, knn_to_py, to_py_err, to_pyarray2,
+    widen_u32, widen_usize,
+};
 
-type KnnPair<'py> = (Bound<'py, PyArray2<i64>>, Bound<'py, PyArray2<f64>>);
-type CsrTriple<'py> = (
-    Bound<'py, PyArray1<i64>>,
-    Bound<'py, PyArray1<i64>>,
-    Bound<'py, PyArray1<f64>>,
-);
 type StatsTuple = (u32, u64, u64, usize, usize);
+type NNDescentConfigTuple = (
+    usize,
+    Option<usize>,
+    Option<usize>,
+    Option<usize>,
+    Option<usize>,
+    f64,
+    f64,
+    f64,
+    u64,
+);
 type StructureTuple<'py> = (
     usize,
     usize,
@@ -32,18 +38,18 @@ pub struct PyNNDescent {
     pub(crate) inner: NNDescent,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn make_config(
-    n_neighbors: usize,
-    n_trees: Option<usize>,
-    leaf_size: Option<usize>,
-    max_candidates: Option<usize>,
-    max_iters: Option<usize>,
-    delta: f64,
-    pruning_degree_multiplier: f64,
-    diversify_prob: f64,
-    seed: u64,
-) -> NNDescentConfig {
+fn unpack_config(cfg: NNDescentConfigTuple) -> NNDescentConfig {
+    let (
+        n_neighbors,
+        n_trees,
+        leaf_size,
+        max_candidates,
+        max_iters,
+        delta,
+        pruning_degree_multiplier,
+        diversify_prob,
+        seed,
+    ) = cfg;
     NNDescentConfig {
         n_neighbors,
         n_trees,
@@ -57,60 +63,19 @@ fn make_config(
     }
 }
 
-fn knn_to_py<'py>(py: Python<'py>, res: spatial_trees_core::KnnResult) -> PyResult<KnnPair<'py>> {
-    let idx_i64: Vec<i64> = res.indices.into_iter().map(i64::from).collect();
-    let idx_arr = Array2::from_shape_vec((res.num_queries, res.k), idx_i64)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    let dist_arr = Array2::from_shape_vec((res.num_queries, res.k), res.distances)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok((idx_arr.into_pyarray(py), dist_arr.into_pyarray(py)))
-}
-
 #[pymethods]
 impl PyNNDescent {
     #[new]
-    #[pyo3(signature = (
-        points,
-        n_neighbors=15,
-        metric="euclidean",
-        p=None,
-        n_trees=None,
-        leaf_size=None,
-        max_candidates=None,
-        max_iters=None,
-        delta=0.001,
-        pruning_degree_multiplier=1.5,
-        diversify_prob=1.0,
-        seed=42,
-    ))]
-    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (points, config, metric="euclidean", p=None))]
     fn new(
         py: Python<'_>,
         points: PyReadonlyArray2<'_, f64>,
-        n_neighbors: usize,
+        config: NNDescentConfigTuple,
         metric: &str,
         p: Option<f64>,
-        n_trees: Option<usize>,
-        leaf_size: Option<usize>,
-        max_candidates: Option<usize>,
-        max_iters: Option<usize>,
-        delta: f64,
-        pruning_degree_multiplier: f64,
-        diversify_prob: f64,
-        seed: u64,
     ) -> PyResult<Self> {
         let gm = GeneralMetric::from_spec(metric, p).map_err(to_py_err)?;
-        let cfg = make_config(
-            n_neighbors,
-            n_trees,
-            leaf_size,
-            max_candidates,
-            max_iters,
-            delta,
-            pruning_degree_multiplier,
-            diversify_prob,
-            seed,
-        );
+        let cfg = unpack_config(config);
         let view = points.as_array();
         let inner = py
             .allow_threads(|| NNDescent::build(view, gm, cfg))
@@ -119,47 +84,13 @@ impl PyNNDescent {
     }
 
     #[staticmethod]
-    #[pyo3(signature = (
-        matrix,
-        n_neighbors=15,
-        max_candidates=None,
-        max_iters=None,
-        delta=0.001,
-        pruning_degree_multiplier=1.5,
-        diversify_prob=1.0,
-        seed=42,
-    ))]
-    #[allow(clippy::too_many_arguments)]
     fn from_precomputed_square(
         py: Python<'_>,
         matrix: PyReadonlyArray2<'_, f64>,
-        n_neighbors: usize,
-        max_candidates: Option<usize>,
-        max_iters: Option<usize>,
-        delta: f64,
-        pruning_degree_multiplier: f64,
-        diversify_prob: f64,
-        seed: u64,
+        config: NNDescentConfigTuple,
     ) -> PyResult<Self> {
-        let view = matrix.as_array();
-        let (n, m) = view.dim();
-        if n != m {
-            return Err(PyValueError::new_err(format!(
-                "precomputed distance matrix must be square, got ({n}, {m})"
-            )));
-        }
-        let flat: Vec<f64> = view.iter().copied().collect();
-        let cfg = make_config(
-            n_neighbors,
-            Some(0),
-            None,
-            max_candidates,
-            max_iters,
-            delta,
-            pruning_degree_multiplier,
-            diversify_prob,
-            seed,
-        );
+        let (n, flat) = extract_square_matrix(matrix)?;
+        let cfg = unpack_config(config);
         let inner = py
             .allow_threads(|| {
                 let pre = Precomputed::from_square(n, &flat)?;
@@ -170,42 +101,14 @@ impl PyNNDescent {
     }
 
     #[staticmethod]
-    #[pyo3(signature = (
-        n_points,
-        condensed,
-        n_neighbors=15,
-        max_candidates=None,
-        max_iters=None,
-        delta=0.001,
-        pruning_degree_multiplier=1.5,
-        diversify_prob=1.0,
-        seed=42,
-    ))]
-    #[allow(clippy::too_many_arguments)]
     fn from_precomputed_condensed(
         py: Python<'_>,
         n_points: usize,
         condensed: PyReadonlyArray1<'_, f64>,
-        n_neighbors: usize,
-        max_candidates: Option<usize>,
-        max_iters: Option<usize>,
-        delta: f64,
-        pruning_degree_multiplier: f64,
-        diversify_prob: f64,
-        seed: u64,
+        config: NNDescentConfigTuple,
     ) -> PyResult<Self> {
         let vals = condensed.as_slice()?.to_vec();
-        let cfg = make_config(
-            n_neighbors,
-            Some(0),
-            None,
-            max_candidates,
-            max_iters,
-            delta,
-            pruning_degree_multiplier,
-            diversify_prob,
-            seed,
-        );
+        let cfg = unpack_config(config);
         let inner = py
             .allow_threads(|| {
                 let pre = Precomputed::from_condensed(n_points, vals)?;
@@ -247,20 +150,12 @@ impl PyNNDescent {
         )
     }
 
-    fn neighbor_graph<'py>(&self, py: Python<'py>) -> PyResult<KnnPair<'py>> {
-        let res = self.inner.neighbor_graph();
-        knn_to_py(py, res)
+    fn neighbor_graph<'py>(&self, py: Python<'py>) -> PyResult<KnnArrays<'py>> {
+        knn_to_py(py, self.inner.neighbor_graph())
     }
 
-    fn search_graph<'py>(&self, py: Python<'py>) -> CsrTriple<'py> {
-        let csr = self.inner.search_graph();
-        let indptr: Vec<i64> = csr.indptr.into_iter().map(|v| v as i64).collect();
-        let indices: Vec<i64> = csr.indices.into_iter().map(i64::from).collect();
-        (
-            PyArray1::from_vec(py, indptr),
-            PyArray1::from_vec(py, indices),
-            PyArray1::from_vec(py, csr.data),
-        )
+    fn search_graph<'py>(&self, py: Python<'py>) -> CsrArrays<'py> {
+        csr_to_py(py, self.inner.search_graph())
     }
 
     #[pyo3(signature = (queries, k=10, epsilon=0.1))]
@@ -270,7 +165,7 @@ impl PyNNDescent {
         queries: PyReadonlyArray2<'py, f64>,
         k: usize,
         epsilon: f64,
-    ) -> PyResult<KnnPair<'py>> {
+    ) -> PyResult<KnnArrays<'py>> {
         let view = queries.as_array();
         let res = py
             .allow_threads(|| self.inner.query_knn(view, k, epsilon))
@@ -280,18 +175,11 @@ impl PyNNDescent {
 
     fn structure<'py>(&self, py: Python<'py>) -> PyResult<StructureTuple<'py>> {
         let s = py.allow_threads(|| self.inner.structure());
-        let idx_i64: Vec<i64> = s.neighbor_indices.into_iter().map(i64::from).collect();
-        let idx_arr = Array2::from_shape_vec((s.n_points, s.k), idx_i64)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let dist_arr = Array2::from_shape_vec((s.n_points, s.k), s.neighbor_distances)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let deg_i64: Vec<i64> = s.search_degrees.into_iter().map(|v| v as i64).collect();
+        let idx_arr = to_pyarray2(py, s.n_points, s.k, widen_u32(s.neighbor_indices))?;
+        let dist_arr = to_pyarray2(py, s.n_points, s.k, s.neighbor_distances)?;
+        let deg_arr = PyArray1::from_vec(py, widen_usize(s.search_degrees));
         let pts_2d = match s.points_2d {
-            Some(buf) => {
-                let arr = Array2::from_shape_vec((s.n_points, 2), buf)
-                    .map_err(|e| PyValueError::new_err(e.to_string()))?;
-                Some(arr.into_pyarray(py))
-            }
+            Some(buf) => Some(to_pyarray2(py, s.n_points, 2, buf)?),
             None => None,
         };
         let stats = (
@@ -302,15 +190,7 @@ impl PyNNDescent {
             s.stats.search_graph_edges,
         );
         Ok((
-            s.n_points,
-            s.dim,
-            s.k,
-            s.metric,
-            idx_arr.into_pyarray(py),
-            dist_arr.into_pyarray(py),
-            PyArray1::from_vec(py, deg_i64),
-            stats,
-            pts_2d,
+            s.n_points, s.dim, s.k, s.metric, idx_arr, dist_arr, deg_arr, stats, pts_2d,
         ))
     }
 }

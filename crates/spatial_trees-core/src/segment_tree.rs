@@ -9,7 +9,7 @@
 //!   $O(\log m + k)$ time.
 
 use crate::inspect::{IntervalTreeStructure, SegmentTreeStructure};
-use crate::types::TreeError;
+use crate::types::{TreeError, err_msg};
 
 /// Associative monoid for [`MonoidSegmentTree`].
 pub trait Monoid: Clone {
@@ -144,6 +144,20 @@ pub enum SegmentOp {
 }
 
 impl SegmentOp {
+    /// Parses a canonical operation name (`"sum"`, `"min"`, `"max"`, `"argmin"`, or `"argmax"`).
+    pub fn from_name(name: &str) -> Result<Self, TreeError> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "sum" => Ok(Self::Sum),
+            "min" => Ok(Self::Min),
+            "max" => Ok(Self::Max),
+            "argmin" => Ok(Self::ArgMin),
+            "argmax" => Ok(Self::ArgMax),
+            other => Err(TreeError::InvalidParameter(format!(
+                "op must be 'sum', 'min', 'max', 'argmin', or 'argmax', got {other:?}"
+            ))),
+        }
+    }
+
     /// Canonical lowercase operation identifier.
     pub fn name(self) -> &'static str {
         match self {
@@ -597,7 +611,8 @@ impl SegmentTree {
                 ));
             }
             if lo > hi {
-                return Err(TreeError::InvalidParameter(format!(
+                return Err(TreeError::InvalidParameter(err_msg!(
+                    "interval lower bound exceeds upper bound",
                     "interval lower bound {lo} exceeds upper bound {hi}"
                 )));
             }
@@ -699,7 +714,8 @@ impl SegmentTree {
         let lo = norm_zero(lo);
         let hi = norm_zero(hi);
         if lo > hi {
-            return Err(TreeError::InvalidParameter(format!(
+            return Err(TreeError::InvalidParameter(err_msg!(
+                "interval lower bound exceeds upper bound",
                 "interval lower bound {lo} exceeds upper bound {hi}"
             )));
         }
@@ -707,7 +723,8 @@ impl SegmentTree {
             .endpoints
             .binary_search_by(|e| e.total_cmp(&lo))
             .map_err(|_| {
-                TreeError::InvalidParameter(format!(
+                TreeError::InvalidParameter(err_msg!(
+                    "lower endpoint is not in the tree's endpoint universe",
                     "lower endpoint {lo} is not in the tree's endpoint universe"
                 ))
             })?;
@@ -715,7 +732,8 @@ impl SegmentTree {
             .endpoints
             .binary_search_by(|e| e.total_cmp(&hi))
             .map_err(|_| {
-                TreeError::InvalidParameter(format!(
+                TreeError::InvalidParameter(err_msg!(
+                    "upper endpoint is not in the tree's endpoint universe",
                     "upper endpoint {hi} is not in the tree's endpoint universe"
                 ))
             })?;
@@ -750,7 +768,8 @@ impl SegmentTree {
         let lo = norm_zero(lo);
         let hi = norm_zero(hi);
         if lo > hi {
-            return Err(TreeError::InvalidParameter(format!(
+            return Err(TreeError::InvalidParameter(err_msg!(
+                "query lower bound exceeds upper bound",
                 "query lower bound {lo} exceeds upper bound {hi}"
             )));
         }
@@ -1076,24 +1095,11 @@ impl SegmentTree {
 
         if leaf_l < leaf_r {
             let cap = self.cap;
-            let mut l = leaf_l + cap;
-            let mut r = leaf_r + cap;
-            while l < r {
-                if (l & 1) == 1 {
-                    reg.canonical[l].push(id);
-                    reg.cover_count[l] += 1;
-                    reg.pull_cover(l, cap);
-                    l += 1;
-                }
-                if (r & 1) == 1 {
-                    r -= 1;
-                    reg.canonical[r].push(id);
-                    reg.cover_count[r] += 1;
-                    reg.pull_cover(r, cap);
-                }
-                l >>= 1;
-                r >>= 1;
-            }
+            for_each_canonical_node(leaf_l, leaf_r, cap, |node| {
+                reg.canonical[node].push(id);
+                reg.cover_count[node] += 1;
+                reg.pull_cover(node, cap);
+            });
             if weight != 0.0 {
                 self.apply_range(leaf_l, leaf_r, LazyTag::Add(weight))?;
             }
@@ -1126,28 +1132,13 @@ impl SegmentTree {
 
         if item.leaf_l < item.leaf_r {
             let cap = self.cap;
-            let mut l = item.leaf_l + cap;
-            let mut r = item.leaf_r + cap;
-            while l < r {
-                if (l & 1) == 1 {
-                    if let Some(pos) = reg.canonical[l].iter().position(|&v| v == interval_id) {
-                        reg.canonical[l].swap_remove(pos);
-                    }
-                    reg.cover_count[l] -= 1;
-                    reg.pull_cover(l, cap);
-                    l += 1;
+            for_each_canonical_node(item.leaf_l, item.leaf_r, cap, |node| {
+                if let Some(pos) = reg.canonical[node].iter().position(|&v| v == interval_id) {
+                    reg.canonical[node].swap_remove(pos);
                 }
-                if (r & 1) == 1 {
-                    r -= 1;
-                    if let Some(pos) = reg.canonical[r].iter().position(|&v| v == interval_id) {
-                        reg.canonical[r].swap_remove(pos);
-                    }
-                    reg.cover_count[r] -= 1;
-                    reg.pull_cover(r, cap);
-                }
-                l >>= 1;
-                r >>= 1;
-            }
+                reg.cover_count[node] -= 1;
+                reg.pull_cover(node, cap);
+            });
             if item.weight != 0.0 {
                 self.apply_range(item.leaf_l, item.leaf_r, LazyTag::Add(-item.weight))?;
             }
@@ -1238,7 +1229,8 @@ impl SegmentTree {
             return Ok(0.0);
         }
         if agg.min_val < -1e-12 {
-            return Err(TreeError::InvalidParameter(format!(
+            return Err(TreeError::InvalidParameter(err_msg!(
+                "measure requires non-negative values",
                 "measure requires non-negative values, found minimum {}",
                 agg.min_val
             )));
@@ -1360,7 +1352,8 @@ impl SegmentTree {
             return Ok(None);
         }
         if self.nodes[1].min_val < 0.0 {
-            return Err(TreeError::InvalidParameter(format!(
+            return Err(TreeError::InvalidParameter(err_msg!(
+                "prefix_lower_bound requires non-negative values",
                 "prefix_lower_bound requires non-negative values, found minimum {}",
                 self.nodes[1].min_val
             )));
@@ -1486,20 +1479,40 @@ impl RangeAggregate<SegmentValue> for SegmentTree {
     }
 }
 
-/// Computes the exact area of the union of axis-aligned 2D rectangles `[x0, y0, x1, y1]`
-/// in $O(n \log n)$ time and $O(n)$ space using a 1D elementary-interval [`SegmentTree`]
-/// sweep line (Bentley 1977 / Klee's measure problem).
-pub fn union_area_2d(rectangles: &[[f64; 4]]) -> Result<f64, TreeError> {
+#[inline]
+fn for_each_canonical_node(leaf_l: usize, leaf_r: usize, cap: usize, mut f: impl FnMut(usize)) {
+    let mut l = leaf_l + cap;
+    let mut r = leaf_r + cap;
+    while l < r {
+        if (l & 1) == 1 {
+            f(l);
+            l += 1;
+        }
+        if (r & 1) == 1 {
+            r -= 1;
+            f(r);
+        }
+        l >>= 1;
+        r >>= 1;
+    }
+}
+
+type RectSweepEvent = (f64, i8, usize, f64, f64);
+
+fn prepare_rect_sweep(
+    rectangles: &[[f64; 4]],
+) -> Result<Option<(SegmentTree, Vec<RectSweepEvent>)>, TreeError> {
     let mut ys = Vec::with_capacity(rectangles.len() * 2);
-    let mut events: Vec<(f64, i8, f64, f64)> = Vec::with_capacity(rectangles.len() * 2);
-    for &[x0, y0, x1, y1] in rectangles {
+    let mut events: Vec<RectSweepEvent> = Vec::with_capacity(rectangles.len() * 2);
+    for (idx, &[x0, y0, x1, y1]) in rectangles.iter().enumerate() {
         if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
             return Err(TreeError::NonFiniteValue(
                 "rectangle coordinates must be finite".to_string(),
             ));
         }
         if x0 > x1 || y0 > y1 {
-            return Err(TreeError::InvalidParameter(format!(
+            return Err(TreeError::InvalidParameter(err_msg!(
+                "invalid rectangle bounds",
                 "invalid rectangle [{x0}, {y0}, {x1}, {y1}]"
             )));
         }
@@ -1508,14 +1521,25 @@ pub fn union_area_2d(rectangles: &[[f64; 4]]) -> Result<f64, TreeError> {
         }
         ys.push(y0);
         ys.push(y1);
-        events.push((norm_zero(x0), 1, norm_zero(y0), norm_zero(y1)));
-        events.push((norm_zero(x1), -1, norm_zero(y0), norm_zero(y1)));
+        events.push((norm_zero(x0), 1, idx, norm_zero(y0), norm_zero(y1)));
+        events.push((norm_zero(x1), -1, idx, norm_zero(y0), norm_zero(y1)));
     }
     if events.is_empty() {
-        return Ok(0.0);
+        return Ok(None);
     }
+    // Sort by ascending x, with +1 (open) events strictly before -1 (close) events at equal x.
     events.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
-    let mut seg = SegmentTree::from_endpoints(&ys, SegmentOp::Sum)?;
+    let seg = SegmentTree::from_endpoints(&ys, SegmentOp::Sum)?;
+    Ok(Some((seg, events)))
+}
+
+/// Computes the exact area of the union of axis-aligned 2D rectangles `[x0, y0, x1, y1]`
+/// in $O(n \log n)$ time and $O(n)$ space using a 1D elementary-interval [`SegmentTree`]
+/// sweep line (Bentley 1977 / Klee's measure problem).
+pub fn union_area_2d(rectangles: &[[f64; 4]]) -> Result<f64, TreeError> {
+    let Some((mut seg, events)) = prepare_rect_sweep(rectangles)? else {
+        return Ok(0.0);
+    };
     let mut area = 0.0_f64;
     let mut prev_x = events[0].0;
     let mut i = 0usize;
@@ -1526,7 +1550,7 @@ pub fn union_area_2d(rectangles: &[[f64; 4]]) -> Result<f64, TreeError> {
             area += dx * seg.measure(None)?;
         }
         while i < events.len() && events[i].0 == x {
-            let (_, delta, y0, y1) = events[i];
+            let (_, delta, _, y0, y1) = events[i];
             seg.range_add_coord(y0, y1, f64::from(delta), IntervalBoundary::LeftClosed)?;
             i += 1;
         }
@@ -1543,33 +1567,9 @@ pub fn union_area_2d(rectangles: &[[f64; 4]]) -> Result<f64, TreeError> {
 /// events so the vertical boundary equals $|M(S_\cup) - M(S_-)| + |M(S_+) - M(S_\cup)| = M(S_- \triangle S_+)$
 /// without double-counting shared vertical edges.
 pub fn union_perimeter_2d(rectangles: &[[f64; 4]]) -> Result<f64, TreeError> {
-    let mut ys = Vec::with_capacity(rectangles.len() * 2);
-    let mut events: Vec<(f64, i8, usize, f64, f64)> = Vec::with_capacity(rectangles.len() * 2);
-    for (idx, &[x0, y0, x1, y1]) in rectangles.iter().enumerate() {
-        if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
-            return Err(TreeError::NonFiniteValue(
-                "rectangle coordinates must be finite".to_string(),
-            ));
-        }
-        if x0 > x1 || y0 > y1 {
-            return Err(TreeError::InvalidParameter(format!(
-                "invalid rectangle [{x0}, {y0}, {x1}, {y1}]"
-            )));
-        }
-        if x0 == x1 || y0 == y1 {
-            continue;
-        }
-        ys.push(y0);
-        ys.push(y1);
-        events.push((norm_zero(x0), 1, idx, norm_zero(y0), norm_zero(y1)));
-        events.push((norm_zero(x1), -1, idx, norm_zero(y0), norm_zero(y1)));
-    }
-    if events.is_empty() {
+    let Some((mut seg, events)) = prepare_rect_sweep(rectangles)? else {
         return Ok(0.0);
-    }
-    // Sort by ascending x, with +1 (open) events strictly before -1 (close) events at equal x.
-    events.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
-    let mut seg = SegmentTree::from_endpoints(&ys, SegmentOp::Sum)?;
+    };
     let mut active_ids = vec![u32::MAX; rectangles.len()];
     let mut perimeter = 0.0_f64;
     let mut prev_x = events[0].0;
@@ -1657,7 +1657,8 @@ impl IntervalTree {
                 ));
             }
             if lo > hi {
-                return Err(TreeError::InvalidParameter(format!(
+                return Err(TreeError::InvalidParameter(err_msg!(
+                    "interval lower bound exceeds upper bound",
                     "interval lower bound {lo} exceeds upper bound {hi}"
                 )));
             }
@@ -1730,7 +1731,8 @@ impl IntervalTree {
             ));
         }
         if low > high {
-            return Err(TreeError::InvalidParameter(format!(
+            return Err(TreeError::InvalidParameter(err_msg!(
+                "query lower bound exceeds upper bound",
                 "query lower bound {low} exceeds upper bound {high}"
             )));
         }
@@ -1949,7 +1951,8 @@ impl IntervalIndex for IntervalTree {
             ));
         }
         if low > high {
-            return Err(TreeError::InvalidParameter(format!(
+            return Err(TreeError::InvalidParameter(err_msg!(
+                "query lower bound exceeds upper bound",
                 "query lower bound {low} exceeds upper bound {high}"
             )));
         }

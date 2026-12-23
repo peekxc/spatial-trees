@@ -17,6 +17,13 @@ LIB_META: dict[str, dict[str, Any]] = {
         "marker": "circle",
         "ours": True,
     },
+    "kdtree_borrow": {
+        "label": "KdTree (borrow)",
+        "color": "#ef4444",
+        "dash": "4 2",
+        "marker": "circle",
+        "ours": True,
+    },
     "kdtree_sliding": {
         "label": "KdTree (slide)",
         "color": "#dc2626",
@@ -207,24 +214,150 @@ LIB_META: dict[str, dict[str, Any]] = {
         "ours": False,
     },
     "bh_order0": {
-        "label": "QuadTree BH (order=0)",
+        "label": "BH order 0 (centroid)",
+        "color": "#0d9488",
+        "dash": "",
+        "marker": "triangle",
+        "ours": True,
+    },
+    "bh_order2": {
+        "label": "BH order 2 (quadratic)",
         "color": "#dc2626",
         "dash": "",
         "marker": "circle",
         "ours": True,
     },
-    "bh_order2": {
-        "label": "QuadTree BH (order=2)",
+    "gauss_bh2": {
+        "label": "BH order 2 (Gaussian)",
+        "color": "#dc2626",
+        "dash": "",
+        "marker": "circle",
+        "ours": True,
+    },
+    "invsq_bh2": {
+        "label": "BH order 2 (InvSquare)",
         "color": "#ea580c",
         "dash": "",
         "marker": "diamond",
         "ours": True,
+    },
+    "mreach_kd": {
+        "label": "MutualReach (k=5)",
+        "color": "#ea580c",
+        "dash": "",
+        "marker": "square",
+        "ours": True,
+    },
+    "segtree": {
+        "label": "SegmentTree",
+        "color": "#dc2626",
+        "dash": "",
+        "marker": "circle",
+        "ours": True,
+    },
+    "ivtree": {
+        "label": "IntervalTree",
+        "color": "#0d9488",
+        "dash": "",
+        "marker": "triangle",
+        "ours": True,
+    },
+    "btree_scan": {
+        "label": "BTree scan",
+        "color": "#7c3aed",
+        "dash": "",
+        "marker": "diamond",
+        "ours": True,
+    },
+    "btree_count": {
+        "label": "BTree count",
+        "color": "#ea580c",
+        "dash": "",
+        "marker": "square",
+        "ours": True,
+    },
+    "numpy_sum": {
+        "label": "NumPy slice sum",
+        "color": "#64748b",
+        "dash": "2 3",
+        "marker": "circle",
+        "ours": False,
+    },
+    "numpy_stab": {
+        "label": "NumPy mask stab",
+        "color": "#94a3b8",
+        "dash": "2 3",
+        "marker": "square",
+        "ours": False,
+    },
+    "numpy_mask": {
+        "label": "NumPy 2D mask",
+        "color": "#64748b",
+        "dash": "2 3",
+        "marker": "circle",
+        "ours": False,
+    },
+    "bisect_count": {
+        "label": "stdlib bisect",
+        "color": "#2563eb",
+        "dash": "6 3",
+        "marker": "triangle",
+        "ours": False,
+    },
+    "pypi_ivtree": {
+        "label": "PyPI intervaltree",
+        "color": "#ca8a04",
+        "dash": "6 3",
+        "marker": "square",
+        "ours": False,
+    },
+    "sortedlist": {
+        "label": "SortedList",
+        "color": "#4f46e5",
+        "dash": "6 3",
+        "marker": "diamond",
+        "ours": False,
     },
     "nx_spring": {
         "label": "networkx.spring_layout",
         "color": "#2563eb",
         "dash": "6 3",
         "marker": "square",
+        "ours": False,
+    },
+    "prim_mst": {
+        "label": "prim_mst (O(n²))",
+        "color": "#64748b",
+        "dash": "2 3",
+        "marker": "circle",
+        "ours": True,
+    },
+    "fast_hdbscan": {
+        "label": "fast-hdbscan (f32)",
+        "color": "#2563eb",
+        "dash": "6 3",
+        "marker": "square",
+        "ours": False,
+    },
+    "direct_o2": {
+        "label": "Direct O(n²)",
+        "color": "#64748b",
+        "dash": "2 3",
+        "marker": "circle",
+        "ours": False,
+    },
+    "spatial_btree": {
+        "label": "SpatialBTree (dynamic)",
+        "color": "#dc2626",
+        "dash": "",
+        "marker": "diamond",
+        "ours": True,
+    },
+    "quadtree_rs": {
+        "label": "quadtree_rs 0.1",
+        "color": "#64748b",
+        "dash": "6 3",
+        "marker": "triangle",
         "ours": False,
     },
 }
@@ -330,15 +463,11 @@ def _rel_arrow(
 
 def _heat_class(val: float, best: float, *, lower_better: bool = True) -> tuple[str, bool]:
     if best <= 0.0 or val <= 0.0:
-        return "bm-mid", False
+        return "", False
     ratio = (val / best) if lower_better else (best / val)
     if ratio <= 1.008:
         return "bm-best", True
-    if ratio <= 1.35:
-        return "bm-fast", False
-    if ratio <= 3.0:
-        return "bm-mid", False
-    return "bm-slow", False
+    return "", False
 
 
 def render_heat_table(
@@ -465,18 +594,14 @@ def render_heat_table(
 
             best_val = row_best if orient == "rows" else col_best.get(key)
             if c_heat and best_val is not None and key not in exclude_best:
-                cls, is_best = _heat_class(v, best_val, lower_better=c_low)
+                cls, _ = _heat_class(v, best_val, lower_better=c_low)
             else:
-                cls, is_best = "", False
+                cls = ""
 
-            star = '<span class="bm-star">★</span>' if is_best else ""
-            arr_html = ""
             rel_tip = ""
             if orient == "rows":
                 if row_ref is not None and key != ref_key and key not in exclude_best:
-                    arr_html, rel_tip = _rel_arrow(
-                        v, row_ref, lower_better=c_low, ref_label=ref_label
-                    )
+                    _, rel_tip = _rel_arrow(v, row_ref, lower_better=c_low, ref_label=ref_label)
             else:
                 cr = col_ref.get(key)
                 if (
@@ -485,31 +610,21 @@ def render_heat_table(
                     and data_idx != ref_row_idx
                     and key not in exclude_best
                 ):
-                    arr_html, rel_tip = _rel_arrow(v, cr, lower_better=c_low, ref_label=ref_label)
+                    _, rel_tip = _rel_arrow(v, cr, lower_better=c_low, ref_label=ref_label)
 
             tip_parts = [p for p in (tips.get(key, ""), rel_tip) if p]
             tip_attr = f' title="{html.escape(" · ".join(tip_parts))}"' if tip_parts else ""
             sub_cell = f'<span class="bm-sub">{subs[key]}</span>' if key in subs else ""
             parts.append(
-                f'<td class="{cls}"{tip_attr}>{star}<span class="bm-val">'
-                f"{_fmt_num(v, c_prec)}{html.escape(c_suf)}</span>{arr_html}{sub_cell}</td>"
+                f'<td class="{cls}"{tip_attr}><span class="bm-val">'
+                f"{_fmt_num(v, c_prec)}{html.escape(c_suf)}</span>{sub_cell}</td>"
             )
         parts.append("</tr>")
 
     parts.append("</tbody></table>")
-    has_ref = (orient == "rows" and ref_key is not None) or (
-        orient == "cols" and ref_row_idx is not None
-    )
     legend = (
-        f"<span><strong>{html.escape(unit)}</strong> · "
-        '<span class="bm-star">★</span> best'
-        + (
-            ' · <span class="bm-arr bm-arr-up">▲</span> faster '
-            '<span class="bm-arr bm-arr-down">▼</span> slower vs. ref'
-            if has_ref
-            else ""
-        )
-        + " · hover cells for build/IQR</span>"
+        f"<span><strong>{html.escape(unit)}</strong> · bold = best in group · "
+        "hover for details</span>"
     )
     extra = f"<span>{footnote}</span>" if footnote else ""
     parts.append(f'<div class="bm-table-foot">{legend}{extra}</div></div>')
@@ -517,8 +632,8 @@ def render_heat_table(
 
 
 def _log_ticks(y_min: float, y_max: float) -> list[float]:
-    lo_exp = math.floor(math.log10(max(y_min, 1e-3)))
-    hi_exp = math.ceil(math.log10(max(y_max, 1e-2)))
+    lo_exp = math.floor(math.log10(max(y_min, 1e-9)))
+    hi_exp = math.ceil(math.log10(max(y_max, 1e-8)))
     ticks: list[float] = []
     for exp in range(lo_exp, hi_exp + 1):
         base = 10.0**exp
@@ -536,7 +651,9 @@ def _fmt_tick(v: float) -> str:
         return f"{v:.0f}"
     if v >= 1.0:
         return f"{v:g}"
-    return f"{v:.2f}".rstrip("0").rstrip(".")
+    if v >= 0.01:
+        return f"{v:.2f}".rstrip("0").rstrip(".")
+    return f"{v:.0e}".replace("e-0", "e-")
 
 
 def render_scaling_chart(
@@ -989,7 +1106,7 @@ def render_tradeoff_scatter(
     title: str,
     points: list[tuple[str, float, float]],
     *,
-    x_label: str = "Retained index memory (MB, log scale)",
+    x_label: str = "Peak memory (MB, log scale; excludes input)",
     y_label: str = "Query latency (ms, log scale)",
     width: int = 720,
     plot_height: int = 235,
@@ -1023,7 +1140,7 @@ def render_tradeoff_scatter(
         f'<text x="16" y="21" font-family="Inter,system-ui,sans-serif" font-size="12.5" '
         f'font-weight="700" fill="#0f172a">{html.escape(title)}</text>',
         '<text x="16" y="34" font-family="Inter,system-ui,sans-serif" font-size="9.5" '
-        'fill="#15803d">↙ Lower-left is better (smaller heap, lower latency)</text>',
+        'fill="#15803d">↙ Lower-left is better (lower peak memory, lower latency)</text>',
     ]
 
     for tv in _log_ticks(y_min, y_max):

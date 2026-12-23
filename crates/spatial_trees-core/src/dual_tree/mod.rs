@@ -11,24 +11,28 @@ pub mod radius;
 pub mod traverser;
 
 pub use barnes_hut::{
-    BarnesHutStats, CauchyKernel, CellSummary, CentroidSummary, GaussianKernel,
-    InverseDistanceKernel, InverseSquareKernel, KernelSum, LaplaceKernel, LogarithmicKernel,
-    Matern32Kernel, QuadraticSummary, ScalarCauchyKernel, build_summaries, evaluate_barnes_hut,
-    evaluate_direct,
+    BarnesHutStats, BuiltinScalarKernel, BuiltinVectorKernel, CauchyKernel, CellSummary,
+    CentroidSummary, GaussianKernel, InverseDistanceKernel, InverseSquareKernel, KernelSum,
+    LaplaceKernel, LogarithmicKernel, Matern32Kernel, QuadraticSummary, ScalarCauchyKernel,
+    build_summaries, evaluate_barnes_hut, evaluate_direct,
 };
 pub use fmm::{
     ConstantScalarModel, ConstantVectorModel, DualKernelConfig, DualKernelStats, DualKernelSum,
     LinearScalarModel, LinearVectorModel, LocalModel, evaluate_dual_kernel_sum,
+    evaluate_dual_kernel_sum_dfs,
 };
 pub use knn::dual_tree_knn;
+#[cfg(feature = "ndarray")]
+pub use mst::prim_mst_coords;
 pub use mst::{
-    MstResult, MutualReachabilityTreeMetric, dual_tree_mst, dual_tree_mst_with_metric,
-    dual_tree_mutual_reachability_mst, prim_mst_coords, prim_mst_precomputed,
+    MstResult, MutualReachabilityTreeMetric, dual_tree_mst, dual_tree_mst_dfs,
+    dual_tree_mst_with_metric, dual_tree_mutual_reachability_mst,
+    dual_tree_mutual_reachability_mst_dfs, prim_mst_flat, prim_mst_precomputed,
 };
 pub use radius::dual_tree_radius;
-pub use traverser::traverse_dual;
+pub use traverser::{traverse_dual, traverse_dual_dfs, traverse_dual_dfs_from, traverse_dual_from};
 
-use crate::types::{Distance, NodeId, PointId, TreeError};
+use crate::types::{Distance, NodeId, PointId, TreeError, err_msg};
 
 /// Node-pair visit order used by the generic dual-tree traverser.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -94,7 +98,8 @@ impl TraversalConfig {
     /// Validates `eps` is finite and non-negative.
     pub fn validate(&self) -> Result<(), TreeError> {
         if !self.eps.is_finite() || self.eps < 0.0 {
-            return Err(TreeError::InvalidParameter(format!(
+            return Err(TreeError::InvalidParameter(err_msg!(
+                "eps must be finite and non-negative",
                 "eps must be finite and non-negative, got {}",
                 self.eps
             )));

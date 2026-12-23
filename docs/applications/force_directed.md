@@ -2,6 +2,11 @@
 
 --8<-- "docs/_includes/attribution.html"
 
+<p class="mt-page-badges">
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/dual_tree/barnes_hut.rs" title="Rust module spatial_trees_core::dual_tree::barnes_hut"><span class="mt-badge-key">rust</span><span class="mt-badge-val">barnes_hut</span></a>
+  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/kernels (36.5 KB gz)"><span class="mt-badge-key">wasm/kernels</span><span class="mt-badge-val">36.5 KB gz</span></a>
+</p>
+
 [Force-directed graph drawing](https://en.wikipedia.org/wiki/Force-directed_graph_drawing) embeds a graph $G = (V, E)$ in the plane by modeling vertices as mutually repelling particles and edges as elastic springs. Because every vertex repels every other vertex, naive implementations such as NetworkX's `spring_layout` evaluate all $\binom{n}{2}$ pairwise differences per iteration and scale as $O(n^2)$.
 
 Replacing that all-pairs loop with planar [Barnes–Hut kernel summation](../algorithms/kernel_sums.md) via [QuadTree.barnes_hut][spatial_trees.quadtree.QuadTree.barnes_hut] drops each iteration to $O(n \log n + \lvert E \rvert)$ time while keeping the entire solver to roughly twenty lines of NumPy.

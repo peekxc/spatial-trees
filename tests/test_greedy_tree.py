@@ -128,7 +128,57 @@ def test_greedy_tree_degeneracies_and_validation() -> None:
         lambda: gt.query_knn(pts, k=1, eps=-0.1),
         lambda: gt.prefix_net(-1),
         lambda: gt.net_at_radius(-1.0),
+        lambda: GreedyTree(pts, method="unknown"),  # pyrefly: ignore[bad-argument-type]
+        lambda: GreedyTree(pts, approx=0.9),
+        lambda: greedy_permutation(pts, max_points=-1),
+        lambda: greedy_permutation(pts, min_radius=-0.1),
     )
     for fn in invalid_calls:
         with pytest.raises(ValueError):
             fn()
+
+
+def test_greedy_methods_approx_and_early_stopping() -> None:
+    rng = np.random.default_rng(2026)
+    pts = rng.uniform(-6.0, 6.0, size=(600, 3))
+    queries = rng.uniform(-6.0, 6.0, size=(25, 3))
+    kd = KdTree(pts)
+    exp_knn = kd.query_knn(queries, k=6)
+
+    ref_perm = greedy_permutation(pts, start=3, method="gonzalez")
+    methods = ("auto", "gonzalez", "clarkson", "fvm")
+    for method in methods:
+        tree = GreedyTree(pts, start=3, method=method)
+        tree.verify_invariants()
+        assert tree.approx == 1.0
+        assert np.allclose(tree.permutation.radii[1:], ref_perm.radii[1:], atol=1e-10)
+        got = tree.query_knn(queries, k=6)
+        assert np.allclose(got.distances, exp_knn.distances, atol=1e-11)
+
+        cap = greedy_permutation(pts, start=3, method=method, max_points=20)
+        assert cap.order.shape == (20,)
+        assert np.allclose(cap.radii[1:], ref_perm.radii[1:20], atol=1e-10)
+
+        r_cut = float(ref_perm.radii[15])
+        rad_p = greedy_permutation(pts, start=3, method=method, min_radius=r_cut)
+        assert rad_p.order.shape[0] >= 16
+        assert bool(np.all(rad_p.radii[1:] >= r_cut - 1e-12))
+
+    # Approximate builds preserve exact query_knn(eps=0.0) and monotone radii.
+    for method in ("clarkson", "fvm"):
+        approx_tree = GreedyTree(pts, method=method, approx=1.5)
+        approx_tree.verify_invariants()
+        assert approx_tree.approx == 1.5
+        got = approx_tree.query_knn(queries, k=6, eps=0.0)
+        assert np.array_equal(got.indices, exp_knn.indices)
+        assert np.allclose(got.distances, exp_knn.distances, atol=1e-11)
+
+    # High-spread nested rings (Delta ~ 1e10) built via spread-independent FVM.
+    angles = np.linspace(0.0, 2.0 * np.pi, 40, endpoint=False)
+    rings = [
+        (10.0**lvl) * np.column_stack([np.cos(angles), np.sin(angles)]) for lvl in range(-5, 5)
+    ]
+    spread_pts = np.vstack(rings)
+    fvm_tree = GreedyTree(spread_pts, method="fvm")
+    fvm_tree.verify_invariants()
+    assert fvm_tree.n_points == spread_pts.shape[0]

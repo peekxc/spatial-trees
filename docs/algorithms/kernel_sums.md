@@ -2,6 +2,11 @@
 
 --8<-- "docs/_includes/attribution.html"
 
+<p class="mt-page-badges">
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/dual_tree/barnes_hut.rs" title="Rust module spatial_trees_core::dual_tree::{barnes_hut,fmm}"><span class="mt-badge-key">rust</span><span class="mt-badge-val">dual_tree::{barnes_hut,fmm}</span></a>
+  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/kernels (36.5 KB gz)"><span class="mt-badge-key">wasm/kernels</span><span class="mt-badge-val">36.5 KB gz</span></a>
+</p>
+
 Given a planar source set $X \subset \mathbb{R}^2$ with source values $w_x$, a target set $T \subset \mathbb{R}^2$, and a smooth pairwise kernel $K : \mathbb{R}^2 \times \mathbb{R}^2 \to \mathbb{R}^q$, the all-pairs kernel summation problem evaluates
 
 $$

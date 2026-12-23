@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "goal-sloc": {
+      "commit": "7c5f6edbc3c0759a9a38a96c7068eef0af448f8a",
+      "computedHash": "17948bb939708e3d2648e4c0fa007ffe78bb351d578c639f79881a8326ea2fd7",
+      "skillPath": "skills/goal-sloc/SKILL.md",
+      "source": "maxim-saplin/goal-sloc",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

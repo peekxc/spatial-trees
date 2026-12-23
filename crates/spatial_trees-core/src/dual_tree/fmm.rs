@@ -14,16 +14,16 @@
 //!    parent's local polynomial to its children and evaluates leaf models at target points.
 
 use crate::dual_tree::barnes_hut::{
-    CauchyKernel, CellSummary, CentroidSummary, GaussianKernel, InverseDistanceKernel,
-    InverseSquareKernel, KernelSum, LaplaceKernel, LogarithmicKernel, Matern32Kernel,
-    ScalarCauchyKernel, build_summaries,
+    BuiltinScalarKernel, BuiltinVectorKernel, CauchyKernel, CellSummary, CentroidSummary,
+    GaussianKernel, InverseDistanceKernel, InverseSquareKernel, KernelSum, LaplaceKernel,
+    LogarithmicKernel, Matern32Kernel, ScalarCauchyKernel, build_summaries,
 };
 use crate::dual_tree::{
-    DualTreeRule, TraversalConfig, TraversalOrder, TraversalStats, traverse_dual,
+    DualTreeRule, TraversalConfig, TraversalOrder, TraversalStats, traverse_dual, traverse_dual_dfs,
 };
 use crate::quadtree::{QuadNode, QuadTree};
 use crate::tree::MetricTree;
-use crate::types::{Distance, NULL_NODE, NodeId, PointId, TreeError};
+use crate::types::{Distance, NodeId, PointId, TreeError, err_msg};
 
 /// Target-cell local Taylor model accumulated during dual-tree traversal and shifted top-down.
 pub trait LocalModel: Clone + Default + Send + Sync {
@@ -371,6 +371,30 @@ impl DualKernelSum<CentroidSummary, LinearScalarModel> for Matern32Kernel {
     }
 }
 
+impl DualKernelSum<CentroidSummary, LinearVectorModel> for BuiltinVectorKernel {
+    #[inline]
+    fn cell_to_cell(&self, target_center: [f64; 2], s: &CentroidSummary) -> LinearVectorModel {
+        match self {
+            Self::InverseSquare(k) => k.cell_to_cell(target_center, s),
+            Self::InverseDistance(k) => k.cell_to_cell(target_center, s),
+            Self::Cauchy(k) => k.cell_to_cell(target_center, s),
+        }
+    }
+}
+
+impl DualKernelSum<CentroidSummary, LinearScalarModel> for BuiltinScalarKernel {
+    #[inline]
+    fn cell_to_cell(&self, target_center: [f64; 2], s: &CentroidSummary) -> LinearScalarModel {
+        match self {
+            Self::Gaussian(k) => k.cell_to_cell(target_center, s),
+            Self::Logarithmic(k) => k.cell_to_cell(target_center, s),
+            Self::Laplace(k) => k.cell_to_cell(target_center, s),
+            Self::ScalarCauchy(k) => k.cell_to_cell(target_center, s),
+            Self::Matern32(k) => k.cell_to_cell(target_center, s),
+        }
+    }
+}
+
 /// Configuration controlling dual-tree hierarchical kernel summation.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DualKernelConfig {
@@ -404,7 +428,8 @@ impl DualKernelConfig {
     /// Validates that `theta` is finite and non-negative.
     pub fn validate(&self) -> Result<(), TreeError> {
         if !self.theta.is_finite() || self.theta < 0.0 {
-            return Err(TreeError::InvalidParameter(format!(
+            return Err(TreeError::InvalidParameter(err_msg!(
+                "theta must be finite and non-negative",
                 "theta must be finite and non-negative, got {}",
                 self.theta
             )));
@@ -585,6 +610,38 @@ where
     L: LocalModel<Output = K::Output>,
     K: DualKernelSum<S, L>,
 {
+    evaluate_dual_kernel_sum_inner::<false, S, L, K>(q_tree, r_tree, values, kernel, config)
+}
+
+/// Depth-first variant of [`evaluate_dual_kernel_sum`] avoiding `BestFirst`/`BreadthFirst`
+/// traverser instantiation for compact WebAssembly bundles.
+pub fn evaluate_dual_kernel_sum_dfs<S, L, K>(
+    q_tree: &QuadTree,
+    r_tree: &QuadTree,
+    values: &[S::Value],
+    kernel: &K,
+    config: DualKernelConfig,
+) -> Result<(Vec<K::Output>, DualKernelStats), TreeError>
+where
+    S: CellSummary,
+    L: LocalModel<Output = K::Output>,
+    K: DualKernelSum<S, L>,
+{
+    evaluate_dual_kernel_sum_inner::<true, S, L, K>(q_tree, r_tree, values, kernel, config)
+}
+
+fn evaluate_dual_kernel_sum_inner<const DFS_ONLY: bool, S, L, K>(
+    q_tree: &QuadTree,
+    r_tree: &QuadTree,
+    values: &[S::Value],
+    kernel: &K,
+    config: DualKernelConfig,
+) -> Result<(Vec<K::Output>, DualKernelStats), TreeError>
+where
+    S: CellSummary,
+    L: LocalModel<Output = K::Output>,
+    K: DualKernelSum<S, L>,
+{
     config.validate()?;
     if values.len() != r_tree.num_points() {
         return Err(TreeError::InvalidParameter(format!(
@@ -622,13 +679,17 @@ where
         m2p_evals: 0,
     };
 
-    let trav_cfg = TraversalConfig {
-        order: config.order,
-        pruning: config.pruning,
-        eps: 0.0,
-        exclude_self: config.exclude_self,
+    let traversal = if DFS_ONLY {
+        traverse_dual_dfs(q_tree, r_tree, &mut rule, config.pruning)
+    } else {
+        let trav_cfg = TraversalConfig {
+            order: config.order,
+            pruning: config.pruning,
+            eps: 0.0,
+            exclude_self: config.exclude_self,
+        };
+        traverse_dual(q_tree, r_tree, &mut rule, trav_cfg)
     };
-    let traversal = traverse_dual(q_tree, r_tree, &mut rule, trav_cfg);
 
     // Pass 3: Top-down downward shift (L2L) and leaf target evaluation (L2P) on q_tree.
     if rule.m2l_evals > 0 {
@@ -654,10 +715,7 @@ where
                 }
             } else {
                 let has_local = !local.is_zero();
-                for &cid in &node.children {
-                    if cid == NULL_NODE {
-                        continue;
-                    }
+                for cid in node.child_range() {
                     if has_local {
                         let child_center = q_nodes[cid as usize].bbox.center();
                         let shift_vec = [child_center[0] - center[0], child_center[1] - center[1]];

@@ -2,6 +2,11 @@
 
 --8<-- "docs/_includes/attribution.html"
 
+<p class="mt-page-badges">
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/kdtree.rs" title="Rust module spatial_trees_core::kdtree"><span class="mt-badge-key">rust</span><span class="mt-badge-val">kdtree</span></a>
+  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/kdtree (35.1 KB gz)"><span class="mt-badge-key">wasm/kdtree</span><span class="mt-badge-val">35.1 KB gz</span></a>
+</p>
+
 A [$k$-d tree](https://en.wikipedia.org/wiki/K-d_tree) is a binary space-partitioning tree over a point set $X \subset \mathbb{R}^d$. Each internal node splits its subset of points with an axis-aligned hyperplane $x_j = c$ into two disjoint children, storing the tight [axis-aligned bounding box](../glossary.md#aabb) enclosing every descendant:
 
 $$
@@ -49,6 +54,8 @@ from spatial_trees import to_svg  # markdown-exec: hide
 
 print(to_svg(tree, width=720, height=300))
 ```
+
+By default, `KdTree` copies coordinates into contiguous leaf order (`copy_data=True`) for sequential cache access during leaf scans. Passing `copy_data=False` with a C-contiguous `float64` array borrows the caller's coordinate buffer without copying, reducing retained index memory to node metadata and permutation indices while requiring that the caller not mutate `points` while the tree is live.
 
 ## Splitting rules
 

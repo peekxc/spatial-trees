@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import gc
 import itertools
 import math
 
 import numpy as np
 import pytest
 
-from spatial_trees import KdTree, Minkowski
+from spatial_trees import KdTree, Minkowski, dual_knn, mst
 from spatial_trees.metrics import MetricSpec, normalize_lp_metric
 from spatial_trees.types import Points, SplitRuleName
 
@@ -172,3 +173,65 @@ def test_kdtree_and_metric_validation_errors() -> None:
     graph = tree.query_radius(pts, radius=0.5)
     with pytest.raises(IndexError):
         graph.row(5)
+
+
+def test_kdtree_copy_data_false_and_all_k_sinks_and_dims() -> None:
+    rng = np.random.default_rng(123)
+    metrics: tuple[MetricSpec, ...] = ("euclidean", "manhattan", "chebyshev", Minkowski(3.0))
+    for dim in (1, 2, 3, 4, 8, 16):
+        refs = np.ascontiguousarray(rng.uniform(-5.0, 5.0, size=(80, dim)), dtype=np.float64)
+        queries = np.ascontiguousarray(rng.uniform(-5.0, 5.0, size=(12, dim)), dtype=np.float64)
+        low = np.full(dim, -2.0)
+        high = np.full(dim, 2.0)
+        for metric in metrics:
+            owned = KdTree(refs, metric=metric, leaf_size=8, copy_data=True)
+            borrowed = KdTree(refs, metric=metric, leaf_size=8, copy_data=False)
+            assert owned.copy_data is True
+            assert borrowed.copy_data is False
+            assert np.array_equal(owned.points, borrowed.points)
+            assert owned.bounds is not None and borrowed.bounds is not None
+            assert np.allclose(owned.bounds[0], borrowed.bounds[0])
+            assert np.allclose(owned.bounds[1], borrowed.bounds[1])
+
+            for k in (1, 6, 40):
+                res_o = owned.query_knn(queries, k=k)
+                res_b = borrowed.query_knn(queries, k=k)
+                assert np.array_equal(res_o.indices, res_b.indices)
+                assert np.allclose(res_o.distances, res_b.distances, atol=1e-12, rtol=0.0)
+
+            res_approx = borrowed.query_knn(queries, k=5, eps=0.25)
+            res_exact = owned.query_knn(queries, k=5, eps=0.0)
+            assert np.all(res_approx.distances <= res_exact.distances * 1.25 + 1e-11)
+
+            radius = 3.0 if dim <= 4 else 6.0
+            rad_o = owned.query_radius(queries, radius=radius)
+            rad_b = borrowed.query_radius(queries, radius=radius)
+            assert np.array_equal(rad_o.indptr, rad_b.indptr)
+            assert np.array_equal(rad_o.indices, rad_b.indices)
+            assert np.allclose(rad_o.data, rad_b.data, atol=1e-12, rtol=0.0)
+
+            cnt_o = owned.count_radius(queries, radius=radius)
+            cnt_b = borrowed.count_radius(queries, radius=radius)
+            assert np.array_equal(cnt_o, cnt_b)
+            assert np.array_equal(cnt_b, np.diff(rad_b.indptr))
+
+            box_o = owned.query_box(low, high)
+            box_b = borrowed.query_box(low, high)
+            expected_box = np.flatnonzero(np.all((refs >= low) & (refs <= high), axis=1))
+            assert np.array_equal(box_o, expected_box)
+            assert np.array_equal(box_b, expected_box)
+
+    # Verify borrowed tree pins its backing NumPy buffer after caller drops its reference,
+    # and works seamlessly with compact("veb"), dual_knn, and mst.
+    pts_ephemeral = rng.normal(size=(60, 4))
+    expected_pts = pts_ephemeral.copy()
+    borrowed_only = KdTree(pts_ephemeral, leaf_size=6, layout="veb", copy_data=False)
+    del pts_ephemeral
+    gc.collect()
+    assert np.array_equal(borrowed_only.points, expected_pts)
+    dk = dual_knn(borrowed_only, k=4)
+    sk = borrowed_only.query_knn(expected_pts, k=4)
+    assert np.allclose(dk.distances, sk.distances, atol=1e-12)
+    emst_b = mst(borrowed_only)
+    emst_o = mst(KdTree(expected_pts, leaf_size=6, copy_data=True))
+    assert abs(emst_b.total_weight - emst_o.total_weight) < 1e-11

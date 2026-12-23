@@ -8,7 +8,7 @@ from typing import Literal
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from .utility import ensure
+from .utility import ensure, infer_condensed_size
 
 type Points = NDArray[np.float64]
 """Row-major coordinate array of shape ``(n, d)`` storing ``float64`` coordinates."""
@@ -42,6 +42,9 @@ type BoundaryName = Literal["both", "left", "right", "neither"]
 
 type LayoutName = Literal["dfs", "bfs", "veb"]
 """Contiguous arena memory layout strategy for static spatial and metric trees."""
+
+type GreedyMethodName = Literal["auto", "gonzalez", "clarkson", "fvm"]
+"""Builder algorithm for greedy permutations and `GreedyTree` construction."""
 
 type WspdMstMethod = Literal["approx", "bcp"]
 """Spanning-tree extraction method over a well-separated pair decomposition."""
@@ -594,7 +597,7 @@ class NNDescentStructure:
     points: Points | None = None
 
 
-def as_points(data: ArrayLike, *, name: str = "points") -> Points:
+def as_points(data: ArrayLike, *, name: str = "points", dim: int | None = None) -> Points:
     """Normalize an array-like point cloud into a contiguous two-dimensional float64 array.
 
     This function validates rank, positive dimensionality, and numerical finiteness so
@@ -603,6 +606,7 @@ def as_points(data: ArrayLike, *, name: str = "points") -> Points:
     Args:
         data: Two-dimensional array-like of numeric point coordinates.
         name: Label included in validation error messages.
+        dim: Optional required column count (raises ``ValueError`` on mismatch).
 
     Returns:
         ``(n, d)`` C-contiguous ``float64`` coordinate array.
@@ -610,6 +614,55 @@ def as_points(data: ArrayLike, *, name: str = "points") -> Points:
     arr = np.asarray(data, dtype=np.float64)
     ensure(arr.ndim == 2, f"{name} must be a 2D array, got {arr.ndim}D")
     ensure(arr.shape[1] >= 1, f"{name} must have at least 1 column, got shape {arr.shape}")
+    if dim is not None:
+        ensure(arr.shape[1] == dim, f"{name} dimension {arr.shape[1]} != expected dim {dim}")
     all_finite = bool(np.all(np.isfinite(arr)))
     ensure(all_finite, f"{name} must contain only finite values")
     return np.ascontiguousarray(arr, dtype=np.float64)
+
+
+def as_float_1d(
+    data: ArrayLike,
+    *,
+    name: str = "values",
+    length: int | None = None,
+) -> Distances:
+    """Normalize a 1D array-like into a finite C-contiguous ``float64`` vector."""
+    arr = np.ascontiguousarray(np.asarray(data, dtype=np.float64))
+    ensure(arr.ndim == 1, f"{name} must be a 1D array, got {arr.ndim}D")
+    if length is not None:
+        ensure(arr.shape[0] == length, f"{name} length {arr.shape[0]} != expected {length}")
+    ensure(bool(np.all(np.isfinite(arr))), f"{name} must contain only finite values")
+    return arr
+
+
+def as_box_bounds(low: ArrayLike, high: ArrayLike, dim: int) -> tuple[Distances, Distances]:
+    """Validate and normalize axis-aligned box corners ``(low, high)`` of shape ``(dim,)``."""
+    lo = np.ascontiguousarray(np.asarray(low, dtype=np.float64))
+    hi = np.ascontiguousarray(np.asarray(high, dtype=np.float64))
+    ensure(lo.shape == (dim,) and hi.shape == (dim,), f"low and high must have shape ({dim},)")
+    finite = bool(np.all(np.isfinite(lo)) and np.all(np.isfinite(hi)))
+    ensure(finite, "box bounds must contain only finite values")
+    ensure(bool(np.all(lo <= hi)), "box bounds must satisfy low <= high along every axis")
+    return lo, hi
+
+
+def as_precomputed_distances(
+    distances: ArrayLike,
+    *,
+    n_points: int | None = None,
+) -> tuple[Distances, int | None]:
+    """Normalize a square ``(n, n)`` or condensed ``(n*(n-1)/2,)`` distance array.
+
+    Returns ``(arr, None)`` for a 2D square matrix, or ``(arr, n)`` for a 1D condensed vector.
+    """
+    arr = np.ascontiguousarray(np.asarray(distances, dtype=np.float64))
+    valid = bool(np.all(np.isfinite(arr)) and np.all(arr >= 0.0))
+    ensure(valid, "precomputed distances must be finite and non-negative")
+    if arr.ndim == 2:
+        ensure(arr.shape[0] == arr.shape[1], f"distance matrix must be square, got {arr.shape}")
+        return arr, None
+    ensure(arr.ndim == 1, f"precomputed distances must be 1D or 2D, got {arr.ndim}D")
+    n = infer_condensed_size(int(arr.shape[0])) if n_points is None else n_points
+    ensure(n >= 0, f"n_points must be non-negative, got {n}")
+    return arr, n

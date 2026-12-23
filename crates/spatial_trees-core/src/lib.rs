@@ -10,6 +10,7 @@ pub mod dual_tree;
 pub mod greedy_tree;
 pub mod inspect;
 pub mod kdtree;
+pub(crate) mod knn_sink;
 pub mod metrics;
 pub mod nn_descent;
 pub mod parallel;
@@ -28,20 +29,25 @@ pub use btree::{
 };
 pub use covertree::{CoverMetric, CoverNode, CoverTree};
 pub use dsu::DisjointSet;
+#[cfg(feature = "ndarray")]
+pub use dual_tree::prim_mst_coords;
 pub use dual_tree::{
-    BarnesHutStats, CauchyKernel, CellSummary, CentroidSummary, ConstantScalarModel,
-    ConstantVectorModel, DualKernelConfig, DualKernelStats, DualKernelSum, DualTreeRule,
-    GaussianKernel, InverseDistanceKernel, InverseSquareKernel, KernelSum, LaplaceKernel,
-    LinearScalarModel, LinearVectorModel, LocalModel, LogarithmicKernel, Matern32Kernel, MstResult,
-    MutualReachabilityTreeMetric, QuadraticSummary, ScalarCauchyKernel, TraversalConfig,
-    TraversalOrder, TraversalStats, build_summaries, dual_tree_knn, dual_tree_mst,
-    dual_tree_mst_with_metric, dual_tree_mutual_reachability_mst, dual_tree_radius,
-    evaluate_barnes_hut, evaluate_direct, evaluate_dual_kernel_sum, prim_mst_coords,
-    prim_mst_precomputed, traverse_dual,
+    BarnesHutStats, BuiltinScalarKernel, BuiltinVectorKernel, CauchyKernel, CellSummary,
+    CentroidSummary, ConstantScalarModel, ConstantVectorModel, DualKernelConfig, DualKernelStats,
+    DualKernelSum, DualTreeRule, GaussianKernel, InverseDistanceKernel, InverseSquareKernel,
+    KernelSum, LaplaceKernel, LinearScalarModel, LinearVectorModel, LocalModel, LogarithmicKernel,
+    Matern32Kernel, MstResult, MutualReachabilityTreeMetric, QuadraticSummary, ScalarCauchyKernel,
+    TraversalConfig, TraversalOrder, TraversalStats, build_summaries, dual_tree_knn, dual_tree_mst,
+    dual_tree_mst_dfs, dual_tree_mst_with_metric, dual_tree_mutual_reachability_mst,
+    dual_tree_mutual_reachability_mst_dfs, dual_tree_radius, evaluate_barnes_hut, evaluate_direct,
+    evaluate_dual_kernel_sum, evaluate_dual_kernel_sum_dfs, prim_mst_flat, prim_mst_precomputed,
+    traverse_dual, traverse_dual_dfs,
 };
 pub use greedy_tree::{
-    GreedyMetric, GreedyNode, GreedyPermutation, GreedyTree, compute_greedy_permutation,
+    GreedyBuildOptions, GreedyMethod, GreedyMetric, GreedyNode, GreedyPermutation, GreedyTree,
 };
+#[cfg(feature = "ndarray")]
+pub use greedy_tree::{compute_greedy_permutation, compute_greedy_permutation_with_options};
 pub use inspect::{
     BTreeStructure, CoverTreeStructure, GreedyTreeStructure, IntervalTreeStructure,
     KdTreeStructure, QuadTreeStructure, SegmentTreeStructure, SplitTreeStructure,
@@ -60,7 +66,7 @@ pub use segment_tree::{
 };
 pub use split_tree::{SplitNode, SplitTree};
 pub use tree::{BaseTreeMetric, MetricTree, TreeMetric};
-pub use types::{CsrGraph, Distance, KnnResult, NULL_NODE, NodeId, PointId, TreeError};
+pub use types::{CsrGraph, Distance, FlatMatrix, KnnResult, NULL_NODE, NodeId, PointId, TreeError};
 pub use veb::{TreeLayout, compute_bfs_order, compute_veb_order};
 pub use wspd::{DiameterResult, MstMethod, SpannerResult, Wspd, WspdTree};
 
@@ -2261,5 +2267,404 @@ mod tests {
         )
         .expect("one fmm");
         assert!((oo[0] - 3.0).abs() <= 1e-13);
+    }
+
+    #[test]
+    fn dual_tree_b2_flat_and_parallel_frontier_match_oracles() {
+        let mut rng = Rng(0x70A5_E301_C0DE_1234u64);
+        let pts = rng.uniform_matrix(600, 3);
+        let queries = rng.uniform_matrix(320, 3);
+        let kd = KdTree::build(
+            pts.view(),
+            LpMetric::Euclidean,
+            12,
+            SplitRule::SlidingMidpoint,
+        )
+        .expect("kd");
+        let q_kd = KdTree::build(
+            queries.view(),
+            LpMetric::Euclidean,
+            12,
+            SplitRule::SlidingMidpoint,
+        )
+        .expect("q_kd");
+        let ct = CoverTree::build(pts.view(), GeneralMetric::Euclidean, 1.5).expect("ct");
+        let gt = GreedyTree::build(pts.view(), GeneralMetric::Euclidean, 0).expect("gt");
+
+        // Monochromatic exact k-NN (flat k=8 and heap k=40) vs single-tree exact oracle.
+        for &k in &[8usize, 40usize] {
+            let ref_knn = kd.query_knn(pts.view(), k + 1).expect("single knn");
+            let cfg_ex = TraversalConfig {
+                order: TraversalOrder::DepthFirst,
+                pruning: true,
+                eps: 0.0,
+                exclude_self: true,
+            };
+            let (dt_kd, st_kd) = dual_tree_knn(&kd, &kd, k, cfg_ex).expect("dt kd");
+            let (dt_ct, st_ct) = dual_tree_knn(&ct, &ct, k, cfg_ex).expect("dt ct");
+            let (dt_gt, st_gt) = dual_tree_knn(&gt, &gt, k, cfg_ex).expect("dt gt");
+            assert!(st_kd.prunes > 0 && st_ct.prunes > 0 && st_gt.prunes > 0);
+            assert_eq!(st_kd.rounds, 1);
+            for i in 0..600 {
+                for j in 0..k {
+                    let expected_d = ref_knn.distances[i * (k + 1) + j + 1];
+                    assert!((dt_kd.distances[i * k + j] - expected_d).abs() <= 1e-11);
+                    assert!((dt_ct.distances[i * k + j] - expected_d).abs() <= 1e-11);
+                    assert!((dt_gt.distances[i * k + j] - expected_d).abs() <= 1e-11);
+                }
+            }
+        }
+
+        // Bichromatic k-NN (both exclude_self=false and exclude_self=true) + eps-approx check.
+        let bi_ref = kd.query_knn(queries.view(), 6).expect("bi single");
+        for &exclude_self in &[false, true] {
+            let cfg = TraversalConfig {
+                order: TraversalOrder::DepthFirst,
+                pruning: true,
+                eps: 0.0,
+                exclude_self,
+            };
+            let (got, _) = dual_tree_knn(&q_kd, &kd, 6, cfg).expect("bi dt");
+            if !exclude_self {
+                assert_eq!(got.indices, bi_ref.indices);
+                for (a, b) in got.distances.iter().zip(bi_ref.distances.iter()) {
+                    assert!((a - b).abs() <= 1e-11);
+                }
+            } else {
+                let (no_prune, _) = dual_tree_knn(
+                    &q_kd,
+                    &kd,
+                    6,
+                    TraversalConfig {
+                        pruning: false,
+                        ..cfg
+                    },
+                )
+                .expect("bi no prune");
+                assert_eq!(got.indices, no_prune.indices);
+            }
+        }
+
+        // Eps-approximate dual-tree k-NN with B2 enabled must return k valid finite neighbors
+        // satisfying d_approx <= (1 + eps) * d_exact.
+        let eps = 0.25;
+        let (approx_knn, _) = dual_tree_knn(
+            &q_kd,
+            &kd,
+            6,
+            TraversalConfig {
+                order: TraversalOrder::DepthFirst,
+                pruning: true,
+                eps,
+                exclude_self: false,
+            },
+        )
+        .expect("eps dt");
+        for i in 0..320 {
+            for j in 0..6 {
+                let d_got = approx_knn.distances[i * 6 + j];
+                let d_ref = bi_ref.distances[i * 6 + j];
+                assert!(d_got.is_finite() && approx_knn.indices[i * 6 + j] != NULL_NODE);
+                assert!(d_got <= (1.0 + eps) * d_ref + 1e-11);
+            }
+        }
+
+        // Dual-tree radius (n=600, hits parallel frontier) vs single-tree radius oracle.
+        let rad = 2.8;
+        let ref_rad = kd.query_radius(pts.view(), rad).expect("single rad");
+        let (dt_rad, st_rad) = dual_tree_radius(
+            &kd,
+            &kd,
+            rad,
+            TraversalConfig {
+                order: TraversalOrder::DepthFirst,
+                pruning: true,
+                eps: 0.0,
+                exclude_self: false,
+            },
+        )
+        .expect("dt rad");
+        assert_eq!(st_rad.rounds, 1);
+        assert_eq!(dt_rad.indptr, ref_rad.indptr);
+        assert_eq!(dt_rad.indices, ref_rad.indices);
+
+        // Dual-tree Boruvka MST (n=600 > 512, hits parallel rounds) vs Prim oracle.
+        let prim = prim_mst_coords(pts.view(), &Euclidean).expect("prim");
+        let mst_kd = dual_tree_mst(&kd, TraversalConfig::default()).expect("mst kd");
+        let mst_ct = dual_tree_mst(&ct, TraversalConfig::default()).expect("mst ct");
+        assert_eq!(mst_kd.edges.len(), 599);
+        assert!((mst_kd.total_weight() - prim.total_weight()).abs() <= 1e-10);
+        assert!((mst_ct.total_weight() - prim.total_weight()).abs() <= 1e-10);
+    }
+
+    #[test]
+    fn greedy_builders_exact_approx_early_stop_and_high_spread() {
+        let mut rng = Rng(0x6EEE_D704_ABCD_EF01u64);
+        let pts = rng.uniform_matrix(650, 3);
+        let queries = rng.uniform_matrix(40, 3);
+        let kd = KdTree::build(
+            pts.view(),
+            LpMetric::Euclidean,
+            12,
+            SplitRule::SlidingMidpoint,
+        )
+        .expect("kd");
+        let exp_knn = kd.query_knn(queries.view(), 8).expect("kd knn");
+        let exp_knn_large = kd.query_knn(queries.view(), 40).expect("kd knn 40");
+        let exp_rad = kd.query_radius(queries.view(), 3.5).expect("kd rad");
+
+        // All three exact builders (`gonzalez`, `clarkson`, `fvm`) must satisfy exact greedy
+        // permutation invariants and match exact k-NN (k=1, k=8, k=40) and radius oracles.
+        let ref_perm = compute_greedy_permutation_with_options(
+            pts.view(),
+            GeneralMetric::Euclidean,
+            7,
+            GreedyBuildOptions {
+                method: GreedyMethod::Gonzalez,
+                ..GreedyBuildOptions::default()
+            },
+        )
+        .expect("gonzalez perm");
+
+        for method in [
+            GreedyMethod::Auto,
+            GreedyMethod::Gonzalez,
+            GreedyMethod::Clarkson,
+            GreedyMethod::Fvm,
+        ] {
+            let opts = GreedyBuildOptions {
+                method,
+                approx: 1.0,
+                max_points: None,
+                min_radius: None,
+            };
+            let tree =
+                GreedyTree::build_with_options(pts.view(), GeneralMetric::Euclidean, 7, opts)
+                    .expect("build exact");
+            tree.verify_invariants().expect("invariants");
+            let perm = tree.permutation();
+            assert_eq!(perm.order.len(), 650);
+            assert_eq!(perm.order[0], 7);
+            for i in 1..650 {
+                assert!(
+                    (perm.radii[i] - ref_perm.radii[i]).abs() <= 1e-10,
+                    "{method:?} radius mismatch at step {i}: {} vs {}",
+                    perm.radii[i],
+                    ref_perm.radii[i]
+                );
+            }
+            for &k in &[1usize, 8usize, 40usize] {
+                let got = tree.query_knn(queries.view(), k, 0.0).expect("knn");
+                let expected = if k == 40 { &exp_knn_large } else { &exp_knn };
+                for qi in 0..40 {
+                    for j in 0..k {
+                        let ej = expected.distances[qi * expected.k + j];
+                        assert!((got.distances[qi * k + j] - ej).abs() <= 1e-11);
+                    }
+                }
+            }
+            let got_rad = tree.query_radius(queries.view(), 3.5).expect("rad");
+            assert_eq!(got_rad.indptr, exp_rad.indptr);
+            assert_eq!(got_rad.indices, exp_rad.indices);
+        }
+
+        // Approximate builders (`approx = 1.5`) must satisfy alpha-greedy bounds AND still
+        // produce 100% exact k-NN when queried with `eps = 0.0`.
+        for method in [GreedyMethod::Clarkson, GreedyMethod::Fvm] {
+            let approx = 1.5;
+            let opts = GreedyBuildOptions {
+                method,
+                approx,
+                max_points: None,
+                min_radius: None,
+            };
+            let tree =
+                GreedyTree::build_with_options(pts.view(), GeneralMetric::Euclidean, 0, opts)
+                    .expect("build approx");
+            tree.verify_invariants().expect("approx invariants");
+            let perm = tree.permutation();
+            // Verify alpha-approximate Voronoi invariant on first 80 steps.
+            for i in 1..80 {
+                let pi = perm.order[i] as usize;
+                let mut min_prev = f64::INFINITY;
+                for &prev in &perm.order[..i] {
+                    let d = Euclidean.distance(row_slice(&pts, pi), row_slice(&pts, prev as usize));
+                    min_prev = min_prev.min(d);
+                }
+                assert!(
+                    perm.radii[i] <= approx * min_prev + 1e-9,
+                    "{method:?} approx bound failed at {i}: {} > {approx} * {min_prev}",
+                    perm.radii[i]
+                );
+            }
+            let got = tree
+                .query_knn(queries.view(), 8, 0.0)
+                .expect("approx tree exact knn");
+            assert_eq!(got.indices, exp_knn.indices);
+        }
+
+        // Early stopping (`max_points` and `min_radius`) matches full prefix.
+        for method in [
+            GreedyMethod::Gonzalez,
+            GreedyMethod::Clarkson,
+            GreedyMethod::Fvm,
+        ] {
+            let p_cap = compute_greedy_permutation_with_options(
+                pts.view(),
+                GeneralMetric::Euclidean,
+                7,
+                GreedyBuildOptions {
+                    method,
+                    approx: 1.0,
+                    max_points: Some(25),
+                    min_radius: None,
+                },
+            )
+            .expect("max_points");
+            assert_eq!(p_cap.order.len(), 25);
+            for i in 1..25 {
+                assert!((p_cap.radii[i] - ref_perm.radii[i]).abs() <= 1e-10);
+            }
+
+            let cutoff = ref_perm.radii[20];
+            let p_rad = compute_greedy_permutation_with_options(
+                pts.view(),
+                GeneralMetric::Euclidean,
+                7,
+                GreedyBuildOptions {
+                    method,
+                    approx: 1.0,
+                    max_points: None,
+                    min_radius: Some(cutoff),
+                },
+            )
+            .expect("min_radius");
+            assert!(p_rad.order.len() >= 21);
+            assert!(p_rad.radii[1..].iter().all(|&r| r >= cutoff - 1e-12));
+        }
+
+        // High-spread stress test (Delta ~ 1e12, exponentially nested scales) via FVM.
+        let mut spread_data = Vec::with_capacity(600 * 2);
+        for level in 0..12 {
+            let scale = 10.0_f64.powi(level - 6);
+            for j in 0..50 {
+                let angle = 2.0 * std::f64::consts::PI * (j as f64) / 50.0;
+                spread_data.push(scale * angle.cos());
+                spread_data.push(scale * angle.sin());
+            }
+        }
+        let spread_pts = Array2::from_shape_vec((600, 2), spread_data).expect("spread");
+        let fvm_spread = GreedyTree::build_with_options(
+            spread_pts.view(),
+            GeneralMetric::Euclidean,
+            0,
+            GreedyBuildOptions {
+                method: GreedyMethod::Fvm,
+                approx: 1.0,
+                max_points: None,
+                min_radius: None,
+            },
+        )
+        .expect("fvm spread");
+        fvm_spread.verify_invariants().expect("spread invariants");
+    }
+
+    #[test]
+    fn prepared_metrics_and_large_k_sinks_match_exact_oracles() {
+        use crate::metrics::{PreparedCoords, PreparedQuery};
+
+        // 1. Haversine including identical and antipodal pairs.
+        let geo = vec![
+            0.0,
+            0.0,
+            0.0,
+            std::f64::consts::PI,
+            0.5,
+            -1.2,
+            0.5 + 1e-7,
+            -1.2 - 1e-7,
+            -1.4,
+            2.9,
+        ];
+        let prep_hav = PreparedCoords::build(&GeneralMetric::Haversine, &geo, 5, 2);
+        let mut pq = PreparedQuery::default();
+        for i in 0..5 {
+            let a = &geo[i * 2..(i + 1) * 2];
+            prep_hav.prepare_query(a, &mut pq);
+            for j in 0..5 {
+                let b = &geo[j * 2..(j + 1) * 2];
+                let exact = GeneralMetric::Haversine.coord_distance(a, b);
+                let got_pair = prep_hav.dist_pair(i as PointId, &prep_hav, j as PointId);
+                let got_q = prep_hav.dist_prepared_query(j as PointId, &pq);
+                assert!(
+                    (got_pair - exact).abs() <= 1e-12,
+                    "hav pair {got_pair} vs {exact}"
+                );
+                assert!(
+                    (got_q - exact).abs() <= 1e-12,
+                    "hav query {got_q} vs {exact}"
+                );
+            }
+        }
+
+        // 2. Cosine, Hellinger, JensenShannon with zero rows, identical rows, and tiny deltas.
+        let hists = vec![
+            0.0, 0.0, 0.0, 0.0, // zero vector
+            1.0, 2.0, 3.0, 4.0, // base
+            1.0, 2.0, 3.0, 4.0, // duplicate
+            1.001, 2.0, 2.999, 4.0, // tiny delta (Taylor branch in JS)
+            5.0, 0.0, 0.0, 0.1, // sparse
+            0.0, 0.0, 0.0, 0.0, // second zero vector
+        ];
+        for metric in [
+            GeneralMetric::Cosine,
+            GeneralMetric::Hellinger,
+            GeneralMetric::JensenShannon,
+        ] {
+            let prep = PreparedCoords::build(&metric, &hists, 6, 4);
+            for i in 0..6 {
+                let a = &hists[i * 4..(i + 1) * 4];
+                prep.prepare_query(a, &mut pq);
+                for j in 0..6 {
+                    let b = &hists[j * 4..(j + 1) * 4];
+                    let exact = metric.coord_distance(a, b);
+                    let got_pair = prep.dist_pair(i as PointId, &prep, j as PointId);
+                    let got_q = prep.dist_prepared_query(j as PointId, &pq);
+                    assert!(
+                        (got_pair - exact).abs() <= 1e-12,
+                        "{} pair {got_pair} vs {exact}",
+                        metric.name()
+                    );
+                    assert!(
+                        (got_q - exact).abs() <= 1e-12,
+                        "{} query {got_q} vs {exact}",
+                        metric.name()
+                    );
+                }
+            }
+        }
+
+        // 3. CoverTree & QuadTree large-k (> 32) heap fallback + duplicate points exactness.
+        let mut rng = Rng(0xABCD_1234u64);
+        let mut pts = rng.uniform_matrix(80, 2);
+        // Inject exact duplicates.
+        for j in 0..2 {
+            pts[[5, j]] = pts[[0, j]];
+            pts[[6, j]] = pts[[0, j]];
+            pts[[40, j]] = pts[[10, j]];
+        }
+        let queries = rng.uniform_matrix(12, 2);
+        let exp = brute_knn(&pts, &queries, 40, &Euclidean);
+        let ct = CoverTree::build(pts.view(), GeneralMetric::Euclidean, 1.3).expect("ct");
+        ct.verify_invariants().expect("ct inv");
+        let ct_res = ct.query_knn(queries.view(), 40).expect("ct k40");
+        let qt = QuadTree::build(pts.view(), None, 8, 24).expect("qt");
+        let qt_res = qt.query_knn(queries.view(), 40).expect("qt k40");
+        for (g, e) in ct_res.distances.iter().zip(exp.distances.iter()) {
+            assert!((g - e).abs() <= 1e-11);
+        }
+        for (g, e) in qt_res.distances.iter().zip(exp.distances.iter()) {
+            assert!((g - e).abs() <= 1e-11);
+        }
     }
 }

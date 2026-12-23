@@ -2,6 +2,11 @@
 
 --8<-- "docs/_includes/attribution.html"
 
+<p class="mt-page-badges">
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/btree.rs" title="Rust module spatial_trees_core::btree"><span class="mt-badge-key">rust</span><span class="mt-badge-val">btree</span></a>
+  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/btree (28.1 KB gz)"><span class="mt-badge-key">wasm/btree</span><span class="mt-badge-val">28.1 KB gz</span></a>
+</p>
+
 A **spatial B-tree** indexes a dynamic planar point set $X \subset \mathbb{R}^2$ by quantizing coordinates onto a $32$-bit integer grid $(q_x, q_y)$ via a bit-interleaved [Z-order (Morton) curve](https://en.wikipedia.org/wiki/Z-order_curve) and storing the resulting $64$-bit keys inside a cache-conscious [B-tree](https://en.wikipedia.org/wiki/B-tree) of branching order $B = 2t$ ($t \ge 2$):
 
 $$

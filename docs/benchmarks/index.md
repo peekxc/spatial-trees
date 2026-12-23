@@ -7,7 +7,12 @@ hide:
 
 --8<-- "docs/_includes/attribution.html"
 
-`spatial-trees` prioritizes a **small, consistent API**, **Rust/Python/WASM portability**, a **1.7 MB compiled extension** (zero runtime dependencies beyond NumPy), and **competitive single-threaded CPU speed** over winning every specialized OpenMP or GPU microbenchmark. Every benchmark below validates output equivalence against its baselines before recording median wall-clock milliseconds[^env].
+<p class="mt-page-badges">
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/tree/main/crates/spatial_trees-core/benches" title="Rust module spatial_trees_core benches"><span class="mt-badge-key">rust</span><span class="mt-badge-val">benches</span></a>
+  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/* (21.8–59.5 KB gz)"><span class="mt-badge-key">wasm/*</span><span class="mt-badge-val">21.8–59.5 KB gz</span></a>
+</p>
+
+`spatial-trees` targets one portable Rust core compiled to a ~1 MB Python wheel (NumPy only) and tree-shakable WebAssembly submodules (22–60 KB gzip each). Each benchmark suite compares data structures only against peers that solve the same problem under the same assumptions, verifies output equivalence before timing, and reports where specialized libraries win[^env].
 
 ## Suites
 
@@ -15,75 +20,69 @@ hide:
 
 - **[Proximity Search](proximity.md)**
 
-    2D/3D and $d \le 6$ Euclidean clouds, rotated 2D tori in $\mathbb{R}^{20}$–$\mathbb{R}^{100}$, non-$L_p$ metrics, fixed-radius search, Rayon parallel scaling, high-$d$ `NNDescent`, and isolated `memray` memory footprints vs. `scipy`, `pykdtree`, `scikit-learn`, `PyKeOps`, `pynndescent`, `kiddo`, and `rstar`.
+    Compare coordinate trees ($d = 2 \dots 16$), general-metric trees on non-$L_p$ spaces and embedded manifolds, fixed-radius and Rayon multi-threaded queries, `memray` peak heap footprints, high-$d$ `NNDescent`, and pure-Rust crates.
 
 - **[Spanning Trees (MST)](mst.md)**
 
-    Euclidean, general metric (`manhattan`, `chebyshev`, `haversine`, `cosine`, `hellinger`, `canberra`, `MutualReachability`), and `Wspd` / `SplitTree` MSTs vs. `prim_mst`, `scipy.csgraph`, and `fast-hdbscan`.
+    Compare Dual-Tree Borůvka on Euclidean, mutual-reachability (`1T` and `MT` vs. `fast-hdbscan`), non-$L_p$, and manifold metrics, along with the crossover where matrix-free `prim_mst` overtakes trees.
 
 - **[Kernel Sums (Barnes-Hut)](kernel_sums.md)**
 
-    Order-0 and order-2 planar Barnes-Hut scaling, accuracy tradeoffs, and weighted comparisons on `Gaussian`, `Laplace`, `ScalarCauchy`, `Matern32`, and `InverseSquare` vs. `PyKeOps` CPU.
+    Measure approximate $O(n \log n)$ order-0 and order-2 planar sums paired with verified relative $L_2$ error, and locate the CPU crossover against exact $O(n^2)$ `PyKeOps`.
 
 - **[Ordered & Interval Trees](ordered.md)**
 
-    `SegmentTree`, `IntervalTree`, `BTree`, and dynamic `SpatialBTree` up to $n = 100{,}000$ vs. NumPy, `bisect`, `intervaltree`, `sortedcontainers`, `quadtree_rs`, and `rstar`.
+    Benchmark 1D range folds, interval stabbing, order-statistic B-trees, and dynamic 2D `SpatialBTree` separately against Python/NumPy baselines and compiled Rust crates.
 
 </div>
+
+## Where `spatial-trees` fits
+
+| Problem | Index | Honest trade-off vs. specialized libraries |
+|---|---|---|
+| Low-$d$ Euclidean $k$-NN ($d \le 6$) | `KdTree`, `QuadTree` | Faster than `scipy.cKDTree` and `sklearn.KDTree` across every dimension; `pykdtree` leads single-threaded 2D–4D builds and queries, while `KdTree` leads multi-threaded queries at $d \ge 6$ and fixed-radius CSR output. |
+| Non-$L_p$ metrics & manifolds | `CoverTree`, `GreedyTree` | Works on spherical, angular, statistical, and precomputed metrics where k-d trees do not apply; `sklearn.BallTree` still builds faster and leads `canberra` where supported, while `CoverTree` builds much faster than `GreedyTree`. |
+| High-$d$ approximate $k$-NN | `NNDescent` | Zero JIT warm-up and smaller peak build heap than `pynndescent`; `pynndescent` builds and queries faster after Numba compilation, and GPU/SIMD ANN libraries (`faiss`, `hnswlib`) win at $n > 10^6$. |
+| Exact & mutual-reachability MST | `mst`, `prim_mst` | Dual-Tree Borůvka (`float64`) leads `fast-hdbscan` (`float32`) in 1T across 2D–8D and matches or beats it in MT; above $d \approx 14$ isotropic Euclidean (or isotropic $S^5$/$\Delta^5$), flat `prim_mst` is faster than any tree. |
+| Planar kernel sums | `QuadTree.barnes_hut` | Trades $\sim 10^{-4}$ relative $L_2$ error for $O(n \log n)$ CPU scaling without a JIT compiler; `PyKeOps` is the right choice for exact sums or GPU execution. |
+| Ordered 1D, intervals, dynamic 2D | `SegmentTree`, `IntervalTree`, `BTree`, `SpatialBTree` | Compiled Rust eliminates Python loop overhead over PyPI `intervaltree` and `sortedcontainers`; among Rust crates, `rstar` leads static 2D box query speed while `spatial-trees` builds faster. |
 
 ## Ecosystem matrix
 
 | Library | Lang | WASM | Proximity | MST | Kernels | Ordered | Footprint |
 |---|---|---:|---:|---:|---:|---:|---|
-| **`spatial-trees`** | Rust + Py + WASM | <span class="mt-yes">✓</span> | <span class="mt-yes">✓</span> | <span class="mt-yes">✓</span> | <span class="mt-yes">✓</span> | <span class="mt-yes">✓</span> | **1.7 MB** Py / **186.1 KB** gzip WASM |
+| **`spatial-trees`** | Rust + Py + WASM | <span class="mt-yes">✓</span> | <span class="mt-yes">✓</span> | <span class="mt-yes">✓</span> | <span class="mt-yes">✓</span> | <span class="mt-yes">✓</span> | ~1.0 MB whl / 22–60 KB gz per WASM module |
 | `scipy.spatial` | C++ + Py | <span class="mt-no">✗</span> | <span class="mt-yes">✓</span> | <span class="mt-part">~</span> | <span class="mt-no">✗</span> | <span class="mt-no">✗</span> | ~40 MB (`scipy`) |
 | `pykdtree` | C + Py | <span class="mt-no">✗</span> | <span class="mt-part">~</span> | <span class="mt-no">✗</span> | <span class="mt-no">✗</span> | <span class="mt-no">✗</span> | ~0.2 MB (OpenMP) |
 | `scikit-learn` | Cython + Py | <span class="mt-no">✗</span> | <span class="mt-yes">✓</span> | <span class="mt-no">✗</span> | <span class="mt-part">~</span> | <span class="mt-no">✗</span> | ~9 MB (+ `scipy`) |
 | `PyKeOps` | C++/CUDA + Py | <span class="mt-no">✗</span> | <span class="mt-part">~</span> | <span class="mt-no">✗</span> | <span class="mt-yes">✓</span> | <span class="mt-no">✗</span> | Runtime C++ JIT |
-| `kernox` | C++/Triton + Py | <span class="mt-no">✗</span> | <span class="mt-part">~</span> | <span class="mt-no">✗</span> | <span class="mt-yes">✓</span> | <span class="mt-no">✗</span> | ~133 MB (`torch` + `symox`) |
 | `fast-hdbscan` | Numba + Py | <span class="mt-no">✗</span> | <span class="mt-part">~</span> | <span class="mt-yes">✓</span> | <span class="mt-no">✗</span> | <span class="mt-no">✗</span> | ~41 MB (`llvmlite` + `numba`) |
 | `intervaltree` | Python | <span class="mt-no">✗</span> | <span class="mt-no">✗</span> | <span class="mt-no">✗</span> | <span class="mt-no">✗</span> | <span class="mt-part">~</span> | Pure Python |
 | `sortedcontainers` | Python | <span class="mt-no">✗</span> | <span class="mt-no">✗</span> | <span class="mt-no">✗</span> | <span class="mt-no">✗</span> | <span class="mt-part">~</span> | Pure Python |
 | `kiddo` | Rust | <span class="mt-yes">✓</span> | <span class="mt-part">~</span> | <span class="mt-no">✗</span> | <span class="mt-no">✗</span> | <span class="mt-no">✗</span> | Rust crate (`const D`) |
-| `rstar` | Rust | <span class="mt-yes">✓</span> | <span class="mt-part">~</span> | <span class="mt-no">✗</span> | <span class="mt-no">✗</span> | <span class="mt-part">~</span> | Rust crate (R*-tree) |
+| `rstar` | Rust | <span class="mt-yes">✓</span> | <span class="mt-part">~</span> | <span class="mt-no">✗</span> | <span class="mt-no">✗</span> | <span class="mt-part">~</span> | Rust crate (R\*-tree) |
 | `quadtree_rs` | Rust | <span class="mt-yes">✓</span> | <span class="mt-no">✗</span> | <span class="mt-no">✗</span> | <span class="mt-no">✗</span> | <span class="mt-part">~</span> | Rust crate (`u64` grid) |
 
-??? info "Scope and platform notes"
-    - `pykdtree`: C + OpenMP limited to Euclidean $k$-NN (no radius, box, non-$L_p$, MST, or Rust/WASM).
-    - `PyKeOps`: Exact $O(n^2)$ fused symbolic reductions (requires a runtime C++ compiler per `(formula, dim)` signature; OpenMP flags stripped where `libomp` is absent).
-    - `kernox 1.2.0`: Targets GPU and Linux x86-64 CPUs (`kernox.diagnostics()` reports `darwin/arm64` CPU unsupported for `float32`/`float64`).
-    - `fast-hdbscan`: Numba `float32` parallel KD-tree Borůvka for Euclidean mutual-reachability MSTs.
-    - `kiddo` / `rstar` / `quadtree_rs`: Focused Rust crates (`const D` KD-tree, dynamic R\*-tree, and `u64` integer-grid quadtree).
+??? info "Scope notes & reproduction commands"
+    - `pykdtree` is a C + OpenMP Euclidean $k$-NN tree (no radius, box, non-$L_p$, MST, or Rust/WASM).
+    - `PyKeOps` evaluates exact $O(n^2)$ fused symbolic reductions (requires a runtime C++ compiler per formula signature; OpenMP flags stripped on Apple Clang where `libomp` is absent).
+    - `fast-hdbscan` runs Numba `float32` parallel KD-tree Borůvka for Euclidean mutual-reachability MSTs.
+    - All benchmark tables and plots render directly from verified JSON snapshots in `benchmarks/results/`. Regenerate them and rebuild the docs site with `just bench-docs` (or `just bench-data` to refresh only the JSON snapshots, accepting `all`, `proximity`, `mst`, `kernels`, or `ordered`), or run the underlying commands directly:
 
-## Highlights
+    ```bash
+    uv run --no-project --refresh-package spatial-trees \
+        --config-settings-package 'spatial-trees:build-args=--features=parallel' \
+        --with-editable . --with scipy --with pykdtree --with scikit-learn \
+        --with pykeops --with pynndescent --with memray \
+        python benchmarks/bench_proximity.py
 
-| Workload | `spatial-trees` | Baseline | Ratio |
-|---|---:|---:|---:|
-| `QuadTree` 2D radius ($n=10\text{k}$, ~22 nbrs, 1T) | **0.36 ms** | 0.81 ms (`scipy.cKDTree`) / 0.58 ms (`sklearn`) | **$2.2\times$** |
-| `KdTree` 3D $k$-NN ($n=25\text{k}, m=2\text{k}$, MT) | **0.63 ms** | 1.14 ms (`scipy` MT) / 0.40 ms (`pykdtree` MT) | **$1.8\times$ vs `scipy`** |
-| `GreedyTree` (2D torus in $\mathbb{R}^{100}$, 1T) | **1.97 ms** | 3.13 ms (`scipy`) / 4.48 ms (`pykdtree`) | **Fastest** |
-| `KdTree` Rust $k$-NN ($d=8$, $n=10\text{k}$, $k=10$) | **5.67 ms** | 6.30 ms (`kiddo`) / 33.40 ms (`rstar`) | **Fastest** |
-| Metric MST (`haversine` $S^2$, $n=2\text{k}$) | **23.59 ms** | 59.34 ms (`prim_mst`) | **$2.5\times$** |
-| Mutual-Reachability MST (2D, $n=8\text{k}$, 1T) | **30.52 ms** | 45.77 ms (`fast-hdbscan` 1T) | **$1.5\times$** |
-| Barnes-Hut order-2 `Laplace` ($5\text{k} \to 5\text{k}$) | **2.87 ms** | 82.67 ms (`PyKeOps` CPU) | **$28.8\times$** |
-| `IntervalTree` stabbing ($n=100\text{k}$, $q=1\text{k}$) | **10.31 ms** | 451.96 ms (PyPI `intervaltree`) | **$43.8\times$** |
-| `QuadTree` Rust 2D box ($n=20\text{k}$, $q=500$) | **1.06 ms** | 13.55 ms (`quadtree_rs`) / 0.68 ms (`rstar`) | **$12.8\times$ vs `quadtree_rs`** |
+    uv run --no-project --refresh-package spatial-trees \
+        --config-settings-package 'spatial-trees:build-args=--features=parallel' \
+        --with-editable . --with scipy --with pykeops --with intervaltree \
+        --with sortedcontainers --with fast-hdbscan \
+        python benchmarks/bench_other_suites.py
 
-## Reproducing
+    just rust-bench
+    ```
 
-```bash
-uv run --no-project --refresh-package spatial-trees \
-    --config-settings-package 'spatial-trees:build-args=--features=parallel' \
-    --with-editable . --with scipy --with pykdtree --with scikit-learn \
-    --with pykeops --with pynndescent --with memray \
-    python benchmarks/bench_proximity.py
-
-just bench benchmarks/bench_suite.py
-just rust-bench
-
-uv run --no-project --with-editable . --with scipy --with pykdtree \
-    --with scikit-learn --with pykeops --with intervaltree \
-    --with sortedcontainers --with fast-hdbscan python benchmarks/bench_ecosystem.py
-```
-
-[^env]: Measured on Apple Silicon (macOS arm64, 18 logical cores), Python 3.12, Rust `--release`; single-threaded unless marked OpenMP or multi-threaded (MT).
+[^env]: Measured on Apple Silicon (macOS arm64, 18 logical cores), Python 3.12, Rust `--release`; single-threaded (`1T`) unless marked multi-threaded (`MT`).

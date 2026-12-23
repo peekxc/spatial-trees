@@ -2,6 +2,11 @@
 
 --8<-- "docs/_includes/attribution.html"
 
+<p class="mt-page-badges">
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/greedy_tree.rs" title="Rust module spatial_trees_core::greedy_tree"><span class="mt-badge-key">rust</span><span class="mt-badge-val">greedy_tree</span></a>
+  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/metric-trees (59.5 KB gz)"><span class="mt-badge-key">wasm/metric-trees</span><span class="mt-badge-val">59.5 KB gz</span></a>
+</p>
+
 A **greedy permutation** (also called a [farthest-first traversal](https://en.wikipedia.org/wiki/Farthest-first_traversal) or Gonzalez ordering[^1]) of a finite metric space $(P, d)$ starts from a seed point $p_0 \in P$ and iteratively selects the point farthest from the prefix $P_i = \{p_0, \dots, p_{i-1}\}$ already chosen:
 
 $$
@@ -57,6 +62,50 @@ from spatial_trees import to_svg  # markdown-exec: hide
 print(to_svg(tree, width=720, height=280))
 ```
 
+## Permutation builders and early stopping
+
+Four construction strategies are available via `method` on both [greedy_permutation][spatial_trees.greedy_tree.greedy_permutation] and [GreedyTree][spatial_trees.greedy_tree.GreedyTree], along with an optional approximation factor $\alpha \ge 1$ (`approx`) relaxing the farthest-point rule to $d(p_i, P_i) \ge \alpha^{-1} \max_{q \in P} d(q, P_i)$:
+
+| Method | Strategy | Best suited for |
+|---|---|---|
+| `"gonzalez"` | Exact $O(n k)$ farthest-first scan[^1] | Small $n$, high ambient dimension, or short prefixes (`max_points`, `min_radius`) |
+| `"clarkson"` | Dynamic neighbor graph with triangle-inequality pruning[^3] | Moderate-to-large point sets in low intrinsic dimension |
+| `"fvm"` | Divide-and-conquer tree merge[^4] | Large datasets with extreme aspect ratio (spread-independent) |
+| `"auto"` | Selects `"gonzalez"` for small $n$ or early-stopped prefixes, and `"clarkson"` otherwise | General default |
+
+Setting `approx > 1.0` accelerates `"clarkson"` construction in moderate dimensions while leaving every node's covering ball radius $R(u)$ exact, so `query_knn(..., eps=0.0)` and `query_radius` remain exact. Calling [greedy_permutation][spatial_trees.greedy_tree.greedy_permutation] with `max_points` or `min_radius` stops as soon as the prefix reaches the requested cardinality or scale threshold without allocating a tree arena.
+
+=== "Prefix stopping"
+
+    ```python exec="on" source="material-block" session="gt-build"
+    import numpy as np
+    from spatial_trees import greedy_permutation
+
+    rng = np.random.default_rng(21)
+    pts = rng.normal(size=(400, 3))
+    p_cap = greedy_permutation(pts, max_points=16)
+    p_rad = greedy_permutation(pts, min_radius=1.5)
+    print(f"capped={len(p_cap.order)}, radius_net={len(p_rad.order)}")
+    ```
+
+=== "Approximate permutation"
+
+    ```python exec="on" source="material-block" session="gt-build"
+    from spatial_trees import GreedyTree
+
+    gt_fast = GreedyTree(pts, method="clarkson", approx=1.5, layout="veb")
+    res = gt_fast.query_knn(pts[:4], k=3, eps=0.0)
+    print(f"approx={gt_fast.approx}, exact 3-NN mean={np.mean(res.distances):.4f}")
+    ```
+
+=== "Spread-independent FVM"
+
+    ```python exec="on" source="material-block" session="gt-build"
+    skewed = np.column_stack([2.0 ** -np.arange(1, 65, dtype=float), np.zeros(64)])
+    gt_fvm = GreedyTree(skewed, method="fvm")
+    print(f"nodes={gt_fvm.n_nodes}, root_radius={gt_fvm.root_radius:.4f}")
+    ```
+
 ## Exact and approximate proximity search
 
 Best-first traversal on [GreedyTree][spatial_trees.greedy_tree.GreedyTree] supports both exact (`eps=0.0`) and $(1 + \varepsilon)$-approximate $k$-nearest neighbors, exact closed-ball radius search, and generic dual-tree traversals (`dual_knn`, `dual_radius_graph`, and Dual-Tree Borůvka `mst`).
@@ -92,7 +141,7 @@ Best-first traversal on [GreedyTree][spatial_trees.greedy_tree.GreedyTree] suppo
 
 ## Cache-oblivious vEB compaction
 
-[KdTree][spatial_trees.kdtree.KdTree], [SplitTree][spatial_trees.split_tree.SplitTree], and [GreedyTree][spatial_trees.greedy_tree.GreedyTree] all accept `layout="dfs"`, `"bfs"`, or `"veb"` (or in-place `.compact("veb")`), applying an $O(n)$ recursive [van Emde Boas layout](https://en.wikipedia.org/wiki/Cache-oblivious_algorithm) that packs top and bottom subtrees contiguously to reduce cache misses on deep read-heavy traversals without altering query outputs.
+[KdTree][spatial_trees.kdtree.KdTree], [SplitTree][spatial_trees.split_tree.SplitTree], and [GreedyTree][spatial_trees.greedy_tree.GreedyTree] all accept `layout="dfs"`, `"bfs"`, or `"veb"` (or in-place `.compact("veb")`), applying an $O(n)$ recursive [van Emde Boas layout](https://en.wikipedia.org/wiki/Cache-oblivious_algorithm) that packs top and bottom subtrees contiguously to reduce cache misses on deep read-heavy traversals without altering query outputs (see [Arena memory layouts](index.md#arena-memory-layouts)).
 
 ## Operations
 
@@ -107,3 +156,5 @@ Best-first traversal on [GreedyTree][spatial_trees.greedy_tree.GreedyTree] suppo
 
 [^1]: Gonzalez, T. F. (1985). *Clustering to minimize the maximum intercluster distance*. Theoretical Computer Science, 38, 293–306.
 [^2]: Chubet, O. A., Parikh, P., Sheehy, D. R., & Sheth, S. S. (2023). *Proximity search in the greedy tree*. Symposium on Simplicity in Algorithms (SOSA), 332–342.
+[^3]: Clarkson, K. L. (1999). *Nearest neighbor queries in metric spaces*. Discrete & Computational Geometry, 22(1), 63–93.
+[^4]: Har-Peled, S., & Mendel, M. (2006). *Fast construction of nets in low-dimensional metrics and their applications*. SIAM Journal on Computing, 35(5), 1148–1184.

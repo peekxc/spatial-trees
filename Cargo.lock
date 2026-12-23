@@ -415,7 +415,6 @@ dependencies = [
 name = "spatial_trees-wasm"
 version = "0.1.0"
 dependencies = [
- "ndarray",
  "spatial_trees-core",
  "wasm-bindgen",
 ]

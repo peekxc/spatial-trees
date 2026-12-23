@@ -1,6 +1,6 @@
 {
   "metadata": {
-    "generated_at": "2026-12-20T02:23:32+00:00",
+    "generated_at": "2026-12-23T18:39:19+00:00",
     "platform": "macOS-26.7.3-arm64-arm-64bit",
     "machine": "arm64",
     "cpu_count": 18,
@@ -13,7 +13,7 @@
       "pykdtree": "1.4.3",
       "scikit_learn": "1.10.0",
       "pykeops": "2.3",
-      "pynndescent": "0.8.1",
+      "pynndescent": "0.8.2",
       "memray": "1.21.0"
     }
   },
@@ -72,59 +72,59 @@
       "k": 10,
       "methods": {
         "scipy_ckdtree": {
-          "build_ms": 1.491,
-          "query_ms": 0.4185,
-          "query_iqr_ms": 0.028
+          "build_ms": 0.9586,
+          "query_ms": 0.2869,
+          "query_iqr_ms": 0.0266
         },
         "kdtree": {
-          "build_ms": 1.3947,
-          "query_ms": 0.6191,
-          "query_iqr_ms": 0.0923
+          "build_ms": 0.4774,
+          "query_ms": 0.2039,
+          "query_iqr_ms": 0.0415
         },
         "splittree": {
-          "build_ms": 6.4696,
-          "query_ms": 0.7913,
-          "query_iqr_ms": 0.036
+          "build_ms": 1.4323,
+          "query_ms": 0.3797,
+          "query_iqr_ms": 0.0576
         },
         "quadtree": {
-          "build_ms": 0.8004,
-          "query_ms": 0.4982,
-          "query_iqr_ms": 0.1325
+          "build_ms": 0.3857,
+          "query_ms": 0.2527,
+          "query_iqr_ms": 0.058
         },
         "covertree": {
-          "build_ms": 7.1436,
-          "query_ms": 2.735,
-          "query_iqr_ms": 0.1311
+          "build_ms": 1.9431,
+          "query_ms": 1.4132,
+          "query_iqr_ms": 0.0668
         },
         "greedytree": {
-          "build_ms": 17.5815,
-          "query_ms": 2.015,
-          "query_iqr_ms": 0.0328
+          "build_ms": 6.134,
+          "query_ms": 1.3334,
+          "query_iqr_ms": 0.0351
         },
         "pykdtree": {
-          "build_ms": 0.5136,
-          "query_ms": 0.1654,
-          "query_iqr_ms": 0.0336
+          "build_ms": 0.3035,
+          "query_ms": 0.1052,
+          "query_iqr_ms": 0.0186
         },
         "sklearn_kdtree": {
-          "build_ms": 1.2584,
-          "query_ms": 0.403,
-          "query_iqr_ms": 0.0442
+          "build_ms": 0.8463,
+          "query_ms": 0.2542,
+          "query_iqr_ms": 0.028
         },
         "sklearn_balltree": {
-          "build_ms": 1.5975,
-          "query_ms": 1.5627,
-          "query_iqr_ms": 0.0553
+          "build_ms": 0.811,
+          "query_ms": 0.9605,
+          "query_iqr_ms": 0.0386
         },
         "pykeops": {
           "build_ms": 0.0,
-          "query_ms": 3.7344,
-          "query_iqr_ms": 0.0195
+          "query_ms": 2.4963,
+          "query_iqr_ms": 0.0161
         },
         "numpy_brute": {
           "build_ms": 0.0,
-          "query_ms": 48.983,
-          "query_iqr_ms": 0.2876
+          "query_ms": 32.1652,
+          "query_iqr_ms": 0.153
         }
       }
     },
@@ -135,54 +135,54 @@
       "k": 10,
       "methods": {
         "scipy_ckdtree": {
-          "build_ms": 1.7388,
-          "query_ms": 0.7057,
-          "query_iqr_ms": 0.0388
+          "build_ms": 1.1486,
+          "query_ms": 0.4533,
+          "query_iqr_ms": 0.0232
         },
         "kdtree": {
-          "build_ms": 1.6732,
-          "query_ms": 1.0671,
-          "query_iqr_ms": 0.1075
+          "build_ms": 0.5186,
+          "query_ms": 0.299,
+          "query_iqr_ms": 0.0536
         },
         "splittree": {
-          "build_ms": 7.2055,
-          "query_ms": 1.6803,
-          "query_iqr_ms": 0.077
+          "build_ms": 1.7094,
+          "query_ms": 0.6688,
+          "query_iqr_ms": 0.1019
         },
         "covertree": {
-          "build_ms": 7.3144,
-          "query_ms": 4.7098,
-          "query_iqr_ms": 0.1645
+          "build_ms": 2.1375,
+          "query_ms": 2.1981,
+          "query_iqr_ms": 0.1191
         },
         "greedytree": {
-          "build_ms": 31.0091,
-          "query_ms": 4.0526,
-          "query_iqr_ms": 0.0491
+          "build_ms": 10.8099,
+          "query_ms": 2.4396,
+          "query_iqr_ms": 0.0513
         },
         "pykdtree": {
-          "build_ms": 0.5077,
-          "query_ms": 0.3422,
-          "query_iqr_ms": 0.068
+          "build_ms": 0.2903,
+          "query_ms": 0.2079,
+          "query_iqr_ms": 0.0339
         },
         "sklearn_kdtree": {
-          "build_ms": 1.6008,
-          "query_ms": 0.6922,
-          "query_iqr_ms": 0.0617
+          "build_ms": 1.0161,
+          "query_ms": 0.4279,
+          "query_iqr_ms": 0.0313
         },
         "sklearn_balltree": {
-          "build_ms": 1.702,
-          "query_ms": 4.1177,
-          "query_iqr_ms": 0.026
+          "build_ms": 1.1828,
+          "query_ms": 2.573,
+          "query_iqr_ms": 0.0525
         },
         "pykeops": {
           "build_ms": 0.0,
-          "query_ms": 6.0802,
-          "query_iqr_ms": 0.0314
+          "query_ms": 3.9631,
+          "query_iqr_ms": 0.0215
         },
         "numpy_brute": {
           "build_ms": 0.0,
-          "query_ms": 58.7945,
-          "query_iqr_ms": 0.1357
+          "query_ms": 37.0677,
+          "query_iqr_ms": 0.6332
         }
       }
     },
@@ -193,54 +193,54 @@
       "k": 10,
       "methods": {
         "scipy_ckdtree": {
-          "build_ms": 1.9754,
-          "query_ms": 1.4348,
-          "query_iqr_ms": 0.1437
+          "build_ms": 1.28,
+          "query_ms": 0.7831,
+          "query_iqr_ms": 0.0221
         },
         "kdtree": {
-          "build_ms": 2.3541,
-          "query_ms": 1.778,
-          "query_iqr_ms": 0.0793
+          "build_ms": 0.5135,
+          "query_ms": 0.4508,
+          "query_iqr_ms": 0.0369
         },
         "splittree": {
-          "build_ms": 8.8728,
-          "query_ms": 3.002,
-          "query_iqr_ms": 0.0802
+          "build_ms": 1.9767,
+          "query_ms": 1.2138,
+          "query_iqr_ms": 0.0842
         },
         "covertree": {
-          "build_ms": 7.2518,
-          "query_ms": 7.4217,
-          "query_iqr_ms": 0.2263
+          "build_ms": 2.1671,
+          "query_ms": 3.2341,
+          "query_iqr_ms": 0.095
         },
         "greedytree": {
-          "build_ms": 50.4645,
-          "query_ms": 6.868,
-          "query_iqr_ms": 0.0757
+          "build_ms": 17.1374,
+          "query_ms": 3.8065,
+          "query_iqr_ms": 0.0598
         },
         "pykdtree": {
-          "build_ms": 0.5142,
-          "query_ms": 0.6343,
-          "query_iqr_ms": 0.0817
+          "build_ms": 0.3015,
+          "query_ms": 0.4011,
+          "query_iqr_ms": 0.0513
         },
         "sklearn_kdtree": {
-          "build_ms": 1.8212,
-          "query_ms": 1.0403,
-          "query_iqr_ms": 0.0451
+          "build_ms": 1.1672,
+          "query_ms": 0.6721,
+          "query_iqr_ms": 0.0383
         },
         "sklearn_balltree": {
-          "build_ms": 2.064,
-          "query_ms": 3.993,
-          "query_iqr_ms": 0.0516
+          "build_ms": 1.1242,
+          "query_ms": 2.5959,
+          "query_iqr_ms": 0.027
         },
         "pykeops": {
           "build_ms": 0.0,
-          "query_ms": 6.2545,
-          "query_iqr_ms": 0.0454
+          "query_ms": 4.1548,
+          "query_iqr_ms": 0.0324
         },
         "numpy_brute": {
           "build_ms": 0.0,
-          "query_ms": 55.6804,
-          "query_iqr_ms": 0.0351
+          "query_ms": 35.5662,
+          "query_iqr_ms": 0.1802
         }
       }
     },
@@ -251,54 +251,54 @@
       "k": 10,
       "methods": {
         "scipy_ckdtree": {
-          "build_ms": 1.9475,
-          "query_ms": 2.3415,
-          "query_iqr_ms": 0.1122
+          "build_ms": 1.3159,
+          "query_ms": 1.5427,
+          "query_iqr_ms": 0.0233
         },
         "kdtree": {
-          "build_ms": 3.1509,
-          "query_ms": 4.4498,
-          "query_iqr_ms": 0.0507
+          "build_ms": 0.5893,
+          "query_ms": 1.0835,
+          "query_iqr_ms": 0.0386
         },
         "splittree": {
-          "build_ms": 11.3142,
-          "query_ms": 8.8037,
-          "query_iqr_ms": 0.0768
+          "build_ms": 2.571,
+          "query_ms": 2.6925,
+          "query_iqr_ms": 0.0453
         },
         "covertree": {
-          "build_ms": 6.9136,
-          "query_ms": 13.1727,
-          "query_iqr_ms": 0.033
+          "build_ms": 2.173,
+          "query_ms": 6.1198,
+          "query_iqr_ms": 0.1542
         },
         "greedytree": {
-          "build_ms": 97.1215,
-          "query_ms": 13.9191,
-          "query_iqr_ms": 0.0749
+          "build_ms": 37.6322,
+          "query_ms": 7.6194,
+          "query_iqr_ms": 0.0736
         },
         "pykdtree": {
-          "build_ms": 0.6421,
-          "query_ms": 1.455,
-          "query_iqr_ms": 0.0842
+          "build_ms": 0.3634,
+          "query_ms": 0.9668,
+          "query_iqr_ms": 0.0445
         },
         "sklearn_kdtree": {
-          "build_ms": 1.9323,
-          "query_ms": 2.0351,
-          "query_iqr_ms": 0.0159
+          "build_ms": 1.2484,
+          "query_ms": 1.3477,
+          "query_iqr_ms": 0.0229
         },
         "sklearn_balltree": {
-          "build_ms": 2.0864,
-          "query_ms": 5.955,
-          "query_iqr_ms": 0.0178
+          "build_ms": 1.4309,
+          "query_ms": 3.9532,
+          "query_iqr_ms": 0.0506
         },
         "pykeops": {
           "build_ms": 0.0,
-          "query_ms": 8.5958,
-          "query_iqr_ms": 0.1256
+          "query_ms": 5.7138,
+          "query_iqr_ms": 0.0356
         },
         "numpy_brute": {
           "build_ms": 0.0,
-          "query_ms": 60.9997,
-          "query_iqr_ms": 0.5561
+          "query_ms": 39.2048,
+          "query_iqr_ms": 0.1598
         }
       }
     },
@@ -309,54 +309,54 @@
       "k": 10,
       "methods": {
         "scipy_ckdtree": {
-          "build_ms": 2.2529,
-          "query_ms": 3.6305,
-          "query_iqr_ms": 0.0881
+          "build_ms": 1.4714,
+          "query_ms": 2.3049,
+          "query_iqr_ms": 0.1414
         },
         "kdtree": {
-          "build_ms": 3.5492,
-          "query_ms": 3.4307,
-          "query_iqr_ms": 0.0947
+          "build_ms": 0.5795,
+          "query_ms": 1.4225,
+          "query_iqr_ms": 0.073
         },
         "splittree": {
-          "build_ms": 13.2363,
-          "query_ms": 6.5753,
-          "query_iqr_ms": 0.0741
+          "build_ms": 3.0193,
+          "query_ms": 4.8189,
+          "query_iqr_ms": 0.096
         },
         "covertree": {
-          "build_ms": 6.3552,
-          "query_ms": 18.5067,
-          "query_iqr_ms": 0.0631
+          "build_ms": 2.2095,
+          "query_ms": 8.5802,
+          "query_iqr_ms": 0.0576
         },
         "greedytree": {
-          "build_ms": 128.4407,
-          "query_ms": 21.7105,
-          "query_iqr_ms": 0.0472
+          "build_ms": 54.6087,
+          "query_ms": 11.2122,
+          "query_iqr_ms": 0.0478
         },
         "pykdtree": {
-          "build_ms": 0.6969,
-          "query_ms": 2.0138,
-          "query_iqr_ms": 0.0673
+          "build_ms": 0.363,
+          "query_ms": 1.387,
+          "query_iqr_ms": 0.0793
         },
         "sklearn_kdtree": {
-          "build_ms": 2.2382,
-          "query_ms": 2.2281,
-          "query_iqr_ms": 0.0562
+          "build_ms": 1.4072,
+          "query_ms": 1.5644,
+          "query_iqr_ms": 0.0775
         },
         "sklearn_balltree": {
-          "build_ms": 2.2845,
-          "query_ms": 4.4042,
-          "query_iqr_ms": 0.0133
+          "build_ms": 1.5458,
+          "query_ms": 2.9417,
+          "query_iqr_ms": 0.032
         },
         "pykeops": {
           "build_ms": 0.0,
-          "query_ms": 10.8565,
-          "query_iqr_ms": 0.0752
+          "query_ms": 7.3202,
+          "query_iqr_ms": 0.0164
         },
         "numpy_brute": {
           "build_ms": 0.0,
-          "query_ms": 48.4197,
-          "query_iqr_ms": 0.0298
+          "query_ms": 32.3004,
+          "query_iqr_ms": 0.0394
         }
       }
     },
@@ -367,54 +367,54 @@
       "k": 10,
       "methods": {
         "scipy_ckdtree": {
-          "build_ms": 2.1208,
-          "query_ms": 5.2368,
-          "query_iqr_ms": 0.0939
+          "build_ms": 1.421,
+          "query_ms": 3.5584,
+          "query_iqr_ms": 0.0702
         },
         "kdtree": {
-          "build_ms": 5.4983,
-          "query_ms": 7.0491,
-          "query_iqr_ms": 0.0963
+          "build_ms": 0.7392,
+          "query_ms": 2.1622,
+          "query_iqr_ms": 0.0575
         },
         "splittree": {
-          "build_ms": 18.611,
-          "query_ms": 17.8868,
-          "query_iqr_ms": 0.0883
+          "build_ms": 3.9692,
+          "query_ms": 8.2843,
+          "query_iqr_ms": 0.0255
         },
         "covertree": {
-          "build_ms": 6.8868,
-          "query_ms": 26.4872,
-          "query_iqr_ms": 0.014
+          "build_ms": 2.5562,
+          "query_ms": 11.2514,
+          "query_iqr_ms": 0.0928
         },
         "greedytree": {
-          "build_ms": 166.9341,
-          "query_ms": 34.745,
-          "query_iqr_ms": 0.4873
+          "build_ms": 80.4465,
+          "query_ms": 16.2645,
+          "query_iqr_ms": 0.1526
         },
         "pykdtree": {
-          "build_ms": 0.7632,
-          "query_ms": 3.328,
-          "query_iqr_ms": 0.0838
+          "build_ms": 0.46,
+          "query_ms": 2.1266,
+          "query_iqr_ms": 0.0995
         },
         "sklearn_kdtree": {
-          "build_ms": 2.4515,
-          "query_ms": 3.6607,
-          "query_iqr_ms": 0.091
+          "build_ms": 1.6615,
+          "query_ms": 2.4599,
+          "query_iqr_ms": 0.0265
         },
         "sklearn_balltree": {
-          "build_ms": 2.6282,
-          "query_ms": 7.3865,
-          "query_iqr_ms": 0.133
+          "build_ms": 1.7731,
+          "query_ms": 4.847,
+          "query_iqr_ms": 0.0977
         },
         "pykeops": {
           "build_ms": 0.0,
-          "query_ms": 15.3661,
-          "query_iqr_ms": 0.0366
+          "query_ms": 10.3999,
+          "query_iqr_ms": 0.0387
         },
         "numpy_brute": {
           "build_ms": 0.0,
-          "query_ms": 67.638,
-          "query_iqr_ms": 0.1393
+          "query_ms": 43.1642,
+          "query_iqr_ms": 0.299
         }
       }
     },
@@ -425,54 +425,54 @@
       "k": 10,
       "methods": {
         "scipy_ckdtree": {
-          "build_ms": 2.3022,
-          "query_ms": 5.8527,
-          "query_iqr_ms": 0.1311
+          "build_ms": 1.4575,
+          "query_ms": 3.8825,
+          "query_iqr_ms": 0.1728
         },
         "kdtree": {
-          "build_ms": 15.8977,
-          "query_ms": 6.3267,
-          "query_iqr_ms": 0.0339
+          "build_ms": 0.7719,
+          "query_ms": 2.3627,
+          "query_iqr_ms": 0.0364
         },
         "splittree": {
-          "build_ms": 23.8378,
-          "query_ms": 16.1254,
-          "query_iqr_ms": 0.0732
+          "build_ms": 4.9077,
+          "query_ms": 9.5242,
+          "query_iqr_ms": 0.1885
         },
         "covertree": {
-          "build_ms": 6.9645,
-          "query_ms": 27.9719,
-          "query_iqr_ms": 0.0573
+          "build_ms": 2.743,
+          "query_ms": 11.7,
+          "query_iqr_ms": 0.1251
         },
         "greedytree": {
-          "build_ms": 165.6402,
-          "query_ms": 39.2825,
-          "query_iqr_ms": 0.1185
+          "build_ms": 86.882,
+          "query_ms": 17.9495,
+          "query_iqr_ms": 0.1189
         },
         "pykdtree": {
-          "build_ms": 0.9065,
-          "query_ms": 3.76,
-          "query_iqr_ms": 0.0746
+          "build_ms": 0.5696,
+          "query_ms": 2.5447,
+          "query_iqr_ms": 0.0726
         },
         "sklearn_kdtree": {
-          "build_ms": 2.9085,
-          "query_ms": 3.8622,
-          "query_iqr_ms": 0.0558
+          "build_ms": 1.9953,
+          "query_ms": 2.6357,
+          "query_iqr_ms": 0.0753
         },
         "sklearn_balltree": {
-          "build_ms": 3.0555,
-          "query_ms": 5.5667,
-          "query_iqr_ms": 0.0624
+          "build_ms": 1.9424,
+          "query_ms": 3.8105,
+          "query_iqr_ms": 0.0418
         },
         "pykeops": {
           "build_ms": 0.0,
-          "query_ms": 20.8507,
-          "query_iqr_ms": 0.0535
+          "query_ms": 13.8709,
+          "query_iqr_ms": 0.0393
         },
         "numpy_brute": {
           "build_ms": 0.0,
-          "query_ms": 72.7472,
-          "query_iqr_ms": 0.1139
+          "query_ms": 45.1779,
+          "query_iqr_ms": 0.439
         }
       }
     }
@@ -485,59 +485,59 @@
       "k": 10,
       "methods": {
         "scipy_ckdtree": {
-          "build_ms": 1.656,
-          "query_ms": 0.4295,
-          "query_iqr_ms": 0.0207
+          "build_ms": 1.0029,
+          "query_ms": 0.28,
+          "query_iqr_ms": 0.0261
         },
         "kdtree": {
-          "build_ms": 1.2229,
-          "query_ms": 0.6106,
-          "query_iqr_ms": 0.0889
+          "build_ms": 0.4657,
+          "query_ms": 0.2127,
+          "query_iqr_ms": 0.0502
         },
         "splittree": {
-          "build_ms": 6.1308,
-          "query_ms": 0.8718,
-          "query_iqr_ms": 0.0737
+          "build_ms": 1.4719,
+          "query_ms": 0.4169,
+          "query_iqr_ms": 0.0711
         },
         "quadtree": {
-          "build_ms": 0.7103,
-          "query_ms": 0.5014,
-          "query_iqr_ms": 0.0769
+          "build_ms": 0.3433,
+          "query_ms": 0.2295,
+          "query_iqr_ms": 0.0307
         },
         "covertree": {
-          "build_ms": 6.7497,
-          "query_ms": 3.0681,
-          "query_iqr_ms": 0.09
+          "build_ms": 1.862,
+          "query_ms": 1.6104,
+          "query_iqr_ms": 0.0091
         },
         "greedytree": {
-          "build_ms": 17.3715,
-          "query_ms": 2.3109,
-          "query_iqr_ms": 0.1123
+          "build_ms": 6.1205,
+          "query_ms": 1.416,
+          "query_iqr_ms": 0.0892
         },
         "pykdtree": {
-          "build_ms": 0.4069,
-          "query_ms": 0.2475,
-          "query_iqr_ms": 0.0247
+          "build_ms": 0.2695,
+          "query_ms": 0.1725,
+          "query_iqr_ms": 0.0385
         },
         "sklearn_kdtree": {
-          "build_ms": 1.3357,
-          "query_ms": 0.444,
-          "query_iqr_ms": 0.0433
+          "build_ms": 0.8847,
+          "query_ms": 0.2827,
+          "query_iqr_ms": 0.0279
         },
         "sklearn_balltree": {
-          "build_ms": 1.6747,
-          "query_ms": 0.7022,
-          "query_iqr_ms": 0.0611
+          "build_ms": 1.1638,
+          "query_ms": 0.4767,
+          "query_iqr_ms": 0.0231
         },
         "pykeops": {
           "build_ms": 0.0,
-          "query_ms": 3.797,
-          "query_iqr_ms": 0.0099
+          "query_ms": 2.487,
+          "query_iqr_ms": 0.0394
         },
         "numpy_brute": {
           "build_ms": 0.0,
-          "query_ms": 46.3645,
-          "query_iqr_ms": 0.602
+          "query_ms": 31.3733,
+          "query_iqr_ms": 1.1592
         }
       }
     },
@@ -548,54 +548,54 @@
       "k": 10,
       "methods": {
         "scipy_ckdtree": {
-          "build_ms": 1.8072,
-          "query_ms": 0.794,
-          "query_iqr_ms": 0.2049
+          "build_ms": 1.2125,
+          "query_ms": 0.5292,
+          "query_iqr_ms": 0.082
         },
         "kdtree": {
-          "build_ms": 1.4325,
-          "query_ms": 1.1302,
-          "query_iqr_ms": 0.0488
+          "build_ms": 0.4678,
+          "query_ms": 0.2978,
+          "query_iqr_ms": 0.0385
         },
         "splittree": {
-          "build_ms": 8.0378,
-          "query_ms": 1.8319,
-          "query_iqr_ms": 0.2082
+          "build_ms": 1.7612,
+          "query_ms": 0.7712,
+          "query_iqr_ms": 0.0726
         },
         "covertree": {
-          "build_ms": 6.8733,
-          "query_ms": 5.4346,
-          "query_iqr_ms": 0.0204
+          "build_ms": 1.7931,
+          "query_ms": 2.5775,
+          "query_iqr_ms": 0.0262
         },
         "greedytree": {
-          "build_ms": 36.3166,
-          "query_ms": 5.3987,
-          "query_iqr_ms": 0.0397
+          "build_ms": 11.5393,
+          "query_ms": 3.1852,
+          "query_iqr_ms": 0.0583
         },
         "pykdtree": {
-          "build_ms": 0.5297,
-          "query_ms": 0.3063,
-          "query_iqr_ms": 0.0636
+          "build_ms": 0.2625,
+          "query_ms": 0.1965,
+          "query_iqr_ms": 0.0329
         },
         "sklearn_kdtree": {
-          "build_ms": 1.623,
-          "query_ms": 0.6958,
-          "query_iqr_ms": 0.0913
+          "build_ms": 1.0387,
+          "query_ms": 0.4115,
+          "query_iqr_ms": 0.0329
         },
         "sklearn_balltree": {
-          "build_ms": 1.9175,
-          "query_ms": 1.6868,
-          "query_iqr_ms": 0.0399
+          "build_ms": 1.1445,
+          "query_ms": 1.0271,
+          "query_iqr_ms": 0.0072
         },
         "pykeops": {
           "build_ms": 0.0,
-          "query_ms": 6.1468,
-          "query_iqr_ms": 0.0634
+          "query_ms": 4.0432,
+          "query_iqr_ms": 0.0229
         },
         "numpy_brute": {
           "build_ms": 0.0,
-          "query_ms": 47.8721,
-          "query_iqr_ms": 0.0724
+          "query_ms": 30.2582,
+          "query_iqr_ms": 0.4293
         }
       }
     },
@@ -606,54 +606,54 @@
       "k": 10,
       "methods": {
         "scipy_ckdtree": {
-          "build_ms": 1.8867,
-          "query_ms": 1.2171,
-          "query_iqr_ms": 0.1312
+          "build_ms": 1.2449,
+          "query_ms": 0.8265,
+          "query_iqr_ms": 0.071
         },
         "kdtree": {
-          "build_ms": 1.7438,
-          "query_ms": 1.713,
-          "query_iqr_ms": 0.1992
+          "build_ms": 0.4934,
+          "query_ms": 0.493,
+          "query_iqr_ms": 0.0333
         },
         "splittree": {
-          "build_ms": 8.5021,
-          "query_ms": 3.1159,
-          "query_iqr_ms": 0.1126
+          "build_ms": 1.966,
+          "query_ms": 1.3717,
+          "query_iqr_ms": 0.0681
         },
         "covertree": {
-          "build_ms": 6.514,
-          "query_ms": 10.413,
-          "query_iqr_ms": 0.049
+          "build_ms": 1.8633,
+          "query_ms": 4.3225,
+          "query_iqr_ms": 0.0125
         },
         "greedytree": {
-          "build_ms": 73.1495,
-          "query_ms": 11.4339,
-          "query_iqr_ms": 0.1551
+          "build_ms": 23.0685,
+          "query_ms": 6.5989,
+          "query_iqr_ms": 0.0332
         },
         "pykdtree": {
-          "build_ms": 0.5226,
-          "query_ms": 0.6627,
-          "query_iqr_ms": 0.1115
+          "build_ms": 0.3388,
+          "query_ms": 0.4358,
+          "query_iqr_ms": 0.0525
         },
         "sklearn_kdtree": {
-          "build_ms": 1.8319,
-          "query_ms": 1.135,
-          "query_iqr_ms": 0.0875
+          "build_ms": 1.2004,
+          "query_ms": 0.7349,
+          "query_iqr_ms": 0.0421
         },
         "sklearn_balltree": {
-          "build_ms": 2.0878,
-          "query_ms": 2.7697,
-          "query_iqr_ms": 0.053
+          "build_ms": 1.3376,
+          "query_ms": 1.8399,
+          "query_iqr_ms": 0.0199
         },
         "pykeops": {
           "build_ms": 0.0,
-          "query_ms": 6.3213,
-          "query_iqr_ms": 0.0825
+          "query_ms": 4.2341,
+          "query_iqr_ms": 0.0365
         },
         "numpy_brute": {
           "build_ms": 0.0,
-          "query_ms": 51.7259,
-          "query_iqr_ms": 0.0877
+          "query_ms": 33.0185,
+          "query_iqr_ms": 0.2391
         }
       }
     },
@@ -664,54 +664,54 @@
       "k": 10,
       "methods": {
         "scipy_ckdtree": {
-          "build_ms": 2.1319,
-          "query_ms": 3.1086,
-          "query_iqr_ms": 0.1002
+          "build_ms": 1.355,
+          "query_ms": 2.0629,
+          "query_iqr_ms": 0.2208
         },
         "kdtree": {
-          "build_ms": 2.0844,
-          "query_ms": 4.5286,
-          "query_iqr_ms": 0.056
+          "build_ms": 0.5325,
+          "query_ms": 1.278,
+          "query_iqr_ms": 0.0225
         },
         "splittree": {
-          "build_ms": 11.255,
-          "query_ms": 10.7798,
-          "query_iqr_ms": 0.1746
+          "build_ms": 2.4231,
+          "query_ms": 4.0058,
+          "query_iqr_ms": 0.92
         },
         "covertree": {
-          "build_ms": 6.5866,
-          "query_ms": 27.6136,
-          "query_iqr_ms": 0.1934
+          "build_ms": 2.8806,
+          "query_ms": 10.7654,
+          "query_iqr_ms": 0.093
         },
         "greedytree": {
-          "build_ms": 255.0562,
-          "query_ms": 38.4805,
-          "query_iqr_ms": 0.0376
+          "build_ms": 116.3561,
+          "query_ms": 20.8431,
+          "query_iqr_ms": 0.1156
         },
         "pykdtree": {
-          "build_ms": 0.5665,
-          "query_ms": 1.6904,
-          "query_iqr_ms": 0.0572
+          "build_ms": 0.283,
+          "query_ms": 1.0938,
+          "query_iqr_ms": 0.0397
         },
         "sklearn_kdtree": {
-          "build_ms": 2.0511,
-          "query_ms": 2.808,
-          "query_iqr_ms": 0.0366
+          "build_ms": 1.3022,
+          "query_ms": 1.8538,
+          "query_iqr_ms": 0.0418
         },
         "sklearn_balltree": {
-          "build_ms": 2.1304,
-          "query_ms": 8.0682,
-          "query_iqr_ms": 0.036
+          "build_ms": 1.5225,
+          "query_ms": 5.3875,
+          "query_iqr_ms": 0.0069
         },
         "pykeops": {
           "build_ms": 0.0,
-          "query_ms": 8.6859,
-          "query_iqr_ms": 0.0799
+          "query_ms": 5.8764,
+          "query_iqr_ms": 0.0255
         },
         "numpy_brute": {
           "build_ms": 0.0,
-          "query_ms": 54.8264,
-          "query_iqr_ms": 0.1034
+          "query_ms": 34.7733,
+          "query_iqr_ms": 0.6089
         }
       }
     },
@@ -722,54 +722,54 @@
       "k": 10,
       "methods": {
         "scipy_ckdtree": {
-          "build_ms": 2.2665,
-          "query_ms": 7.6985,
-          "query_iqr_ms": 0.0261
+          "build_ms": 1.4462,
+          "query_ms": 5.0827,
+          "query_iqr_ms": 0.0619
         },
         "kdtree": {
-          "build_ms": 2.1609,
-          "query_ms": 5.819,
-          "query_iqr_ms": 0.0716
+          "build_ms": 0.4614,
+          "query_ms": 2.5759,
+          "query_iqr_ms": 0.0431
         },
         "splittree": {
-          "build_ms": 13.6228,
-          "query_ms": 9.8988,
-          "query_iqr_ms": 0.0395
+          "build_ms": 2.8788,
+          "query_ms": 8.1422,
+          "query_iqr_ms": 0.041
         },
         "covertree": {
-          "build_ms": 6.1892,
-          "query_ms": 63.7425,
-          "query_iqr_ms": 0.0677
+          "build_ms": 2.2364,
+          "query_ms": 25.1497,
+          "query_iqr_ms": 0.038
         },
         "greedytree": {
-          "build_ms": 543.0875,
-          "query_ms": 87.9883,
-          "query_iqr_ms": 0.0968
+          "build_ms": 110.2701,
+          "query_ms": 45.403,
+          "query_iqr_ms": 0.5037
         },
         "pykdtree": {
-          "build_ms": 0.56,
-          "query_ms": 3.8607,
-          "query_iqr_ms": 0.067
+          "build_ms": 0.3471,
+          "query_ms": 2.5834,
+          "query_iqr_ms": 0.0475
         },
         "sklearn_kdtree": {
-          "build_ms": 2.1612,
-          "query_ms": 4.5175,
-          "query_iqr_ms": 0.0042
+          "build_ms": 1.3362,
+          "query_ms": 3.0318,
+          "query_iqr_ms": 0.0262
         },
         "sklearn_balltree": {
-          "build_ms": 2.2854,
-          "query_ms": 10.995,
-          "query_iqr_ms": 0.062
+          "build_ms": 1.4719,
+          "query_ms": 7.2912,
+          "query_iqr_ms": 0.0223
         },
         "pykeops": {
           "build_ms": 0.0,
-          "query_ms": 11.0476,
-          "query_iqr_ms": 0.0351
+          "query_ms": 7.4097,
+          "query_iqr_ms": 0.0643
         },
         "numpy_brute": {
           "build_ms": 0.0,
-          "query_ms": 53.4367,
-          "query_iqr_ms": 0.1098
+          "query_ms": 34.5494,
+          "query_iqr_ms": 0.3029
         }
       }
     },
@@ -780,54 +780,54 @@
       "k": 10,
       "methods": {
         "scipy_ckdtree": {
-          "build_ms": 2.2002,
-          "query_ms": 38.9388,
-          "query_iqr_ms": 0.0406
+          "build_ms": 1.3686,
+          "query_ms": 25.1235,
+          "query_iqr_ms": 0.4995
         },
         "kdtree": {
-          "build_ms": 2.6903,
-          "query_ms": 29.2415,
-          "query_iqr_ms": 0.0486
+          "build_ms": 0.5104,
+          "query_ms": 10.9315,
+          "query_iqr_ms": 0.1673
         },
         "splittree": {
-          "build_ms": 19.1805,
-          "query_ms": 56.8316,
-          "query_iqr_ms": 0.5809
+          "build_ms": 3.8346,
+          "query_ms": 36.9988,
+          "query_iqr_ms": 0.255
         },
         "covertree": {
-          "build_ms": 6.3435,
-          "query_ms": 182.2813,
-          "query_iqr_ms": 0.7124
+          "build_ms": 2.6038,
+          "query_ms": 70.0701,
+          "query_iqr_ms": 0.5049
         },
         "greedytree": {
-          "build_ms": 1251.4269,
-          "query_ms": 249.5463,
-          "query_iqr_ms": 0.1758
+          "build_ms": 137.9079,
+          "query_ms": 122.4424,
+          "query_iqr_ms": 1.4481
         },
         "pykdtree": {
-          "build_ms": 0.5793,
-          "query_ms": 16.6073,
-          "query_iqr_ms": 0.0318
+          "build_ms": 0.3943,
+          "query_ms": 11.2812,
+          "query_iqr_ms": 0.3696
         },
         "sklearn_kdtree": {
-          "build_ms": 2.3973,
-          "query_ms": 22.4448,
-          "query_iqr_ms": 0.2381
+          "build_ms": 1.6429,
+          "query_ms": 14.4827,
+          "query_iqr_ms": 0.3886
         },
         "sklearn_balltree": {
-          "build_ms": 2.701,
-          "query_ms": 32.9814,
-          "query_iqr_ms": 0.878
+          "build_ms": 1.7408,
+          "query_ms": 21.8446,
+          "query_iqr_ms": 4.2284
         },
         "pykeops": {
           "build_ms": 0.0,
-          "query_ms": 15.9783,
-          "query_iqr_ms": 0.0117
+          "query_ms": 10.4647,
+          "query_iqr_ms": 0.0205
         },
         "numpy_brute": {
           "build_ms": 0.0,
-          "query_ms": 66.9328,
-          "query_iqr_ms": 0.0474
+          "query_ms": 42.7494,
+          "query_iqr_ms": 0.3119
         }
       }
     },
@@ -838,54 +838,54 @@
       "k": 10,
       "methods": {
         "scipy_ckdtree": {
-          "build_ms": 2.4808,
-          "query_ms": 69.4282,
-          "query_iqr_ms": 0.2304
+          "build_ms": 1.5618,
+          "query_ms": 44.8241,
+          "query_iqr_ms": 0.1615
         },
         "kdtree": {
-          "build_ms": 3.2617,
-          "query_ms": 43.945,
-          "query_iqr_ms": 0.1597
+          "build_ms": 0.4831,
+          "query_ms": 18.2869,
+          "query_iqr_ms": 0.1388
         },
         "splittree": {
-          "build_ms": 23.048,
-          "query_ms": 87.9083,
-          "query_iqr_ms": 0.0455
+          "build_ms": 4.7877,
+          "query_ms": 83.0786,
+          "query_iqr_ms": 0.4584
         },
         "covertree": {
-          "build_ms": 7.0768,
-          "query_ms": 279.1468,
-          "query_iqr_ms": 0.2003
+          "build_ms": 3.1896,
+          "query_ms": 109.8445,
+          "query_iqr_ms": 0.2285
         },
         "greedytree": {
-          "build_ms": 1664.3482,
-          "query_ms": 421.8522,
-          "query_iqr_ms": 0.4062
+          "build_ms": 161.7556,
+          "query_ms": 200.1087,
+          "query_iqr_ms": 1.2464
         },
         "pykdtree": {
-          "build_ms": 0.6559,
-          "query_ms": 30.2763,
-          "query_iqr_ms": 0.03
+          "build_ms": 0.4136,
+          "query_ms": 19.9108,
+          "query_iqr_ms": 0.0428
         },
         "sklearn_kdtree": {
-          "build_ms": 2.8932,
-          "query_ms": 34.365,
-          "query_iqr_ms": 0.2609
+          "build_ms": 1.928,
+          "query_ms": 22.7258,
+          "query_iqr_ms": 0.0406
         },
         "sklearn_balltree": {
-          "build_ms": 3.1985,
-          "query_ms": 33.8822,
-          "query_iqr_ms": 0.0653
+          "build_ms": 2.0816,
+          "query_ms": 22.4445,
+          "query_iqr_ms": 0.0166
         },
         "pykeops": {
           "build_ms": 0.0,
-          "query_ms": 21.2417,
-          "query_iqr_ms": 0.0426
+          "query_ms": 14.0729,
+          "query_iqr_ms": 0.0629
         },
         "numpy_brute": {
           "build_ms": 0.0,
-          "query_ms": 70.4198,
-          "query_iqr_ms": 0.0352
+          "query_ms": 45.2542,
+          "query_iqr_ms": 0.0618
         }
       }
     }
@@ -898,44 +898,44 @@
       "k": 10,
       "methods": {
         "scipy_ckdtree": {
-          "build_ms": 0.7391,
-          "query_ms": 0.3779,
-          "query_iqr_ms": 0.025
+          "build_ms": 0.4807,
+          "query_ms": 0.2505,
+          "query_iqr_ms": 0.0129
         },
         "kdtree": {
-          "build_ms": 2.8547,
-          "query_ms": 0.9435,
-          "query_iqr_ms": 0.135
+          "build_ms": 0.2511,
+          "query_ms": 0.359,
+          "query_iqr_ms": 0.0474
         },
         "covertree": {
-          "build_ms": 3.3908,
-          "query_ms": 1.7315,
-          "query_iqr_ms": 0.0066
+          "build_ms": 0.8575,
+          "query_ms": 0.7987,
+          "query_iqr_ms": 0.0301
         },
         "greedytree": {
-          "build_ms": 8.761,
-          "query_ms": 1.2178,
-          "query_iqr_ms": 0.1496
+          "build_ms": 2.6929,
+          "query_ms": 0.7058,
+          "query_iqr_ms": 0.0441
         },
         "pykdtree": {
-          "build_ms": 0.2388,
-          "query_ms": 0.5741,
-          "query_iqr_ms": 0.0344
+          "build_ms": 0.1637,
+          "query_ms": 0.3799,
+          "query_iqr_ms": 0.0502
         },
         "sklearn_balltree": {
-          "build_ms": 1.1003,
-          "query_ms": 0.8003,
-          "query_iqr_ms": 0.0505
+          "build_ms": 0.6653,
+          "query_ms": 0.559,
+          "query_iqr_ms": 0.0462
         },
         "pykeops": {
           "build_ms": 0.0,
-          "query_ms": 5.4561,
-          "query_iqr_ms": 0.0639
+          "query_ms": 3.6583,
+          "query_iqr_ms": 0.0306
         },
         "numpy_brute": {
           "build_ms": 0.0,
-          "query_ms": 15.2585,
-          "query_iqr_ms": 0.0669
+          "query_ms": 10.2799,
+          "query_iqr_ms": 0.0263
         }
       }
     },
@@ -946,44 +946,44 @@
       "k": 10,
       "methods": {
         "scipy_ckdtree": {
-          "build_ms": 0.8576,
-          "query_ms": 0.8435,
-          "query_iqr_ms": 0.0755
+          "build_ms": 0.6123,
+          "query_ms": 0.5821,
+          "query_iqr_ms": 0.0105
         },
         "kdtree": {
-          "build_ms": 6.536,
-          "query_ms": 1.4605,
-          "query_iqr_ms": 0.1386
+          "build_ms": 0.3854,
+          "query_ms": 0.6165,
+          "query_iqr_ms": 0.063
         },
         "covertree": {
-          "build_ms": 4.92,
-          "query_ms": 1.9843,
-          "query_iqr_ms": 0.0143
+          "build_ms": 1.222,
+          "query_ms": 0.9639,
+          "query_iqr_ms": 0.0225
         },
         "greedytree": {
-          "build_ms": 12.0571,
-          "query_ms": 1.533,
-          "query_iqr_ms": 0.1374
+          "build_ms": 3.4165,
+          "query_ms": 0.7707,
+          "query_iqr_ms": 0.0691
         },
         "pykdtree": {
-          "build_ms": 0.3877,
-          "query_ms": 1.197,
-          "query_iqr_ms": 0.0213
+          "build_ms": 0.2612,
+          "query_ms": 0.8244,
+          "query_iqr_ms": 0.025
         },
         "sklearn_balltree": {
-          "build_ms": 1.6865,
-          "query_ms": 1.4545,
-          "query_iqr_ms": 0.0413
+          "build_ms": 1.1683,
+          "query_ms": 0.9737,
+          "query_iqr_ms": 0.0338
         },
         "pykeops": {
           "build_ms": 0.0,
-          "query_ms": 10.9885,
-          "query_iqr_ms": 0.044
+          "query_ms": 7.5763,
+          "query_iqr_ms": 0.0532
         },
         "numpy_brute": {
           "build_ms": 0.0,
-          "query_ms": 18.4886,
-          "query_iqr_ms": 0.0778
+          "query_ms": 12.5597,
+          "query_iqr_ms": 0.3027
         }
       }
     },
@@ -994,44 +994,44 @@
       "k": 10,
       "methods": {
         "scipy_ckdtree": {
-          "build_ms": 1.1765,
-          "query_ms": 1.3949,
-          "query_iqr_ms": 0.0262
+          "build_ms": 0.6681,
+          "query_ms": 0.9307,
+          "query_iqr_ms": 0.0418
         },
         "kdtree": {
-          "build_ms": 11.4336,
-          "query_ms": 2.2141,
-          "query_iqr_ms": 0.077
+          "build_ms": 0.4517,
+          "query_ms": 0.8196,
+          "query_iqr_ms": 0.0368
         },
         "covertree": {
-          "build_ms": 6.6301,
-          "query_ms": 2.473,
-          "query_iqr_ms": 0.0235
+          "build_ms": 1.2967,
+          "query_ms": 0.9813,
+          "query_iqr_ms": 0.0158
         },
         "greedytree": {
-          "build_ms": 16.7436,
-          "query_ms": 1.6263,
-          "query_iqr_ms": 0.0512
+          "build_ms": 3.7916,
+          "query_ms": 0.777,
+          "query_iqr_ms": 0.0319
         },
         "pykdtree": {
-          "build_ms": 0.545,
-          "query_ms": 2.062,
-          "query_iqr_ms": 0.0232
+          "build_ms": 0.3541,
+          "query_ms": 1.3079,
+          "query_iqr_ms": 0.0418
         },
         "sklearn_balltree": {
-          "build_ms": 3.0253,
-          "query_ms": 2.0631,
-          "query_iqr_ms": 0.0463
+          "build_ms": 1.8612,
+          "query_ms": 1.3273,
+          "query_iqr_ms": 0.0127
         },
         "pykeops": {
           "build_ms": 0.0,
-          "query_ms": 25.7959,
-          "query_iqr_ms": 0.0878
+          "query_ms": 16.3725,
+          "query_iqr_ms": 0.0287
         },
         "numpy_brute": {
           "build_ms": 0.0,
-          "query_ms": 24.0387,
-          "query_iqr_ms": 0.1159
+          "query_ms": 15.4969,
+          "query_iqr_ms": 0.0108
         }
       }
     },
@@ -1042,44 +1042,44 @@
       "k": 10,
       "methods": {
         "scipy_ckdtree": {
-          "build_ms": 1.5304,
-          "query_ms": 3.1282,
-          "query_iqr_ms": 0.0212
+          "build_ms": 0.9819,
+          "query_ms": 2.073,
+          "query_iqr_ms": 0.0449
         },
         "kdtree": {
-          "build_ms": 21.8843,
-          "query_ms": 4.65,
-          "query_iqr_ms": 0.0782
+          "build_ms": 0.6807,
+          "query_ms": 1.2359,
+          "query_iqr_ms": 0.0375
         },
         "covertree": {
-          "build_ms": 10.3608,
-          "query_ms": 3.3093,
-          "query_iqr_ms": 0.0209
+          "build_ms": 1.55,
+          "query_ms": 1.1281,
+          "query_iqr_ms": 0.0206
         },
         "greedytree": {
-          "build_ms": 25.1268,
-          "query_ms": 1.974,
-          "query_iqr_ms": 0.0535
+          "build_ms": 4.6542,
+          "query_ms": 0.9213,
+          "query_iqr_ms": 0.0578
         },
         "pykdtree": {
-          "build_ms": 0.7992,
-          "query_ms": 4.4827,
-          "query_iqr_ms": 0.0398
+          "build_ms": 0.4997,
+          "query_ms": 2.8291,
+          "query_iqr_ms": 0.0267
         },
         "sklearn_balltree": {
-          "build_ms": 3.9823,
-          "query_ms": 3.3507,
-          "query_iqr_ms": 0.0274
+          "build_ms": 2.5674,
+          "query_ms": 2.1025,
+          "query_iqr_ms": 0.0468
         },
         "pykeops": {
           "build_ms": 0.0,
-          "query_ms": 54.7689,
-          "query_iqr_ms": 0.0912
+          "query_ms": 34.4831,
+          "query_iqr_ms": 0.5603
         },
         "numpy_brute": {
           "build_ms": 0.0,
-          "query_ms": 35.3498,
-          "query_iqr_ms": 0.2865
+          "query_ms": 21.9565,
+          "query_iqr_ms": 0.1901
         }
       }
     }
@@ -1092,44 +1092,44 @@
       "k": 10,
       "methods": {
         "kdtree_sliding": {
-          "build_ms": 2.1207,
-          "query_ms": 0.9429,
-          "query_iqr_ms": 0.1059,
+          "build_ms": 0.42,
+          "query_ms": 0.224,
+          "query_iqr_ms": 0.0604,
           "height": 19
         },
         "kdtree_median": {
-          "build_ms": 1.4037,
-          "query_ms": 0.6607,
-          "query_iqr_ms": 0.0859,
+          "build_ms": 0.6675,
+          "query_ms": 0.1732,
+          "query_iqr_ms": 0.029,
           "height": 10
         },
         "splittree": {
-          "build_ms": 7.6805,
-          "query_ms": 1.2495,
-          "query_iqr_ms": 0.1065,
+          "build_ms": 1.5843,
+          "query_ms": 0.488,
+          "query_iqr_ms": 0.0569,
           "height": 20
         },
         "covertree": {
-          "build_ms": 7.7228,
-          "query_ms": 2.3435,
-          "query_iqr_ms": 0.0451,
+          "build_ms": 2.1108,
+          "query_ms": 1.2307,
+          "query_iqr_ms": 0.0788,
           "height": 13
         },
         "greedytree": {
-          "build_ms": 17.5265,
-          "query_ms": 2.1935,
-          "query_iqr_ms": 0.3071,
+          "build_ms": 5.7744,
+          "query_ms": 1.1413,
+          "query_iqr_ms": 0.1787,
           "height": 29
         },
         "scipy_ckdtree": {
-          "build_ms": 1.5945,
-          "query_ms": 0.4925,
-          "query_iqr_ms": 0.043
+          "build_ms": 0.9992,
+          "query_ms": 0.3277,
+          "query_iqr_ms": 0.016
         },
         "sklearn_kdtree": {
-          "build_ms": 1.5107,
-          "query_ms": 0.4802,
-          "query_iqr_ms": 0.039
+          "build_ms": 0.9852,
+          "query_ms": 0.2946,
+          "query_iqr_ms": 0.0245
         }
       }
     },
@@ -1140,44 +1140,44 @@
       "k": 10,
       "methods": {
         "kdtree_sliding": {
-          "build_ms": 2.8482,
-          "query_ms": 1.0685,
-          "query_iqr_ms": 0.1169,
-          "height": 23
+          "build_ms": 0.4783,
+          "query_ms": 0.473,
+          "query_iqr_ms": 0.0103,
+          "height": 21
         },
         "kdtree_median": {
-          "build_ms": 1.8435,
-          "query_ms": 0.9812,
-          "query_iqr_ms": 0.0461,
+          "build_ms": 0.7949,
+          "query_ms": 0.3822,
+          "query_iqr_ms": 0.0129,
           "height": 10
         },
         "splittree": {
-          "build_ms": 12.3982,
-          "query_ms": 1.5527,
-          "query_iqr_ms": 0.1518,
+          "build_ms": 2.6082,
+          "query_ms": 0.7915,
+          "query_iqr_ms": 0.0489,
           "height": 21
         },
         "covertree": {
-          "build_ms": 7.927,
-          "query_ms": 4.7442,
-          "query_iqr_ms": 0.1285,
+          "build_ms": 2.351,
+          "query_ms": 2.2488,
+          "query_iqr_ms": 0.0676,
           "height": 14
         },
         "greedytree": {
-          "build_ms": 32.6827,
-          "query_ms": 4.2201,
-          "query_iqr_ms": 0.1289,
+          "build_ms": 11.1376,
+          "query_ms": 2.2294,
+          "query_iqr_ms": 0.0372,
           "height": 28
         },
         "scipy_ckdtree": {
-          "build_ms": 2.0215,
-          "query_ms": 0.8658,
-          "query_iqr_ms": 0.036
+          "build_ms": 1.2636,
+          "query_ms": 0.5903,
+          "query_iqr_ms": 0.0282
         },
         "sklearn_kdtree": {
-          "build_ms": 1.8623,
-          "query_ms": 0.7589,
-          "query_iqr_ms": 0.077
+          "build_ms": 1.18,
+          "query_ms": 0.4427,
+          "query_iqr_ms": 0.0558
         }
       }
     }
@@ -1191,19 +1191,19 @@
       "k": 10,
       "methods": {
         "covertree": {
-          "build_ms": 6.1695,
-          "query_ms": 2.4344,
-          "query_iqr_ms": 0.1985
+          "build_ms": 0.9179,
+          "query_ms": 1.0222,
+          "query_iqr_ms": 0.0165
         },
         "greedytree": {
-          "build_ms": 13.103,
-          "query_ms": 1.5618,
-          "query_iqr_ms": 0.1402
+          "build_ms": 2.5555,
+          "query_ms": 0.7045,
+          "query_iqr_ms": 0.0607
         },
         "sklearn_balltree": {
-          "build_ms": 0.8358,
-          "query_ms": 1.0528,
-          "query_iqr_ms": 0.0333
+          "build_ms": 0.4685,
+          "query_ms": 0.6709,
+          "query_iqr_ms": 0.0155
         }
       }
     },
@@ -1215,19 +1215,19 @@
       "k": 10,
       "methods": {
         "covertree": {
-          "build_ms": 2.4873,
-          "query_ms": 6.9542,
-          "query_iqr_ms": 0.1039
+          "build_ms": 0.8454,
+          "query_ms": 2.9623,
+          "query_iqr_ms": 0.0464
         },
         "greedytree": {
-          "build_ms": 39.1711,
-          "query_ms": 8.5298,
-          "query_iqr_ms": 0.0996
+          "build_ms": 27.7215,
+          "query_ms": 4.7253,
+          "query_iqr_ms": 0.1086
         },
         "sklearn_balltree": {
-          "build_ms": 0.6092,
-          "query_ms": 4.351,
-          "query_iqr_ms": 0.0468
+          "build_ms": 0.3345,
+          "query_ms": 2.8326,
+          "query_iqr_ms": 0.1141
         }
       }
     },
@@ -1239,14 +1239,14 @@
       "k": 10,
       "methods": {
         "covertree": {
-          "build_ms": 5.2216,
-          "query_ms": 59.4428,
-          "query_iqr_ms": 0.0599
+          "build_ms": 1.861,
+          "query_ms": 24.2366,
+          "query_iqr_ms": 0.2334
         },
         "greedytree": {
-          "build_ms": 395.3353,
-          "query_ms": 82.4349,
-          "query_iqr_ms": 0.0659
+          "build_ms": 68.5648,
+          "query_ms": 40.8973,
+          "query_iqr_ms": 0.1749
         }
       }
     },
@@ -1258,14 +1258,14 @@
       "k": 10,
       "methods": {
         "covertree": {
-          "build_ms": 3.6492,
-          "query_ms": 37.9837,
-          "query_iqr_ms": 0.0769
+          "build_ms": 0.8266,
+          "query_ms": 11.5089,
+          "query_iqr_ms": 0.0281
         },
         "greedytree": {
-          "build_ms": 240.2255,
-          "query_ms": 44.1958,
-          "query_iqr_ms": 0.1639
+          "build_ms": 33.5344,
+          "query_ms": 19.6864,
+          "query_iqr_ms": 0.1692
         }
       }
     },
@@ -1277,14 +1277,14 @@
       "k": 10,
       "methods": {
         "covertree": {
-          "build_ms": 29.5026,
-          "query_ms": 128.4013,
-          "query_iqr_ms": 0.2675
+          "build_ms": 4.1407,
+          "query_ms": 28.9927,
+          "query_iqr_ms": 2.2907
         },
         "greedytree": {
-          "build_ms": 1645.8739,
-          "query_ms": 114.4105,
-          "query_iqr_ms": 0.1294
+          "build_ms": 280.7025,
+          "query_ms": 33.4937,
+          "query_iqr_ms": 0.7678
         }
       }
     }
@@ -1297,14 +1297,14 @@
       "radius": 0.2432,
       "mean_neighbors": 21.8,
       "methods": {
-        "kdtree_radius": 0.6638,
-        "kdtree_count": 0.3277,
-        "scipy_ball": 0.8123,
-        "quadtree_radius": 0.3626,
-        "splittree_radius": 0.9054,
-        "covertree_radius": 1.1703,
-        "greedytree_radius": 1.121,
-        "sklearn_ball_radius": 0.5764
+        "kdtree_radius": 0.1942,
+        "kdtree_count": 0.1603,
+        "scipy_ball": 0.5195,
+        "quadtree_radius": 0.215,
+        "splittree_radius": 0.397,
+        "covertree_radius": 0.6291,
+        "greedytree_radius": 0.5731,
+        "sklearn_ball_radius": 0.3628
       }
     },
     {
@@ -1314,13 +1314,13 @@
       "radius": 0.502,
       "mean_neighbors": 20.4,
       "methods": {
-        "kdtree_radius": 1.0728,
-        "kdtree_count": 0.7389,
-        "scipy_ball": 1.1666,
-        "splittree_radius": 1.7658,
-        "covertree_radius": 1.9035,
-        "greedytree_radius": 1.8148,
-        "sklearn_ball_radius": 1.2661
+        "kdtree_radius": 0.3997,
+        "kdtree_count": 0.2647,
+        "scipy_ball": 0.7266,
+        "splittree_radius": 0.7656,
+        "covertree_radius": 1.1311,
+        "greedytree_radius": 0.9556,
+        "sklearn_ball_radius": 0.7892
       }
     },
     {
@@ -1330,13 +1330,13 @@
       "radius": 1.3048,
       "mean_neighbors": 26.6,
       "methods": {
-        "kdtree_radius": 4.1583,
-        "kdtree_count": 3.5367,
-        "scipy_ball": 2.519,
-        "splittree_radius": 9.7847,
-        "covertree_radius": 5.0473,
-        "greedytree_radius": 5.496,
-        "sklearn_ball_radius": 2.535
+        "kdtree_radius": 1.1353,
+        "kdtree_count": 0.9867,
+        "scipy_ball": 1.5615,
+        "splittree_radius": 2.8426,
+        "covertree_radius": 3.2347,
+        "greedytree_radius": 2.83,
+        "sklearn_ball_radius": 1.6025
       }
     }
   ],
@@ -1348,21 +1348,21 @@
       "d": 3,
       "layouts": {
         "dfs": {
-          "build_ms": 15.9612,
-          "query_ms": 6.0739,
-          "n_nodes": 46599,
+          "build_ms": 4.919,
+          "query_ms": 2.0844,
+          "n_nodes": 46447,
           "height": 24
         },
         "bfs": {
-          "build_ms": 17.0307,
-          "query_ms": 6.3077,
-          "n_nodes": 46599,
+          "build_ms": 5.3016,
+          "query_ms": 2.0531,
+          "n_nodes": 46447,
           "height": 24
         },
         "veb": {
-          "build_ms": 18.5933,
-          "query_ms": 5.8997,
-          "n_nodes": 46599,
+          "build_ms": 5.7185,
+          "query_ms": 2.055,
+          "n_nodes": 46447,
           "height": 24
         }
       }
@@ -1374,21 +1374,21 @@
       "d": 3,
       "layouts": {
         "dfs": {
-          "build_ms": 15.0474,
-          "query_ms": 5.013,
-          "n_nodes": 24143,
+          "build_ms": 3.9878,
+          "query_ms": 1.7332,
+          "n_nodes": 24183,
           "height": 22
         },
         "bfs": {
-          "build_ms": 15.0651,
-          "query_ms": 5.118,
-          "n_nodes": 24143,
+          "build_ms": 4.3082,
+          "query_ms": 1.8445,
+          "n_nodes": 24183,
           "height": 22
         },
         "veb": {
-          "build_ms": 15.8066,
-          "query_ms": 5.085,
-          "n_nodes": 24143,
+          "build_ms": 4.419,
+          "query_ms": 1.7095,
+          "n_nodes": 24183,
           "height": 22
         }
       }
@@ -1400,22 +1400,22 @@
       "d": 3,
       "layouts": {
         "dfs": {
-          "build_ms": 13.2236,
-          "query_ms": 5.0318,
-          "n_nodes": 12509,
-          "height": 21
+          "build_ms": 3.5081,
+          "query_ms": 1.4988,
+          "n_nodes": 12447,
+          "height": 20
         },
         "bfs": {
-          "build_ms": 13.9767,
-          "query_ms": 5.1659,
-          "n_nodes": 12509,
-          "height": 21
+          "build_ms": 3.5404,
+          "query_ms": 1.4364,
+          "n_nodes": 12447,
+          "height": 20
         },
         "veb": {
-          "build_ms": 14.11,
-          "query_ms": 4.777,
-          "n_nodes": 12509,
-          "height": 21
+          "build_ms": 3.7906,
+          "query_ms": 1.4603,
+          "n_nodes": 12447,
+          "height": 20
         }
       }
     },
@@ -1426,21 +1426,21 @@
       "d": 3,
       "layouts": {
         "dfs": {
-          "build_ms": 12.0845,
-          "query_ms": 4.6372,
-          "n_nodes": 6553,
+          "build_ms": 3.0926,
+          "query_ms": 1.4278,
+          "n_nodes": 6539,
           "height": 19
         },
         "bfs": {
-          "build_ms": 12.2333,
-          "query_ms": 4.6647,
-          "n_nodes": 6553,
+          "build_ms": 3.1429,
+          "query_ms": 1.4355,
+          "n_nodes": 6539,
           "height": 19
         },
         "veb": {
-          "build_ms": 12.6218,
-          "query_ms": 4.6611,
-          "n_nodes": 6553,
+          "build_ms": 3.1192,
+          "query_ms": 1.3886,
+          "n_nodes": 6539,
           "height": 19
         }
       }
@@ -1452,21 +1452,21 @@
       "d": 3,
       "layouts": {
         "dfs": {
-          "build_ms": 11.2237,
-          "query_ms": 5.0834,
-          "n_nodes": 3429,
+          "build_ms": 2.801,
+          "query_ms": 1.471,
+          "n_nodes": 3415,
           "height": 18
         },
         "bfs": {
-          "build_ms": 11.3926,
-          "query_ms": 5.1049,
-          "n_nodes": 3429,
+          "build_ms": 2.6648,
+          "query_ms": 1.425,
+          "n_nodes": 3415,
           "height": 18
         },
         "veb": {
-          "build_ms": 11.3608,
-          "query_ms": 5.1243,
-          "n_nodes": 3429,
+          "build_ms": 2.8684,
+          "query_ms": 1.4582,
+          "n_nodes": 3415,
           "height": 18
         }
       }
@@ -1479,18 +1479,18 @@
       "m": 2048,
       "k": 16,
       "1T": {
-        "kdtree": 4.1082,
-        "covertree": 18.9497,
-        "greedytree": 12.3867,
-        "scipy_ckdtree": 3.1802,
-        "pykdtree": 1.8927
+        "kdtree": 1.2668,
+        "covertree": 9.242,
+        "greedytree": 6.906,
+        "scipy_ckdtree": 2.047,
+        "pykdtree": 1.306
       },
       "MT": {
-        "kdtree": 0.4664,
-        "covertree": 1.4994,
-        "greedytree": 1.4405,
-        "scipy_ckdtree": 1.1798,
-        "pykdtree": 0.304
+        "kdtree": 0.2099,
+        "covertree": 1.0444,
+        "greedytree": 0.7474,
+        "scipy_ckdtree": 0.822,
+        "pykdtree": 0.2067
       }
     },
     {
@@ -1499,18 +1499,18 @@
       "m": 2048,
       "k": 16,
       "1T": {
-        "kdtree": 6.5935,
-        "covertree": 32.0878,
-        "greedytree": 26.306,
-        "scipy_ckdtree": 5.0581,
-        "pykdtree": 3.3592
+        "kdtree": 1.9233,
+        "covertree": 14.6294,
+        "greedytree": 14.7577,
+        "scipy_ckdtree": 3.2428,
+        "pykdtree": 2.1404
       },
       "MT": {
-        "kdtree": 0.6331,
-        "covertree": 1.981,
-        "greedytree": 2.0979,
-        "scipy_ckdtree": 1.1368,
-        "pykdtree": 0.4024
+        "kdtree": 0.2628,
+        "covertree": 1.4153,
+        "greedytree": 1.4582,
+        "scipy_ckdtree": 0.9605,
+        "pykdtree": 0.3017
       }
     },
     {
@@ -1519,18 +1519,18 @@
       "m": 2048,
       "k": 16,
       "1T": {
-        "kdtree": 31.4646,
-        "covertree": 119.5265,
-        "greedytree": 118.4429,
-        "scipy_ckdtree": 16.6457,
-        "pykdtree": 11.2325
+        "kdtree": 6.9955,
+        "covertree": 42.4037,
+        "greedytree": 61.0499,
+        "scipy_ckdtree": 10.3608,
+        "pykdtree": 7.2221
       },
       "MT": {
-        "kdtree": 1.8824,
-        "covertree": 5.8076,
-        "greedytree": 6.3219,
-        "scipy_ckdtree": 1.9769,
-        "pykdtree": 1.1284
+        "kdtree": 0.7171,
+        "covertree": 3.6984,
+        "greedytree": 4.9387,
+        "scipy_ckdtree": 1.2743,
+        "pykdtree": 0.9575
       }
     },
     {
@@ -1539,18 +1539,18 @@
       "m": 2048,
       "k": 16,
       "1T": {
-        "kdtree": 29.4762,
-        "covertree": 161.7147,
-        "greedytree": 195.3345,
-        "scipy_ckdtree": 26.8998,
-        "pykdtree": 18.7619
+        "kdtree": 11.2702,
+        "covertree": 68.5375,
+        "greedytree": 97.0356,
+        "scipy_ckdtree": 17.178,
+        "pykdtree": 11.9248
       },
       "MT": {
-        "kdtree": 1.8324,
-        "covertree": 9.0793,
-        "greedytree": 10.7039,
-        "scipy_ckdtree": 2.9515,
-        "pykdtree": 1.7931
+        "kdtree": 1.1432,
+        "covertree": 5.6268,
+        "greedytree": 7.7464,
+        "scipy_ckdtree": 1.895,
+        "pykdtree": 1.372
       }
     }
   ],
@@ -1561,123 +1561,123 @@
       "m": 512,
       "k": 10,
       "exact_ref": {
-        "kdtree_build_ms": 13.9382,
-        "kdtree_query_ms": 7.1366,
-        "scipy_query_ms": 8.5124
+        "kdtree_build_ms": 1.0141,
+        "kdtree_query_ms": 2.7356,
+        "scipy_query_ms": 5.5183
       },
       "series": {
         "nn_descent": {
-          "build_ms": 203.6352,
+          "build_ms": 99.8916,
           "points": [
             {
               "param": "\u03b5=0",
               "epsilon": 0.0,
-              "query_ms": 7.3856,
-              "recall": 0.9387
+              "query_ms": 1.5604,
+              "recall": 0.8441
             },
             {
               "param": "\u03b5=0.05",
               "epsilon": 0.05,
-              "query_ms": 8.4473,
-              "recall": 0.985
+              "query_ms": 2.2975,
+              "recall": 0.9584
             },
             {
               "param": "\u03b5=0.1",
               "epsilon": 0.1,
-              "query_ms": 9.6832,
-              "recall": 0.9988
+              "query_ms": 3.4072,
+              "recall": 0.9957
             },
             {
               "param": "\u03b5=0.2",
               "epsilon": 0.2,
-              "query_ms": 13.626,
+              "query_ms": 6.0791,
               "recall": 1.0
             },
             {
               "param": "\u03b5=0.35",
               "epsilon": 0.35,
-              "query_ms": 19.3851,
+              "query_ms": 9.4798,
               "recall": 1.0
             }
           ]
         },
         "kdtree_eps": {
-          "build_ms": 13.9382,
+          "build_ms": 1.0141,
           "points": [
             {
               "param": "\u03b5=0",
               "eps": 0.0,
-              "query_ms": 7.138,
+              "query_ms": 2.7962,
               "recall": 1.0
             },
             {
               "param": "\u03b5=0.2",
               "eps": 0.2,
-              "query_ms": 6.9374,
-              "recall": 0.8781
+              "query_ms": 2.6642,
+              "recall": 1.0
             },
             {
               "param": "\u03b5=0.5",
               "eps": 0.5,
-              "query_ms": 6.7347,
-              "recall": 0.848
+              "query_ms": 2.4513,
+              "recall": 0.9998
             },
             {
               "param": "\u03b5=1",
               "eps": 1.0,
-              "query_ms": 6.497,
-              "recall": 0.8057
+              "query_ms": 2.3475,
+              "recall": 0.9951
             }
           ]
         },
         "greedytree_eps": {
-          "build_ms": 98.8018,
+          "build_ms": 49.4329,
           "points": [
             {
               "param": "\u03b5=0",
               "eps": 0.0,
-              "query_ms": 22.5585,
+              "query_ms": 9.591,
               "recall": 1.0
             },
             {
               "param": "\u03b5=0.1",
               "eps": 0.1,
-              "query_ms": 22.4411,
+              "query_ms": 9.5605,
               "recall": 1.0
             },
             {
               "param": "\u03b5=0.25",
               "eps": 0.25,
-              "query_ms": 22.4,
+              "query_ms": 9.5549,
               "recall": 1.0
             },
             {
               "param": "\u03b5=0.5",
               "eps": 0.5,
-              "query_ms": 22.9518,
-              "recall": 1.0
+              "query_ms": 9.499,
+              "recall": 0.9988
             }
           ]
         },
         "pynndescent": {
-          "build_ms": 85.2952,
+          "build_ms": 53.5064,
           "points": [
             {
               "param": "\u03b5=0.05",
               "epsilon": 0.05,
-              "query_ms": 2.275,
+              "query_ms": 1.3531,
               "recall": 0.8666
             },
             {
               "param": "\u03b5=0.1",
               "epsilon": 0.1,
-              "query_ms": 2.5517,
+              "query_ms": 1.6089,
               "recall": 0.9111
             },
             {
               "param": "\u03b5=0.2",
               "epsilon": 0.2,
-              "query_ms": 3.5513,
+              "query_ms": 2.1794,
               "recall": 0.9648
             }
           ]
@@ -1690,123 +1690,123 @@
       "m": 512,
       "k": 10,
       "exact_ref": {
-        "kdtree_build_ms": 33.5575,
-        "kdtree_query_ms": 13.4478,
-        "scipy_query_ms": 27.2912
+        "kdtree_build_ms": 1.4929,
+        "kdtree_query_ms": 5.0576,
+        "scipy_query_ms": 17.0859
       },
       "series": {
         "nn_descent": {
-          "build_ms": 319.984,
+          "build_ms": 147.8599,
           "points": [
             {
               "param": "\u03b5=0",
               "epsilon": 0.0,
-              "query_ms": 11.3069,
-              "recall": 0.902
+              "query_ms": 2.271,
+              "recall": 0.7855
             },
             {
               "param": "\u03b5=0.05",
               "epsilon": 0.05,
-              "query_ms": 13.1708,
-              "recall": 0.9881
+              "query_ms": 3.8583,
+              "recall": 0.965
             },
             {
               "param": "\u03b5=0.1",
               "epsilon": 0.1,
-              "query_ms": 16.7412,
-              "recall": 0.9992
+              "query_ms": 6.1027,
+              "recall": 0.9965
             },
             {
               "param": "\u03b5=0.2",
               "epsilon": 0.2,
-              "query_ms": 24.9196,
-              "recall": 0.9998
+              "query_ms": 10.5652,
+              "recall": 0.9996
             },
             {
               "param": "\u03b5=0.35",
               "epsilon": 0.35,
-              "query_ms": 27.3398,
-              "recall": 1.0
+              "query_ms": 12.3559,
+              "recall": 0.9998
             }
           ]
         },
         "kdtree_eps": {
-          "build_ms": 33.5575,
+          "build_ms": 1.4929,
           "points": [
             {
               "param": "\u03b5=0",
               "eps": 0.0,
-              "query_ms": 13.5951,
+              "query_ms": 5.1389,
               "recall": 1.0
             },
             {
               "param": "\u03b5=0.2",
               "eps": 0.2,
-              "query_ms": 13.1475,
-              "recall": 0.784
+              "query_ms": 4.6268,
+              "recall": 1.0
             },
             {
               "param": "\u03b5=0.5",
               "eps": 0.5,
-              "query_ms": 12.8508,
-              "recall": 0.7674
+              "query_ms": 4.3589,
+              "recall": 1.0
             },
             {
               "param": "\u03b5=1",
               "eps": 1.0,
-              "query_ms": 12.5765,
-              "recall": 0.7436
+              "query_ms": 4.2423,
+              "recall": 0.9998
             }
           ]
         },
         "greedytree_eps": {
-          "build_ms": 170.569,
+          "build_ms": 72.2573,
           "points": [
             {
               "param": "\u03b5=0",
               "eps": 0.0,
-              "query_ms": 27.942,
+              "query_ms": 11.224,
               "recall": 1.0
             },
             {
               "param": "\u03b5=0.1",
               "eps": 0.1,
-              "query_ms": 27.6016,
+              "query_ms": 10.932,
               "recall": 1.0
             },
             {
               "param": "\u03b5=0.25",
               "eps": 0.25,
-              "query_ms": 27.5827,
+              "query_ms": 10.9581,
               "recall": 1.0
             },
             {
               "param": "\u03b5=0.5",
               "eps": 0.5,
-              "query_ms": 27.6904,
+              "query_ms": 10.8785,
               "recall": 1.0
             }
           ]
         },
         "pynndescent": {
-          "build_ms": 100.9987,
+          "build_ms": 63.5033,
           "points": [
             {
               "param": "\u03b5=0.05",
               "epsilon": 0.05,
-              "query_ms": 2.7741,
+              "query_ms": 1.6258,
               "recall": 0.8389
             },
             {
               "param": "\u03b5=0.1",
               "epsilon": 0.1,
-              "query_ms": 3.2292,
+              "query_ms": 1.9752,
               "recall": 0.8934
             },
             {
               "param": "\u03b5=0.2",
               "epsilon": 0.2,
-              "query_ms": 4.8295,
+              "query_ms": 2.9165,
               "recall": 0.9662
             }
           ]
@@ -1819,123 +1819,123 @@
       "m": 512,
       "k": 10,
       "exact_ref": {
-        "kdtree_build_ms": 73.3297,
-        "kdtree_query_ms": 28.0505,
-        "scipy_query_ms": 119.8347
+        "kdtree_build_ms": 2.0815,
+        "kdtree_query_ms": 9.3401,
+        "scipy_query_ms": 75.4287
       },
       "series": {
         "nn_descent": {
-          "build_ms": 580.0156,
+          "build_ms": 243.8229,
           "points": [
             {
               "param": "\u03b5=0",
               "epsilon": 0.0,
-              "query_ms": 20.2057,
-              "recall": 0.8627
+              "query_ms": 3.7665,
+              "recall": 0.7521
             },
             {
               "param": "\u03b5=0.05",
               "epsilon": 0.05,
-              "query_ms": 25.5558,
-              "recall": 0.9912
+              "query_ms": 7.3835,
+              "recall": 0.983
             },
             {
               "param": "\u03b5=0.1",
               "epsilon": 0.1,
-              "query_ms": 32.5945,
-              "recall": 0.999
+              "query_ms": 11.2905,
+              "recall": 0.9984
             },
             {
               "param": "\u03b5=0.2",
               "epsilon": 0.2,
-              "query_ms": 40.9406,
-              "recall": 0.9994
+              "query_ms": 15.0799,
+              "recall": 0.9992
             },
             {
               "param": "\u03b5=0.35",
               "epsilon": 0.35,
-              "query_ms": 40.7899,
-              "recall": 0.9994
+              "query_ms": 15.2274,
+              "recall": 0.9992
             }
           ]
         },
         "kdtree_eps": {
-          "build_ms": 73.3297,
+          "build_ms": 2.0815,
           "points": [
             {
               "param": "\u03b5=0",
               "eps": 0.0,
-              "query_ms": 27.9643,
+              "query_ms": 10.3002,
               "recall": 1.0
             },
             {
               "param": "\u03b5=0.2",
               "eps": 0.2,
-              "query_ms": 26.7608,
-              "recall": 0.7543
+              "query_ms": 8.896,
+              "recall": 1.0
             },
             {
               "param": "\u03b5=0.5",
               "eps": 0.5,
-              "query_ms": 26.0304,
-              "recall": 0.7486
+              "query_ms": 7.618,
+              "recall": 1.0
             },
             {
               "param": "\u03b5=1",
               "eps": 1.0,
-              "query_ms": 25.4195,
-              "recall": 0.7195
+              "query_ms": 7.0843,
+              "recall": 1.0
             }
           ]
         },
         "greedytree_eps": {
-          "build_ms": 350.1956,
+          "build_ms": 121.1229,
           "points": [
             {
               "param": "\u03b5=0",
               "eps": 0.0,
-              "query_ms": 38.9843,
+              "query_ms": 13.7413,
               "recall": 1.0
             },
             {
               "param": "\u03b5=0.1",
               "eps": 0.1,
-              "query_ms": 38.8564,
+              "query_ms": 13.548,
               "recall": 1.0
             },
             {
               "param": "\u03b5=0.25",
               "eps": 0.25,
-              "query_ms": 39.0936,
+              "query_ms": 13.6053,
               "recall": 1.0
             },
             {
               "param": "\u03b5=0.5",
               "eps": 0.5,
-              "query_ms": 38.8201,
+              "query_ms": 13.5355,
               "recall": 1.0
             }
           ]
         },
         "pynndescent": {
-          "build_ms": 124.0108,
+          "build_ms": 77.7473,
           "points": [
             {
               "param": "\u03b5=0.05",
               "epsilon": 0.05,
-              "query_ms": 3.4248,
+              "query_ms": 2.0679,
               "recall": 0.8045
             },
             {
               "param": "\u03b5=0.1",
               "epsilon": 0.1,
-              "query_ms": 4.0355,
+              "query_ms": 2.5554,
               "recall": 0.873
             },
             {
               "param": "\u03b5=0.2",
               "epsilon": 0.2,
-              "query_ms": 5.9383,
+              "query_ms": 3.676,
               "recall": 0.952
             }
           ]
@@ -1951,103 +1951,102 @@
       "methods": {
         "kdtree": {
           "available": true,
-          "peak_mb": 2.873,
-          "retained_mb": 1.848,
-          "bytes_per_point": 38.8,
+          "peak_mb": 1.566,
+          "bytes_per_point": 32.8,
           "input_mb": 0.763,
-          "build_ms": 9.14,
-          "query_ms": 1.4368,
-          "rss_delta_mb": 6.656
+          "build_ms": 2.78,
+          "query_ms": 0.4759,
+          "rss_delta_mb": 5.062
+        },
+        "kdtree_borrow": {
+          "available": true,
+          "peak_mb": 1.049,
+          "bytes_per_point": 22.0,
+          "input_mb": 0.763,
+          "build_ms": 2.69,
+          "query_ms": 0.5198,
+          "rss_delta_mb": 4.203
         },
         "quadtree": {
           "available": true,
-          "peak_mb": 4.102,
-          "retained_mb": 2.958,
-          "bytes_per_point": 62.0,
+          "peak_mb": 1.622,
+          "bytes_per_point": 34.0,
           "input_mb": 0.763,
-          "build_ms": 5.08,
-          "query_ms": 1.0397,
-          "rss_delta_mb": 6.672
+          "build_ms": 2.63,
+          "query_ms": 0.4602,
+          "rss_delta_mb": 4.812
         },
         "splittree": {
           "available": true,
-          "peak_mb": 18.692,
-          "retained_mb": 9.537,
-          "bytes_per_point": 200.0,
+          "peak_mb": 5.929,
+          "bytes_per_point": 124.3,
           "input_mb": 0.763,
-          "build_ms": 33.4,
-          "query_ms": 2.1029,
-          "rss_delta_mb": 29.188
+          "build_ms": 8.66,
+          "query_ms": 0.9047,
+          "rss_delta_mb": 9.219
         },
         "covertree": {
           "available": true,
-          "peak_mb": 10.043,
-          "retained_mb": 10.041,
-          "bytes_per_point": 210.6,
+          "peak_mb": 5.436,
+          "bytes_per_point": 114.0,
           "input_mb": 0.763,
-          "build_ms": 41.61,
-          "query_ms": 8.6931,
-          "rss_delta_mb": 15.078
+          "build_ms": 11.96,
+          "query_ms": 4.2264,
+          "rss_delta_mb": 10.969
         },
         "greedytree": {
           "available": true,
-          "peak_mb": 21.559,
-          "retained_mb": 5.532,
-          "bytes_per_point": 116.0,
+          "peak_mb": 7.288,
+          "bytes_per_point": 152.8,
           "input_mb": 0.763,
-          "build_ms": 117.99,
-          "query_ms": 5.6754,
-          "rss_delta_mb": 26.344
+          "build_ms": 39.81,
+          "query_ms": 3.1592,
+          "rss_delta_mb": 12.859
         },
         "nn_descent": {
           "available": true,
-          "peak_mb": 130.737,
-          "retained_mb": 22.663,
-          "bytes_per_point": 475.3,
+          "peak_mb": 19.591,
+          "bytes_per_point": 410.9,
           "input_mb": 0.763,
-          "build_ms": 575.87,
-          "query_ms": 7.9111,
-          "rss_delta_mb": 163.5
+          "build_ms": 299.2,
+          "query_ms": 1.2293,
+          "rss_delta_mb": 26.344
         },
         "scipy_ckdtree": {
           "available": true,
           "peak_mb": 1.225,
-          "retained_mb": 0.944,
-          "bytes_per_point": 19.8,
+          "bytes_per_point": 25.7,
           "input_mb": 0.763,
-          "build_ms": 10.84,
-          "query_ms": 1.205,
-          "rss_delta_mb": 3.922
+          "build_ms": 6.26,
+          "query_ms": 0.8134,
+          "rss_delta_mb": 3.953
         },
         "pykdtree": {
           "available": true,
           "peak_mb": 0.613,
-          "retained_mb": 0.613,
           "bytes_per_point": 12.9,
           "input_mb": 0.763,
-          "build_ms": 3.97,
-          "query_ms": 0.6697,
-          "rss_delta_mb": 3.969
+          "build_ms": 2.52,
+          "query_ms": 0.4307,
+          "rss_delta_mb": 3.766
         },
         "sklearn_kdtree": {
           "available": true,
           "peak_mb": 0.633,
-          "retained_mb": 0.633,
           "bytes_per_point": 13.3,
           "input_mb": 0.763,
-          "build_ms": 10.31,
-          "query_ms": 1.107,
-          "rss_delta_mb": 3.516
+          "build_ms": 5.82,
+          "query_ms": 0.6907,
+          "rss_delta_mb": 3.375
         },
         "sklearn_balltree": {
           "available": true,
           "peak_mb": 0.57,
-          "retained_mb": 0.57,
           "bytes_per_point": 12.0,
           "input_mb": 0.763,
-          "build_ms": 11.17,
-          "query_ms": 8.6489,
-          "rss_delta_mb": 3.781
+          "build_ms": 6.08,
+          "query_ms": 4.471,
+          "rss_delta_mb": 3.391
         }
       }
     },
@@ -2058,93 +2057,93 @@
       "methods": {
         "kdtree": {
           "available": true,
-          "peak_mb": 3.816,
-          "retained_mb": 2.432,
-          "bytes_per_point": 51.0,
+          "peak_mb": 1.986,
+          "bytes_per_point": 41.6,
           "input_mb": 1.144,
-          "build_ms": 10.64,
-          "query_ms": 2.379,
-          "rss_delta_mb": 7.328
+          "build_ms": 2.93,
+          "query_ms": 0.681,
+          "rss_delta_mb": 5.734
+        },
+        "kdtree_borrow": {
+          "available": true,
+          "peak_mb": 1.102,
+          "bytes_per_point": 23.1,
+          "input_mb": 1.144,
+          "build_ms": 2.78,
+          "query_ms": 0.7405,
+          "rss_delta_mb": 4.625
         },
         "splittree": {
           "available": true,
-          "peak_mb": 22.126,
-          "retained_mb": 11.445,
-          "bytes_per_point": 240.0,
+          "peak_mb": 6.311,
+          "bytes_per_point": 132.3,
           "input_mb": 1.144,
-          "build_ms": 40.49,
-          "query_ms": 4.2796,
-          "rss_delta_mb": 30.812
+          "build_ms": 10.09,
+          "query_ms": 1.6612,
+          "rss_delta_mb": 9.656
         },
         "covertree": {
           "available": true,
-          "peak_mb": 10.416,
-          "retained_mb": 10.415,
-          "bytes_per_point": 218.4,
+          "peak_mb": 5.818,
+          "bytes_per_point": 122.0,
           "input_mb": 1.144,
-          "build_ms": 41.85,
-          "query_ms": 16.4895,
-          "rss_delta_mb": 16.141
+          "build_ms": 12.04,
+          "query_ms": 7.0512,
+          "rss_delta_mb": 11.578
         },
         "greedytree": {
           "available": true,
-          "peak_mb": 22.827,
-          "retained_mb": 5.913,
-          "bytes_per_point": 124.0,
+          "peak_mb": 12.197,
+          "bytes_per_point": 255.8,
           "input_mb": 1.144,
-          "build_ms": 256.87,
-          "query_ms": 13.351,
-          "rss_delta_mb": 27.969
+          "build_ms": 77.61,
+          "query_ms": 7.6183,
+          "rss_delta_mb": 18.25
         },
         "nn_descent": {
           "available": true,
-          "peak_mb": 125.634,
-          "retained_mb": 23.373,
-          "bytes_per_point": 490.2,
+          "peak_mb": 25.605,
+          "bytes_per_point": 537.0,
           "input_mb": 1.144,
-          "build_ms": 628.74,
-          "query_ms": 10.0896,
-          "rss_delta_mb": 182.844
+          "build_ms": 314.04,
+          "query_ms": 1.6293,
+          "rss_delta_mb": 33.562
         },
         "scipy_ckdtree": {
           "available": true,
           "peak_mb": 1.225,
-          "retained_mb": 0.944,
-          "bytes_per_point": 19.8,
+          "bytes_per_point": 25.7,
           "input_mb": 1.144,
-          "build_ms": 10.7,
-          "query_ms": 2.0008,
-          "rss_delta_mb": 4.156
+          "build_ms": 6.74,
+          "query_ms": 1.186,
+          "rss_delta_mb": 4.0
         },
         "pykdtree": {
           "available": true,
           "peak_mb": 0.644,
-          "retained_mb": 0.644,
           "bytes_per_point": 13.5,
           "input_mb": 1.144,
-          "build_ms": 3.92,
-          "query_ms": 1.297,
-          "rss_delta_mb": 3.828
+          "build_ms": 2.44,
+          "query_ms": 0.8015,
+          "rss_delta_mb": 3.812
         },
         "sklearn_kdtree": {
           "available": true,
           "peak_mb": 0.695,
-          "retained_mb": 0.695,
           "bytes_per_point": 14.6,
           "input_mb": 1.144,
-          "build_ms": 10.35,
-          "query_ms": 1.8705,
-          "rss_delta_mb": 3.5
+          "build_ms": 6.53,
+          "query_ms": 1.1879,
+          "rss_delta_mb": 3.469
         },
         "sklearn_balltree": {
           "available": true,
           "peak_mb": 0.602,
-          "retained_mb": 0.602,
           "bytes_per_point": 12.6,
           "input_mb": 1.144,
-          "build_ms": 11.52,
-          "query_ms": 13.4263,
-          "rss_delta_mb": 3.406
+          "build_ms": 6.75,
+          "query_ms": 9.3214,
+          "rss_delta_mb": 3.375
         }
       }
     },
@@ -2155,103 +2154,102 @@
       "methods": {
         "kdtree": {
           "available": true,
-          "peak_mb": 7.94,
-          "retained_mb": 4.802,
-          "bytes_per_point": 251.8,
+          "peak_mb": 2.991,
+          "bytes_per_point": 156.8,
           "input_mb": 2.441,
-          "build_ms": 17.23,
-          "query_ms": 8.8342,
-          "rss_delta_mb": 11.031
+          "build_ms": 1.88,
+          "query_ms": 3.1708,
+          "rss_delta_mb": 4.453
+        },
+        "kdtree_borrow": {
+          "available": true,
+          "peak_mb": 0.739,
+          "bytes_per_point": 38.7,
+          "input_mb": 2.441,
+          "build_ms": 1.75,
+          "query_ms": 3.335,
+          "rss_delta_mb": 4.359
         },
         "splittree": {
           "available": true,
-          "peak_mb": 26.703,
-          "retained_mb": 14.496,
-          "bytes_per_point": 760.0,
+          "peak_mb": 4.518,
+          "bytes_per_point": 236.9,
           "input_mb": 2.441,
-          "build_ms": 50.89,
-          "query_ms": 22.4262,
-          "rss_delta_mb": 36.734
+          "build_ms": 9.66,
+          "query_ms": 13.796,
+          "rss_delta_mb": 5.234
         },
         "covertree": {
           "available": true,
-          "peak_mb": 6.589,
-          "retained_mb": 6.588,
-          "bytes_per_point": 345.4,
+          "peak_mb": 4.513,
+          "bytes_per_point": 236.6,
           "input_mb": 2.441,
-          "build_ms": 15.47,
-          "query_ms": 41.6491,
-          "rss_delta_mb": 7.078
+          "build_ms": 5.8,
+          "query_ms": 16.6575,
+          "rss_delta_mb": 5.359
         },
         "greedytree": {
           "available": true,
-          "peak_mb": 10.927,
-          "retained_mb": 4.349,
-          "bytes_per_point": 228.0,
+          "peak_mb": 20.55,
+          "bytes_per_point": 1077.4,
           "input_mb": 2.441,
-          "build_ms": 540.71,
-          "query_ms": 59.711,
-          "rss_delta_mb": 12.141
+          "build_ms": 390.61,
+          "query_ms": 26.5701,
+          "rss_delta_mb": 27.594
         },
         "nn_descent": {
           "available": true,
-          "peak_mb": 41.799,
-          "retained_mb": 12.05,
-          "bytes_per_point": 631.7,
+          "peak_mb": 11.741,
+          "bytes_per_point": 615.6,
           "input_mb": 2.441,
-          "build_ms": 336.59,
-          "query_ms": 9.0082,
-          "rss_delta_mb": 63.078
+          "build_ms": 159.53,
+          "query_ms": 2.5728,
+          "rss_delta_mb": 13.734
         },
         "scipy_ckdtree": {
           "available": true,
           "peak_mb": 0.575,
-          "retained_mb": 0.434,
-          "bytes_per_point": 22.8,
+          "bytes_per_point": 30.2,
           "input_mb": 2.441,
-          "build_ms": 5.26,
-          "query_ms": 9.1981,
-          "rss_delta_mb": 3.375
+          "build_ms": 3.29,
+          "query_ms": 5.8898,
+          "rss_delta_mb": 3.281
         },
         "pykdtree": {
           "available": true,
           "peak_mb": 0.427,
-          "retained_mb": 0.427,
           "bytes_per_point": 22.4,
           "input_mb": 2.441,
-          "build_ms": 2.26,
-          "query_ms": 5.4939,
-          "rss_delta_mb": 3.906
+          "build_ms": 1.4,
+          "query_ms": 3.5358,
+          "rss_delta_mb": 3.859
         },
         "sklearn_kdtree": {
           "available": true,
           "peak_mb": 0.716,
-          "retained_mb": 0.716,
           "bytes_per_point": 37.5,
           "input_mb": 2.441,
-          "build_ms": 7.12,
-          "query_ms": 5.6409,
-          "rss_delta_mb": 3.5
+          "build_ms": 4.45,
+          "query_ms": 3.6345,
+          "rss_delta_mb": 3.469
         },
         "sklearn_balltree": {
           "available": true,
           "peak_mb": 0.466,
-          "retained_mb": 0.466,
           "bytes_per_point": 24.4,
           "input_mb": 2.441,
-          "build_ms": 7.52,
-          "query_ms": 11.9831,
+          "build_ms": 4.75,
+          "query_ms": 7.8695,
           "rss_delta_mb": 3.344
         },
         "pynndescent": {
           "available": true,
           "peak_mb": 75.07,
-          "retained_mb": 5.785,
-          "bytes_per_point": 303.3,
+          "bytes_per_point": 3935.8,
           "input_mb": 2.441,
-          "build_ms": 178.55,
-          "query_ms": 2.484,
-          "rss_delta_mb": 24.984
+          "build_ms": 111.58,
+          "query_ms": 1.487,
+          "rss_delta_mb": 25.172
         }
       }
     }

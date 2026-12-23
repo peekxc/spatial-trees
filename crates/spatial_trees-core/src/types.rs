@@ -1,6 +1,114 @@
 //! Fundamental index aliases, result containers, and error types for `spatial_trees-core`.
 
+#[cfg(feature = "ndarray")]
+use std::borrow::Cow;
 use std::fmt;
+
+/// Formats a detailed error string in standard builds, or emits a static message under
+/// `compact-errors` so `core::fmt::float` (`flt2dec`) tables are excluded from WASM binaries.
+#[cfg(not(feature = "compact-errors"))]
+macro_rules! err_msg {
+    ($static_msg:expr, $($arg:tt)+) => {
+        format!($($arg)+)
+    };
+}
+
+/// Formats a detailed error string in standard builds, or emits a static message under
+/// `compact-errors` so `core::fmt::float` (`flt2dec`) tables are excluded from WASM binaries.
+#[cfg(feature = "compact-errors")]
+macro_rules! err_msg {
+    ($static_msg:expr, $($arg:tt)+) => {
+        String::from($static_msg)
+    };
+}
+
+pub(crate) use err_msg;
+
+/// Zero-dependency borrowed 2D row-major coordinate view `(nrows, ncols)`.
+#[derive(Debug, Clone, Copy)]
+pub struct FlatMatrix<'a> {
+    data: &'a [f64],
+    nrows: usize,
+    ncols: usize,
+}
+
+impl<'a> FlatMatrix<'a> {
+    /// Constructs a validated row-major view from flat row-major slice `data` and width `dim`.
+    ///
+    /// # Errors
+    /// Returns [`TreeError::InvalidParameter`] if `dim == 0` or `data.len()` is not divisible by `dim`.
+    pub fn from_slice(data: &'a [f64], dim: usize) -> Result<Self, TreeError> {
+        if dim == 0 {
+            return Err(TreeError::InvalidParameter(
+                "points must have at least 1 dimension".to_string(),
+            ));
+        }
+        if !data.len().is_multiple_of(dim) {
+            return Err(TreeError::InvalidParameter(err_msg!(
+                "flat coordinate length is not divisible by dim",
+                "flat length {} is not divisible by dim {dim}",
+                data.len()
+            )));
+        }
+        Ok(Self {
+            data,
+            nrows: data.len() / dim,
+            ncols: dim,
+        })
+    }
+
+    /// Returns the underlying row-major coordinate slice.
+    #[inline]
+    #[must_use]
+    pub fn as_slice(&self) -> &'a [f64] {
+        self.data
+    }
+
+    /// Returns `(nrows, ncols)`.
+    #[inline]
+    #[must_use]
+    pub fn dim(&self) -> (usize, usize) {
+        (self.nrows, self.ncols)
+    }
+
+    /// Returns the number of rows.
+    #[inline]
+    #[must_use]
+    pub fn nrows(&self) -> usize {
+        self.nrows
+    }
+
+    /// Returns the number of columns.
+    #[inline]
+    #[must_use]
+    pub fn ncols(&self) -> usize {
+        self.ncols
+    }
+}
+
+/// Borrows a contiguous 2D row-major `ArrayView2` without copying, or packs a strided view
+/// into a `Vec`, validating that every coordinate is finite.
+#[cfg(feature = "ndarray")]
+pub(crate) fn borrow_array_view<'a>(
+    view: ndarray::ArrayView2<'a, f64>,
+) -> Result<Cow<'a, [f64]>, TreeError> {
+    if let Some(slice) = view.to_slice() {
+        ensure_all_finite(slice, "points")?;
+        return Ok(Cow::Borrowed(slice));
+    }
+    let mut buf = Vec::with_capacity(view.len());
+    for row in view.rows() {
+        for &val in row {
+            if !val.is_finite() {
+                return Err(TreeError::NonFiniteValue(
+                    "points contains NaN or infinite values".to_string(),
+                ));
+            }
+            buf.push(val);
+        }
+    }
+    Ok(Cow::Owned(buf))
+}
 
 /// Compact 0-based identifier referencing a point in the caller's input order.
 pub type PointId = u32;

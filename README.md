@@ -7,10 +7,10 @@
 [![Version](https://img.shields.io/badge/-v0.1.0-ea580c?style=flat-square&logo=pypi&logoColor=white)](https://github.com/peekxc/spatial-trees/releases)
 [![Python](https://img.shields.io/badge/-3.12--3.14-3776ab?style=flat-square&logo=python&logoColor=white)](https://github.com/peekxc/spatial-trees/blob/main/pyproject.toml)
 [![Rust](https://img.shields.io/badge/-spatial__trees--core-dea584?style=flat-square&logo=rust&logoColor=black)](https://github.com/peekxc/spatial-trees/tree/main/crates/spatial_trees-core)
-[![WASM](https://img.shields.io/badge/-198.1%20KB%20gzip-654ff0?style=flat-square&logo=webassembly&logoColor=white)](https://peekxc.github.io/spatial-trees/playground/)
+[![WASM](https://img.shields.io/badge/-239.0%20KB%20gzip-654ff0?style=flat-square&logo=webassembly&logoColor=white)](https://peekxc.github.io/spatial-trees/playground/)
 [![License](https://img.shields.io/badge/-Apache--2.0-16a34a?style=flat-square&logo=apache&logoColor=white)](https://github.com/peekxc/spatial-trees/blob/main/LICENSE)
 
-`spatial-trees` provides exact and approximate spatial, metric, and interval trees for common problems in computational geometry—proximity search, metric minimum spanning trees, hierarchical kernel sums, and range or interval queries. A single pure-Rust core compiles to a ~1.7 MB Python extension whose only runtime dependency is NumPy, and to a < 200 KB gzipped WebAssembly module you can try live in the **[interactive Playground](https://peekxc.github.io/spatial-trees/playground/)**.
+`spatial-trees` provides exact and approximate spatial, metric, and interval trees for common problems in computational geometry—proximity search, metric minimum spanning trees, hierarchical kernel sums, and range or interval queries. A single pure-Rust core compiles to a ~1 MB Python wheel whose only runtime dependency is NumPy, and to a ~239 KB gzipped WebAssembly module you can try live in the **[interactive Playground](https://peekxc.github.io/spatial-trees/playground/)**.
 
 The goal is [competitive CPU performance](https://peekxc.github.io/spatial-trees/benchmarks/) across a unified geometric API *without* inflating your package's dependency chain by hundreds of megabytes (for comparison, `scipy` is ~40 MB, `scikit-learn` + `scipy` ~50 MB, `numba`/`llvmlite` ~45 MB, and `torch` > 800 MB).
 
@@ -32,7 +32,7 @@ Install from source (requires a Rust toolchain and Python 3.12+):
 # Single-threaded minimal build (only runtime dependency: NumPy)
 pip install .
 
-# Optional Rayon multi-threading for batch queries and Barnes-Hut
+# Optional Rayon multi-threading for tree builds, batch queries, dual-tree traversals, and kernel sums
 pip install . --config-settings=build-args="--features=parallel"
 ```
 
@@ -65,9 +65,9 @@ print(len(tree_mst.edges), round(tree_mst.total_weight, 3))
 
 Every benchmark suite validates exact output agreement against reference baselines (`scipy`, `pykdtree`, `scikit-learn`, `PyKeOps`, `pynndescent`, `fast-hdbscan`, `kiddo`, `rstar`, and `memray` heap profiling). Highlights include:
 
-- **2D fixed-radius search (1T):** `QuadTree` runs 2.2× faster than `scipy.cKDTree` while returning contiguous CSR arrays.
-- **Parallel batch k-NN (`--features parallel`):** `KdTree` scales 10×–16× across cores, outpacing `scipy.cKDTree(workers=-1)` and matching OpenMP `pykdtree` by d = 8.
-- **Low-intrinsic manifolds (1T):** `GreedyTree` is the fastest exact index on a rotated 2D torus in ℝ¹⁰⁰.
+- **2D fixed-radius search (1T):** `QuadTree` and `KdTree` run 2.4× faster than `scipy.cKDTree` while returning contiguous CSR arrays.
+- **Exact Euclidean k-NN (1T & MT):** Single-threaded `KdTree` beats `scipy.cKDTree` and `sklearn.KDTree` across `d = 2..16` (up to 2.6× faster than `scipy`); with `--features parallel`, `KdTree` beats `scipy.cKDTree(workers=-1)` by 2.3×–2.9× and outpaces OpenMP `pykdtree` at `d = 6–8`. Passing `copy_data=False` cuts retained heap to 13–22 B/pt.
+- **Low-intrinsic manifolds (1T):** `GreedyTree` is the fastest exact index on a rotated 2D torus in ℝ¹⁰⁰ (`1.27 ms`, 2.5× faster than `scipy` and 3.5× faster than `pykdtree`).
 - **Metric MSTs & Barnes-Hut:** Dual-Tree Borůvka speeds up 2D/geodesic MSTs over matrix-free Prim, and order-2 Barnes-Hut achieves up to 28× speedups over CPU `PyKeOps` at < 5e-3 relative L2 error.
 
 See the full methodology, plots, and candid caveats on the **[Benchmarks](https://peekxc.github.io/spatial-trees/benchmarks/)** pages.

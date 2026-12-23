@@ -1,18 +1,36 @@
 //! PyO3 bindings for [`spatial_trees_core::KdTree`].
 
-use ndarray::Array2;
-use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
+use numpy::{PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use spatial_trees_core::{KdTree, LpMetric, Metric, MetricTree, SplitRule, TreeError};
+use spatial_trees_core::{KdTree, LpMetric, Metric, MetricTree, SplitRule};
 
-type KnnArrays<'py> = (Bound<'py, PyArray2<i64>>, Bound<'py, PyArray2<f64>>);
-type BoundsPair<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
-type CsrArrays<'py> = (
-    Bound<'py, PyArray1<i64>>,
-    Bound<'py, PyArray1<i64>>,
-    Bound<'py, PyArray1<f64>>,
-);
+use crate::convert::{
+    BoundsPair, CsrArrays, KnnArrays, csr_to_py, node_ids_to_i64, to_py_err, to_pyarray2,
+    widen_u32, widen_u32_slice, widen_usize,
+};
+
+struct SendPtr(*const f64);
+// SAFETY: Used only to transfer a read-only NumPy data pointer into `py.allow_threads`
+// while the backing `PyArray2<f64>` is pinned alive by `PyKdTree::_borrowed_points`.
+unsafe impl Send for SendPtr {}
+
+struct SendMutSlice<T>(*mut T, usize);
+// SAFETY: Used only inside `py.allow_threads` on freshly allocated, uniquely owned
+// NumPy arrays before returning them to Python.
+unsafe impl<T: Send> Send for SendMutSlice<T> {}
+
+impl<T> SendMutSlice<T> {
+    #[inline]
+    unsafe fn as_slice_mut(&mut self) -> &mut [T] {
+        if self.1 == 0 {
+            &mut []
+        } else {
+            unsafe { std::slice::from_raw_parts_mut(self.0, self.1) }
+        }
+    }
+}
+
 type MetaTuple = (usize, usize, usize, u32);
 type ArrayTuple<'py> = (
     Bound<'py, PyArray1<i64>>,
@@ -28,47 +46,67 @@ type ArrayTuple<'py> = (
 );
 type StructureTuple<'py> = (MetaTuple, ArrayTuple<'py>);
 
-pub(crate) fn to_py_err(err: TreeError) -> PyErr {
-    PyValueError::new_err(err.to_string())
-}
-
-fn node_ids_to_i64(ids: &[u32]) -> Vec<i64> {
-    ids.iter()
-        .map(|&id| {
-            if id == spatial_trees_core::NULL_NODE {
-                -1
-            } else {
-                i64::from(id)
-            }
-        })
-        .collect()
-}
-
 /// Compiled Rust $k$-d tree exposed to Python as `spatial_trees._core._KdTree`.
 #[pyclass(name = "_KdTree", module = "spatial_trees._core")]
 pub struct PyKdTree {
     pub(crate) inner: KdTree<LpMetric>,
+    /// Keeps the caller's NumPy array alive when `copy_data=False`.
+    /// Declared after `inner` so `inner` drops before this Python reference is released.
+    _borrowed_points: Option<Py<PyArray2<f64>>>,
 }
 
 #[pymethods]
 impl PyKdTree {
     #[new]
-    #[pyo3(signature = (points, metric="euclidean", p=None, leaf_size=16, split_rule="sliding_midpoint"))]
+    #[pyo3(signature = (points, metric="euclidean", p=None, leaf_size=16, split_rule="sliding_midpoint", copy_data=true))]
     fn new(
         py: Python<'_>,
-        points: PyReadonlyArray2<'_, f64>,
+        points: Bound<'_, PyArray2<f64>>,
         metric: &str,
         p: Option<f64>,
         leaf_size: usize,
         split_rule: &str,
+        copy_data: bool,
     ) -> PyResult<Self> {
         let lp = LpMetric::from_spec(metric, p).map_err(to_py_err)?;
         let rule = SplitRule::from_name(split_rule).map_err(to_py_err)?;
-        let view = points.as_array();
-        let inner = py
-            .allow_threads(|| KdTree::build(view, lp, leaf_size, rule))
-            .map_err(to_py_err)?;
-        Ok(Self { inner })
+        let ro = points.readonly();
+        let view = ro.as_array();
+        if copy_data {
+            let inner = py
+                .allow_threads(|| KdTree::build(view, lp, leaf_size, rule))
+                .map_err(to_py_err)?;
+            Ok(Self {
+                inner,
+                _borrowed_points: None,
+            })
+        } else {
+            let (n_points, dim) = view.dim();
+            let Some(slice) = view.as_slice() else {
+                return Err(PyValueError::new_err(
+                    "copy_data=False requires a C-contiguous float64 array",
+                ));
+            };
+            let ptr = SendPtr(slice.as_ptr());
+            let inner = py
+                .allow_threads(move || {
+                    let raw = ptr;
+                    // SAFETY: `points` is pinned alive in `_borrowed_points` for the entire
+                    // lifetime of `Self`, and `inner` drops before `_borrowed_points`.
+                    unsafe { KdTree::build_borrowed(raw.0, n_points, dim, lp, leaf_size, rule) }
+                })
+                .map_err(to_py_err)?;
+            drop(ro);
+            Ok(Self {
+                inner,
+                _borrowed_points: Some(points.unbind()),
+            })
+        }
+    }
+
+    #[getter]
+    fn copy_data(&self) -> bool {
+        !self.inner.is_borrowed()
     }
 
     #[getter]
@@ -122,12 +160,11 @@ impl PyKdTree {
 
     fn points<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f64>>> {
         let pts = py.allow_threads(|| self.inner.points_in_caller_order());
-        let arr = Array2::from_shape_vec((self.inner.num_points(), self.inner.dim()), pts)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok(arr.into_pyarray(py))
+        to_pyarray2(py, self.inner.num_points(), self.inner.dim(), pts)
     }
 
-    /// Computes exact or $(1 + \varepsilon)$-approximate $k$ nearest neighbors, releasing the GIL.
+    /// Computes exact or $(1 + \varepsilon)$-approximate $k$ nearest neighbors, writing
+    /// directly into pre-allocated NumPy output buffers with the GIL released.
     #[pyo3(signature = (queries, k=1, eps=0.0))]
     fn query_knn<'py>(
         &self,
@@ -137,15 +174,25 @@ impl PyKdTree {
         eps: f64,
     ) -> PyResult<KnnArrays<'py>> {
         let view = queries.as_array();
-        let res = py
-            .allow_threads(|| self.inner.query_knn_approx(view, k, eps))
-            .map_err(to_py_err)?;
-        let idx_i64: Vec<i64> = res.indices.into_iter().map(i64::from).collect();
-        let idx_arr = Array2::from_shape_vec((res.num_queries, res.k), idx_i64)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let dist_arr = Array2::from_shape_vec((res.num_queries, res.k), res.distances)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok((idx_arr.into_pyarray(py), dist_arr.into_pyarray(py)))
+        let num_queries = view.nrows();
+        let k_eff = k.min(self.inner.num_points());
+        let len = num_queries * k_eff;
+
+        // SAFETY: Every element is overwritten by `query_knn_approx_into_i64` before return.
+        let idx_arr = unsafe { PyArray2::<i64>::new(py, [num_queries, k_eff], false) };
+        let dist_arr = unsafe { PyArray2::<f64>::new(py, [num_queries, k_eff], false) };
+        let mut idx_buf = SendMutSlice(idx_arr.data(), len);
+        let mut dist_buf = SendMutSlice(dist_arr.data(), len);
+
+        py.allow_threads(move || {
+            // SAFETY: Both arrays are uniquely owned and live for the entire closure.
+            let out_idx = unsafe { idx_buf.as_slice_mut() };
+            let out_dist = unsafe { dist_buf.as_slice_mut() };
+            self.inner
+                .query_knn_approx_into_i64(view, k, eps, out_idx, out_dist)
+        })
+        .map_err(to_py_err)?;
+        Ok((idx_arr, dist_arr))
     }
 
     /// Counts neighbors within closed radius `radius` using whole-box acceptance.
@@ -156,10 +203,9 @@ impl PyKdTree {
         radius: f64,
     ) -> PyResult<Bound<'py, PyArray1<i64>>> {
         let view = queries.as_array();
-        let counts = py
-            .allow_threads(|| self.inner.count_radius(view, radius))
+        let out = py
+            .allow_threads(|| self.inner.count_radius(view, radius).map(widen_usize))
             .map_err(to_py_err)?;
-        let out: Vec<i64> = counts.into_iter().map(|c| c as i64).collect();
         Ok(PyArray1::from_vec(py, out))
     }
 
@@ -172,10 +218,9 @@ impl PyKdTree {
     ) -> PyResult<Bound<'py, PyArray1<i64>>> {
         let lo = low.as_slice()?;
         let hi = high.as_slice()?;
-        let ids = py
-            .allow_threads(|| self.inner.query_box(lo, hi))
+        let out = py
+            .allow_threads(|| self.inner.query_box(lo, hi).map(widen_u32))
             .map_err(to_py_err)?;
-        let out: Vec<i64> = ids.into_iter().map(i64::from).collect();
         Ok(PyArray1::from_vec(py, out))
     }
 
@@ -190,13 +235,7 @@ impl PyKdTree {
         let csr = py
             .allow_threads(|| self.inner.query_radius(view, radius))
             .map_err(to_py_err)?;
-        let indptr: Vec<i64> = csr.indptr.into_iter().map(|v| v as i64).collect();
-        let indices: Vec<i64> = csr.indices.into_iter().map(i64::from).collect();
-        Ok((
-            PyArray1::from_vec(py, indptr),
-            PyArray1::from_vec(py, indices),
-            PyArray1::from_vec(py, csr.data),
-        ))
+        Ok(csr_to_py(py, csr))
     }
 
     /// Reorders the node arena into `dfs`, `bfs`, or `veb` cache-oblivious layout.
@@ -210,27 +249,19 @@ impl PyKdTree {
     /// Exports a flat structural snapshot tuple for visualization and inspection.
     fn structure<'py>(&self, py: Python<'py>) -> PyResult<StructureTuple<'py>> {
         let s = py.allow_threads(|| self.inner.structure());
-        let left = PyArray1::from_vec(py, node_ids_to_i64(&s.left));
-        let right = PyArray1::from_vec(py, node_ids_to_i64(&s.right));
-        let parent = PyArray1::from_vec(py, node_ids_to_i64(&s.parent));
-        let depth = PyArray1::from_vec(py, s.depth.iter().map(|&d| i64::from(d)).collect());
-        let counts = PyArray1::from_vec(py, s.counts.iter().map(|&c| i64::from(c)).collect());
-        let split_dim = PyArray1::from_vec(py, node_ids_to_i64(&s.split_dim));
-        let split_val = PyArray1::from_vec(py, s.split_val);
-        let aabb_mins = Array2::from_shape_vec((s.n_nodes, s.dim), s.aabb_mins)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?
-            .into_pyarray(py);
-        let aabb_maxs = Array2::from_shape_vec((s.n_nodes, s.dim), s.aabb_maxs)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?
-            .into_pyarray(py);
-        let points = Array2::from_shape_vec((s.n_points, s.dim), s.points)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?
-            .into_pyarray(py);
         Ok((
             (s.n_points, s.dim, s.n_nodes, s.height),
             (
-                left, right, parent, depth, counts, split_dim, split_val, aabb_mins, aabb_maxs,
-                points,
+                PyArray1::from_vec(py, node_ids_to_i64(&s.left)),
+                PyArray1::from_vec(py, node_ids_to_i64(&s.right)),
+                PyArray1::from_vec(py, node_ids_to_i64(&s.parent)),
+                PyArray1::from_vec(py, widen_u32_slice(&s.depth)),
+                PyArray1::from_vec(py, widen_u32_slice(&s.counts)),
+                PyArray1::from_vec(py, node_ids_to_i64(&s.split_dim)),
+                PyArray1::from_vec(py, s.split_val),
+                to_pyarray2(py, s.n_nodes, s.dim, s.aabb_mins)?,
+                to_pyarray2(py, s.n_nodes, s.dim, s.aabb_maxs)?,
+                to_pyarray2(py, s.n_points, s.dim, s.points)?,
             ),
         ))
     }

@@ -8,14 +8,8 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from ._core import (
-    dual_covertree_mst,
-    dual_covertree_mutual_reachability_mst,
-    dual_greedytree_mst,
-    dual_greedytree_mutual_reachability_mst,
-    dual_kdtree_mst,
-    dual_kdtree_mutual_reachability_mst,
-    dual_quadtree_mst,
-    dual_quadtree_mutual_reachability_mst,
+    dual_tree_mst,
+    dual_tree_mutual_reachability_mst,
     prim_condensed_mst,
     prim_coords_mst,
     prim_square_mst,
@@ -34,12 +28,12 @@ from .types import (
     TraversalOrderName,
     TraversalStats,
     as_points,
+    as_precomputed_distances,
 )
-from .utility import ensure, infer_condensed_size
+from .utility import ensure, validate_traversal
 
 type MstTreeKind = Literal["auto", "kdtree", "covertree", "greedytree", "splittree", "quadtree"]
 
-_VALID_TRAVERSALS = frozenset({"dfs", "best_first", "bfs"})
 _VALID_TREES = frozenset({"auto", "kdtree", "covertree", "greedytree", "splittree", "quadtree"})
 
 
@@ -183,93 +177,36 @@ def mst(
         T^* \\in \\operatorname*{arg\\,min}_{T} \\sum_{\\{u, v\\} \\in E(T)} d(u, v).
         $$
     """
-    ensure(traversal in _VALID_TRAVERSALS, f"invalid traversal order {traversal!r}")
+    validate_traversal(traversal)
     if isinstance(metric, MutualReachability):
         ensure(p is None, "specify p on MutualReachability(base=..., p=...), not on mst")
-        return _mutual_reachability_mst(
-            data,
+        base_metric: MetricSpec = metric.base
+        base_p = metric.p
+    else:
+        base_metric = metric
+        base_p = p
+
+    built, pts = _resolve_tree(
+        data,
+        metric=base_metric,
+        p=base_p,
+        leaf_size=leaf_size,
+        split_rule=split_rule,
+        tree_kind=tree,
+        base=base,
+    )
+    cfg = (traversal, pruning, 0.0, False)
+    if isinstance(metric, MutualReachability):
+        cores = _resolve_core_distances(
+            built,
             k=metric.k,
             core_distances=metric.core_distances,
-            metric=metric.base,
-            p=metric.p,
-            tree=tree,
-            leaf_size=leaf_size,
-            split_rule=split_rule,
-            base=base,
             traversal=traversal,
             pruning=pruning,
         )
-
-    built, pts = _resolve_tree(
-        data,
-        metric=metric,
-        p=p,
-        leaf_size=leaf_size,
-        split_rule=split_rule,
-        tree_kind=tree,
-        base=base,
-    )
-    cfg = (traversal, pruning, 0.0, False)
-    if isinstance(built, KdTree):
-        edges, weights, raw_stats = dual_kdtree_mst(built._core, cfg)
-    elif isinstance(built, QuadTree):
-        edges, weights, raw_stats = dual_quadtree_mst(built._core, cfg)
-    elif isinstance(built, GreedyTree):
-        edges, weights, raw_stats = dual_greedytree_mst(built._core, cfg)
-    elif isinstance(built, SplitTree):
-        edges, weights, raw_stats = built._core.mst(cfg)
+        edges, weights, raw_stats = dual_tree_mutual_reachability_mst(built._core, cores, cfg)
     else:
-        edges, weights, raw_stats = dual_covertree_mst(built._core, cfg)
-    return MstResult(
-        edges=edges,
-        weights=weights,
-        stats=TraversalStats(*raw_stats),
-        points=pts,
-    )
-
-
-def _mutual_reachability_mst(
-    data: SpatialTree | ArrayLike,
-    *,
-    k: int = 5,
-    core_distances: ArrayLike | None = None,
-    metric: MetricSpec = "euclidean",
-    p: float | None = None,
-    tree: MstTreeKind = "auto",
-    leaf_size: int = 16,
-    split_rule: SplitRuleName = "sliding_midpoint",
-    base: float = 1.3,
-    traversal: TraversalOrderName = "dfs",
-    pruning: bool = True,
-) -> MstResult:
-    ensure(traversal in _VALID_TRAVERSALS, f"invalid traversal order {traversal!r}")
-    built, pts = _resolve_tree(
-        data,
-        metric=metric,
-        p=p,
-        leaf_size=leaf_size,
-        split_rule=split_rule,
-        tree_kind=tree,
-        base=base,
-    )
-    cores = _resolve_core_distances(
-        built,
-        k=k,
-        core_distances=core_distances,
-        traversal=traversal,
-        pruning=pruning,
-    )
-    cfg = (traversal, pruning, 0.0, False)
-    if isinstance(built, KdTree):
-        edges, weights, raw_stats = dual_kdtree_mutual_reachability_mst(built._core, cores, cfg)
-    elif isinstance(built, QuadTree):
-        edges, weights, raw_stats = dual_quadtree_mutual_reachability_mst(built._core, cores, cfg)
-    elif isinstance(built, GreedyTree):
-        edges, weights, raw_stats = dual_greedytree_mutual_reachability_mst(built._core, cores, cfg)
-    elif isinstance(built, SplitTree):
-        edges, weights, raw_stats = built._core.mst(cfg, cores)
-    else:
-        edges, weights, raw_stats = dual_covertree_mutual_reachability_mst(built._core, cores, cfg)
+        edges, weights, raw_stats = dual_tree_mst(built._core, cfg)
     return MstResult(
         edges=edges,
         weights=weights,
@@ -308,17 +245,10 @@ def prim_mst(
     """
     is_pre = precomputed or (isinstance(metric, str) and metric.strip().lower() == "precomputed")
     if is_pre:
-        arr = np.ascontiguousarray(np.asarray(data, dtype=np.float64))
-        finite_ok = bool(np.all(np.isfinite(arr)) and np.all(arr >= 0.0))
-        ensure(finite_ok, "precomputed distances must be finite and non-negative")
-        if arr.ndim == 2:
-            ensure(arr.shape[0] == arr.shape[1], f"distance matrix must be square, got {arr.shape}")
-            edges, weights, raw_stats = prim_square_mst(arr)
-        else:
-            ensure(arr.ndim == 1, f"precomputed data must be 1D or 2D, got {arr.ndim}D")
-            n = infer_condensed_size(int(arr.shape[0])) if n_points is None else n_points
-            ensure(n >= 0, f"n_points must be non-negative, got {n}")
-            edges, weights, raw_stats = prim_condensed_mst(n, arr)
+        arr, n = as_precomputed_distances(data, n_points=n_points)
+        edges, weights, raw_stats = (
+            prim_square_mst(arr) if n is None else prim_condensed_mst(n, arr)
+        )
         return MstResult(edges=edges, weights=weights, stats=TraversalStats(*raw_stats))
 
     pts = as_points(data, name="points")

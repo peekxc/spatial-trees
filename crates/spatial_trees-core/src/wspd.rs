@@ -20,7 +20,7 @@ use crate::greedy_tree::GreedyTree;
 use crate::metrics::Metric;
 use crate::split_tree::SplitTree;
 use crate::tree::MetricTree;
-use crate::types::{Distance, KnnResult, NULL_NODE, NodeId, PointId, TreeError};
+use crate::types::{Distance, KnnResult, NULL_NODE, NodeId, PointId, TreeError, err_msg};
 
 /// Spatial or metric tree supporting Well-Separated Pair Decompositions.
 ///
@@ -42,6 +42,14 @@ pub trait WspdTree: MetricTree {
     #[inline]
     fn representative(&self, node: NodeId) -> PointId {
         self.point_slice(node)[0]
+    }
+
+    /// Returns `(rep(u), rep(v), d(rep(u), rep(v)))` for a node pair `(u, v)`.
+    #[inline]
+    fn representative_distance(&self, u: NodeId, v: NodeId) -> (PointId, PointId, Distance) {
+        let pu = self.representative(u);
+        let pv = self.representative(v);
+        (pu, pv, self.point_distance(pu, self, pv))
     }
 
     /// Returns `true` when nodes `u` and `v` are $s$-well-separated:
@@ -67,6 +75,16 @@ impl<M: Metric> WspdTree for SplitTree<M> {
     #[inline]
     fn split_measure(&self, node: NodeId) -> Distance {
         self.max_side(node)
+    }
+
+    #[inline]
+    fn representative(&self, node: NodeId) -> PointId {
+        self.representative_point(node)
+    }
+
+    #[inline]
+    fn representative_distance(&self, u: NodeId, v: NodeId) -> (PointId, PointId, Distance) {
+        self.representative_pair_distance(u, v)
     }
 }
 
@@ -181,7 +199,8 @@ impl Wspd {
     /// Returns [`TreeError::InvalidParameter`] if `s` is not finite or `s <= 0.0`.
     pub fn build<T: WspdTree>(tree: &T, s: f64) -> Result<Self, TreeError> {
         if !s.is_finite() || s <= 0.0 {
-            return Err(TreeError::InvalidParameter(format!(
+            return Err(TreeError::InvalidParameter(err_msg!(
+                "separation factor s must be finite and > 0",
                 "separation factor s must be finite and > 0, got {s}"
             )));
         }
@@ -303,9 +322,7 @@ impl Wspd {
         let mut edges = Vec::with_capacity(self.pairs.len());
         let mut weights = Vec::with_capacity(self.pairs.len());
         for &[u, v] in &self.pairs {
-            let pu = tree.representative(u);
-            let pv = tree.representative(v);
-            let d = tree.point_distance(pu, tree, pv);
+            let (pu, pv, d) = tree.representative_distance(u, v);
             let (lo, hi) = if pu < pv { (pu, pv) } else { (pv, pu) };
             edges.push([lo, hi]);
             weights.push(d);
@@ -374,7 +391,8 @@ impl Wspd {
             return Ok(None);
         }
         if self.s <= 2.0 {
-            return Err(TreeError::InvalidParameter(format!(
+            return Err(TreeError::InvalidParameter(err_msg!(
+                "closest_pair requires separation s > 2",
                 "closest_pair requires separation s > 2, got {}",
                 self.s
             )));
@@ -555,9 +573,7 @@ impl Wspd {
             }
         }
         for &[u, v] in &self.pairs {
-            let pu = tree.representative(u);
-            let pv = tree.representative(v);
-            let d = tree.point_distance(pu, tree, pv);
+            let (pu, pv, d) = tree.representative_distance(u, v);
             let [lo, hi] = ordered_pair(pu, pv);
             raw.push((d, lo, hi));
         }
@@ -611,9 +627,7 @@ impl Wspd {
         let mut best_dist = -1.0_f64;
         let mut upper_bound = 0.0_f64;
         for &[u, v] in &self.pairs {
-            let pu = tree.representative(u);
-            let pv = tree.representative(v);
-            let d = tree.point_distance(pu, tree, pv);
+            let (pu, pv, d) = tree.representative_distance(u, v);
             let pair = ordered_pair(pu, pv);
             if d > best_dist || (d.to_bits() == best_dist.to_bits() && pair < best_pair) {
                 best_dist = d;
@@ -649,7 +663,8 @@ impl Wspd {
             });
         }
         if self.s <= 2.0 {
-            return Err(TreeError::InvalidParameter(format!(
+            return Err(TreeError::InvalidParameter(err_msg!(
+                "all_nearest_neighbors requires separation s > 2",
                 "all_nearest_neighbors requires separation s > 2, got {}",
                 self.s
             )));
@@ -689,35 +704,35 @@ impl Wspd {
         // Single linear pass over WSPD pairs: for s > 2, every point's exact 1-NN belongs to
         // some pair ({p}, v) where the side containing p is a singleton.
         for &[u, v] in &self.pairs {
-            if tree.num_descendants(u) == 1 {
-                let p = tree.point_slice(u)[0];
-                let pu = p as usize;
+            let u_single = tree.num_descendants(u) == 1;
+            let v_single = tree.num_descendants(v) == 1;
+            if !u_single && !v_single {
+                continue;
+            }
+            let (rep_u, rep_v, d) = tree.representative_distance(u, v);
+            if u_single {
+                let pu = rep_u as usize;
                 leaf_of_point[pu] = u;
-                let rep = tree.representative(v);
-                let d = tree.point_distance(p, tree, rep);
                 if d < best_dist[pu]
-                    || (d.to_bits() == best_dist[pu].to_bits() && rep < best_id[pu])
+                    || (d.to_bits() == best_dist[pu].to_bits() && rep_v < best_id[pu])
                 {
                     best_dist[pu] = d;
-                    best_id[pu] = rep;
+                    best_id[pu] = rep_v;
                 }
-                if !approx && (!tree.is_leaf(v) || tree.num_descendants(v) > 1) {
+                if !approx && (!tree.is_leaf(v) || !v_single) {
                     candidates[pu].push(v);
                 }
             }
-            if tree.num_descendants(v) == 1 {
-                let p = tree.point_slice(v)[0];
-                let pv = p as usize;
+            if v_single {
+                let pv = rep_v as usize;
                 leaf_of_point[pv] = v;
-                let rep = tree.representative(u);
-                let d = tree.point_distance(p, tree, rep);
                 if d < best_dist[pv]
-                    || (d.to_bits() == best_dist[pv].to_bits() && rep < best_id[pv])
+                    || (d.to_bits() == best_dist[pv].to_bits() && rep_u < best_id[pv])
                 {
                     best_dist[pv] = d;
-                    best_id[pv] = rep;
+                    best_id[pv] = rep_u;
                 }
-                if !approx && (!tree.is_leaf(u) || tree.num_descendants(u) > 1) {
+                if !approx && (!tree.is_leaf(u) || !u_single) {
                     candidates[pv].push(u);
                 }
             }
@@ -784,7 +799,8 @@ impl Wspd {
             return Ok(MstResult::empty());
         }
         if self.s <= 2.0 {
-            return Err(TreeError::InvalidParameter(format!(
+            return Err(TreeError::InvalidParameter(err_msg!(
+                "WSPD mst requires separation s > 2",
                 "WSPD mst requires separation s > 2, got {}",
                 self.s
             )));
@@ -810,9 +826,7 @@ impl Wspd {
         match method {
             MstMethod::Approx => {
                 for &[u, v] in &self.pairs {
-                    let pu = tree.representative(u);
-                    let pv = tree.representative(v);
-                    let d = tree.point_distance(pu, tree, pv);
+                    let (pu, pv, d) = tree.representative_distance(u, v);
                     base_cases += 1;
                     let [lo, hi] = ordered_pair(pu, pv);
                     cand_edges.push((d, lo, hi));

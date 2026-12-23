@@ -60,20 +60,231 @@ rust-test *args:
 rust-bench *args:
     cargo bench -p spatial_trees-core -- "$@"
 
-# Run Python end-to-end benchmark scripts (with SciPy baseline available).
-bench script="benchmarks/bench_kdtree.py" *args:
-    uv run --no-project --with-editable . --with scipy python "{{script}}" {{args}}
+# Launch all Python benchmarks in parallel and report all results (or pass a specific script/filter).
+bench *args:
+    @if python -c "import scipy, memray" >/dev/null 2>&1; then \
+        python benchmarks/run_all.py "$@"; \
+    else \
+        uv run --no-project --with-editable . --with scipy --with memray python benchmarks/run_all.py "$@"; \
+    fi
+
+# Run the fast (<60s) peak-memory, query, and overall performance baseline across all algorithms.
+baseline *args:
+    @if python -c "import memray" >/dev/null 2>&1; then \
+        python benchmarks/bench_baseline.py "$@"; \
+    else \
+        uv run --no-project --with-editable . --with memray python benchmarks/bench_baseline.py "$@"; \
+    fi
+
+# Regenerate verified docs benchmark JSON snapshots in benchmarks/results/ (suite: all|proximity|mst|kernels|ordered).
+bench-data suite="all" *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    suite="$1"
+    shift
+    unset VIRTUAL_ENV
+    export PYTHONPATH=""
+    uv_base=(
+        uv run --no-project
+        --config-settings-package 'spatial-trees:build-args=--features=parallel'
+        --with .
+    )
+    run_proximity() {
+        local refresh=("$1")
+        shift
+        "${uv_base[@]}" "${refresh[@]}" \
+            --with scipy --with pykdtree --with scikit-learn \
+            --with pykeops --with pynndescent --with memray \
+            python benchmarks/bench_proximity.py ${1+"$@"}
+    }
+    run_other() {
+        local only="$1"
+        local refresh_flag="$2"
+        shift 2
+        local deps=()
+        case "$only" in
+            all)     deps=(--with scipy --with pykeops --with intervaltree --with sortedcontainers --with fast-hdbscan) ;;
+            mst)     deps=(--with fast-hdbscan) ;;
+            kernels) deps=(--with pykeops) ;;
+            ordered) deps=(--with intervaltree --with sortedcontainers) ;;
+        esac
+        local refresh=()
+        if [ -n "$refresh_flag" ]; then
+            refresh=(--refresh-package spatial-trees)
+        fi
+        "${uv_base[@]}" ${refresh[@]+"${refresh[@]}"} "${deps[@]}" \
+            python benchmarks/bench_other_suites.py --only "$only" ${1+"$@"}
+    }
+    case "$suite" in
+        all)
+            run_proximity "--refresh-package=spatial-trees"
+            run_other all ""
+            ;;
+        proximity)
+            run_proximity "--refresh-package=spatial-trees" ${1+"$@"}
+            ;;
+        mst|kernels|ordered)
+            run_other "$suite" "refresh" ${1+"$@"}
+            ;;
+        other)
+            run_other all "refresh" ${1+"$@"}
+            ;;
+        *)
+            echo "Error: suite must be one of all, proximity, mst, kernels, ordered, other (got '${suite}')" >&2
+            exit 1
+            ;;
+    esac
+
+# Regenerate benchmark JSON snapshots and rebuild the Zensical docs pages/figures (suite: all|proximity|mst|kernels|ordered).
+bench-docs suite="all" *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    suite="$1"
+    shift
+    just bench-data "$suite" ${1+"$@"}
+    just docs
 
 # Run all Rust checks (fmt, clippy, and core unit tests).
 rust-check: rust-lint rust-test
     cargo check -p spatial_trees-core -p spatial_trees-wasm --target wasm32-unknown-unknown
 
-# Build the size-optimized WebAssembly package and report raw/gzipped sizes.
-wasm-build out="docs/assets/wasm":
-    cargo build -p spatial_trees-wasm --target wasm32-unknown-unknown --profile wasm-release
+# Build a size-optimized WebAssembly bundle (optional feature set) and report raw/gzip/brotli sizes.
+wasm-build out="docs/assets/wasm" features="full":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo build -p spatial_trees-wasm --target wasm32-unknown-unknown --profile wasm-release --no-default-features --features "{{features}}"
     mkdir -p "{{out}}"
     wasm-bindgen target/wasm32-unknown-unknown/wasm-release/spatial_trees_wasm.wasm --target web --out-dir "{{out}}"
-    python3 -c "import gzip, pathlib; p = pathlib.Path('{{out}}/spatial_trees_wasm_bg.wasm').read_bytes(); print(f'WASM _bg.wasm: {len(p)/1024:.1f} KB raw | {len(gzip.compress(p, 9))/1024:.1f} KB gzip')"
+    if command -v wasm-opt >/dev/null 2>&1; then
+        wasm-opt -Oz \
+            --enable-bulk-memory \
+            --enable-nontrapping-float-to-int \
+            --enable-sign-ext \
+            --enable-mutable-globals \
+            --enable-reference-types \
+            --enable-multivalue \
+            --strip-debug --strip-producers --dce \
+            -o "{{out}}/spatial_trees_wasm_bg.wasm" "{{out}}/spatial_trees_wasm_bg.wasm"
+    fi
+    python3 - "{{out}}" "{{features}}" <<'PY'
+    import gzip, pathlib, shutil, subprocess, sys
+    out, feats = pathlib.Path(sys.argv[1]), sys.argv[2]
+    wasm = (out / "spatial_trees_wasm_bg.wasm").read_bytes()
+    js = (out / "spatial_trees_wasm.js").read_bytes()
+    w_gz = len(gzip.compress(wasm, 9))
+    j_gz = len(gzip.compress(js, 9))
+    br_info = ""
+    if shutil.which("brotli"):
+        w_br = len(subprocess.check_output(["brotli", "-q", "11", "-c", str(out / "spatial_trees_wasm_bg.wasm")]))
+        j_br = len(subprocess.check_output(["brotli", "-q", "11", "-c", str(out / "spatial_trees_wasm.js")]))
+        br_info = f" | {(w_br + j_br)/1024:.1f} KB brotli (wasm {w_br/1024:.1f} + js {j_br/1024:.1f})"
+    print(f"[{feats}] raw={(len(wasm)+len(js))/1024:.1f} KB (wasm {len(wasm)/1024:.1f} + js {len(js)/1024:.1f}) | gzip={(w_gz+j_gz)/1024:.1f} KB (wasm {w_gz/1024:.1f} + js {j_gz/1024:.1f}){br_info}")
+    PY
+
+# Build all 8 cohesive tree-shakable WASM submodules plus the combined `all` bundle.
+# mode="docs" enables `inspect` on playground visualization tabs; mode="npm" builds lean library submodules.
+wasm-build-submodules out="docs/assets/wasm" mode="docs":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    out="{{out}}"
+    mode="{{mode}}"
+    if [ "$mode" = "docs" ]; then
+        specs=(
+            "segment-tree:segment-tree"
+            "btree:btree"
+            "kdtree:kdtree,inspect"
+            "quadtree:quadtree,inspect"
+            "kernels:kernels,inspect"
+            "metric-trees:metric-trees,inspect"
+            "wspd:wspd,inspect"
+            "mst:mst"
+            "all:full"
+        )
+    elif [ "$mode" = "npm" ]; then
+        specs=(
+            "segment-tree:segment-tree"
+            "btree:btree"
+            "kdtree:kdtree"
+            "quadtree:quadtree"
+            "kernels:kernels"
+            "metric-trees:metric-trees"
+            "wspd:wspd"
+            "mst:mst"
+            "all:full"
+        )
+    else
+        echo "Error: mode must be 'docs' or 'npm' (got '${mode}')" >&2
+        exit 1
+    fi
+    for spec in "${specs[@]}"; do
+        name="${spec%%:*}"
+        feats="${spec#*:}"
+        just wasm-build "${out}/${name}" "${feats}"
+    done
+    # Also keep top-level spatial_trees_wasm.* in sync with `all` for docs backwards compatibility.
+    if [ "$mode" = "docs" ]; then
+        cp "${out}/all"/spatial_trees_wasm* "${out}/"
+    fi
+    just wasm-sizes "$out"
+
+# Check and report raw, gzip, and brotli sizes for all built WASM submodules (pass dir="docs/assets/wasm", "packages/spatial_trees/dist", or "all").
+wasm-sizes dir="docs/assets/wasm" max_sub_kb="75" max_all_kb="215":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    python3 - "{{dir}}" "{{max_sub_kb}}" "{{max_all_kb}}" <<'PY'
+    import gzip, pathlib, shutil, subprocess, sys
+
+    target = sys.argv[1]
+    max_sub_kb = float(sys.argv[2])
+    max_all_kb = float(sys.argv[3])
+    dirs = (
+        [pathlib.Path("docs/assets/wasm"), pathlib.Path("packages/spatial_trees/dist")]
+        if target == "all"
+        else [pathlib.Path(target)]
+    )
+    names = ["segment-tree", "btree", "kdtree", "quadtree", "kernels", "metric-trees", "wspd", "mst", "all"]
+    has_br = shutil.which("brotli") is not None
+    failures: list[str] = []
+
+    for root in dirs:
+        print(f"\nWASM bundle sizes: {root} (budget: submodule <= {max_sub_kb:.0f} KB gz, all <= {max_all_kb:.0f} KB gz)")
+        hdr = f"{'Submodule':14s} | {'WASM raw':>9s} | {'WASM gz':>8s} | {'JS gz':>6s} | {'Total gz':>9s}"
+        if has_br:
+            hdr += f" | {'Total br':>9s}"
+        hdr += " | Status"
+        print(hdr)
+        print("-" * len(hdr))
+        for n in names:
+            wp = root / n / "spatial_trees_wasm_bg.wasm"
+            jp = root / n / "spatial_trees_wasm.js"
+            if not wp.exists() or not jp.exists():
+                failures.append(f"{root}/{n}: missing built artifacts")
+                miss = f"{n:14s} | {'—':>9s} | {'—':>8s} | {'—':>6s} | {'—':>9s}"
+                if has_br:
+                    miss += f" | {'—':>9s}"
+                print(miss + " | MISSING")
+                continue
+            wb, jb = wp.read_bytes(), jp.read_bytes()
+            wgz, jgz = len(gzip.compress(wb, 9)), len(gzip.compress(jb, 9))
+            tot_gz_kb = (wgz + jgz) / 1024.0
+            limit = max_all_kb if n == "all" else max_sub_kb
+            status = "OK" if tot_gz_kb <= limit else f"OVER (>{limit:.0f} KB)"
+            if tot_gz_kb > limit:
+                failures.append(f"{root}/{n}: {tot_gz_kb:.1f} KB gz > {limit:.0f} KB budget")
+            row = f"{n:14s} | {len(wb)/1024:6.1f} KB | {wgz/1024:5.1f} KB | {jgz/1024:4.1f} KB | {tot_gz_kb:6.1f} KB"
+            if has_br:
+                wbr = len(subprocess.check_output(["brotli", "-q", "11", "-c", str(wp)]))
+                jbr = len(subprocess.check_output(["brotli", "-q", "11", "-c", str(jp)]))
+                row += f" | {(wbr+jbr)/1024:6.1f} KB"
+            print(f"{row} | {status}")
+
+    if failures:
+        print("\nSize check failed:", file=sys.stderr)
+        for msg in failures:
+            print(f"  - {msg}", file=sys.stderr)
+        print("Rebuild with: just wasm-build-submodules <dir> <docs|npm>", file=sys.stderr)
+        sys.exit(1)
+    PY
 
 # Lint and format check.
 lint:
@@ -117,9 +328,9 @@ coverage:
 build *args:
     uv build "$@"
 
-# Build the docs site statically (auto-builds WASM bundle if not yet present).
+# Build the docs site statically (auto-builds WASM submodules if not yet present).
 docs:
-    @if [ ! -f docs/assets/wasm/spatial_trees_wasm_bg.wasm ]; then just wasm-build docs/assets/wasm; fi
+    @if [ ! -f docs/assets/wasm/segment-tree/spatial_trees_wasm_bg.wasm ]; then just wasm-build-submodules docs/assets/wasm docs; fi
     just probe zensical build --clean
 
 # Serve the docs with live reload (bound to all interfaces for devcontainer port forwarding).

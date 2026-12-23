@@ -1,353 +1,151 @@
 //! PyO3 bindings for generic dual-tree queries and Dual-Tree Borůvka MST.
 
-use ndarray::Array2;
-use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
-use pyo3::exceptions::PyValueError;
+use numpy::{PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
+use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use spatial_trees_core::{
     CauchyKernel, CentroidSummary, ConstantScalarModel, ConstantVectorModel, DualKernelConfig,
-    DualKernelStats, GaussianKernel, GeneralMetric, InverseDistanceKernel, InverseSquareKernel,
-    LaplaceKernel, LinearScalarModel, LinearVectorModel, LogarithmicKernel, Matern32Kernel,
-    Precomputed, QuadTree, ScalarCauchyKernel, TraversalConfig, TraversalOrder, TraversalStats,
-    dual_tree_knn, dual_tree_mst, dual_tree_mutual_reachability_mst, dual_tree_radius,
-    evaluate_dual_kernel_sum, prim_mst_coords, prim_mst_precomputed,
+    DualKernelStats, DualKernelSum, GaussianKernel, GeneralMetric, InverseDistanceKernel,
+    InverseSquareKernel, KernelSum, LaplaceKernel, LinearScalarModel, LinearVectorModel,
+    LocalModel, LogarithmicKernel, Matern32Kernel, Precomputed, QuadTree, ScalarCauchyKernel,
+    TraversalOrder, TreeError, dual_tree_knn, dual_tree_mst, dual_tree_mutual_reachability_mst,
+    dual_tree_radius, evaluate_dual_kernel_sum, prim_mst_coords, prim_mst_precomputed,
 };
 
+use crate::convert::{
+    ConfigTuple, DualKnnReturn, DualRadiusReturn, MstReturn, StatsTuple, build_config, csr_to_py,
+    extract_square_matrix, knn_to_py, mst_to_py, stats_to_tuple, to_py_err, vec2_to_pyarray,
+};
 use crate::covertree::PyCoverTree;
 use crate::greedy_tree::PyGreedyTree;
-use crate::kdtree::{PyKdTree, to_py_err};
+use crate::kdtree::PyKdTree;
 use crate::quadtree::PyQuadTree;
+use crate::split_tree::PySplitTree;
 
-type StatsTuple = (u64, u64, u64, u32);
-type DualKnnReturn<'py> = (
-    Bound<'py, PyArray2<i64>>,
-    Bound<'py, PyArray2<f64>>,
-    StatsTuple,
-);
-type DualRadiusReturn<'py> = (
-    Bound<'py, PyArray1<i64>>,
-    Bound<'py, PyArray1<i64>>,
-    Bound<'py, PyArray1<f64>>,
-    StatsTuple,
-);
-type MstReturn<'py> = (
-    Bound<'py, PyArray2<i64>>,
-    Bound<'py, PyArray1<f64>>,
-    StatsTuple,
-);
-
-type ConfigTuple = (String, bool, f64, bool);
-
-fn stats_to_tuple(s: TraversalStats) -> StatsTuple {
-    (s.base_cases, s.node_scores, s.prunes, s.rounds)
+macro_rules! dispatch_tree_pair {
+    ($q:expr, $r:expr, |$qt:ident, $rt:ident| $body:expr) => {{
+        if let (Ok(q), Ok(r)) = (
+            $q.extract::<PyRef<'_, PyKdTree>>(),
+            $r.extract::<PyRef<'_, PyKdTree>>(),
+        ) {
+            let ($qt, $rt) = (&q.inner, &r.inner);
+            $body
+        } else if let (Ok(q), Ok(r)) = (
+            $q.extract::<PyRef<'_, PyCoverTree>>(),
+            $r.extract::<PyRef<'_, PyCoverTree>>(),
+        ) {
+            let ($qt, $rt) = (&q.inner, &r.inner);
+            $body
+        } else if let (Ok(q), Ok(r)) = (
+            $q.extract::<PyRef<'_, PyQuadTree>>(),
+            $r.extract::<PyRef<'_, PyQuadTree>>(),
+        ) {
+            let ($qt, $rt) = (&q.inner, &r.inner);
+            $body
+        } else if let (Ok(q), Ok(r)) = (
+            $q.extract::<PyRef<'_, PyGreedyTree>>(),
+            $r.extract::<PyRef<'_, PyGreedyTree>>(),
+        ) {
+            let ($qt, $rt) = (&q.inner, &r.inner);
+            $body
+        } else if let (Ok(q), Ok(r)) = (
+            $q.extract::<PyRef<'_, PySplitTree>>(),
+            $r.extract::<PyRef<'_, PySplitTree>>(),
+        ) {
+            let ($qt, $rt) = (q.inner.as_ref(), r.inner.as_ref());
+            $body
+        } else {
+            return Err(PyTypeError::new_err(
+                "query_tree and ref_tree must be a matching pair of spatial trees",
+            ));
+        }
+    }};
 }
 
-fn build_config(config: ConfigTuple) -> PyResult<TraversalConfig> {
-    let (traversal, pruning, eps, exclude_self) = config;
-    let order = TraversalOrder::from_name(&traversal).map_err(to_py_err)?;
-    let cfg = TraversalConfig {
-        order,
-        pruning,
-        eps,
-        exclude_self,
-    };
-    cfg.validate().map_err(to_py_err)?;
-    Ok(cfg)
+macro_rules! dispatch_tree {
+    ($t:expr, |$tree:ident| $body:expr) => {{
+        if let Ok(t) = $t.extract::<PyRef<'_, PyKdTree>>() {
+            let $tree = &t.inner;
+            $body
+        } else if let Ok(t) = $t.extract::<PyRef<'_, PyCoverTree>>() {
+            let $tree = &t.inner;
+            $body
+        } else if let Ok(t) = $t.extract::<PyRef<'_, PyQuadTree>>() {
+            let $tree = &t.inner;
+            $body
+        } else if let Ok(t) = $t.extract::<PyRef<'_, PyGreedyTree>>() {
+            let $tree = &t.inner;
+            $body
+        } else if let Ok(t) = $t.extract::<PyRef<'_, PySplitTree>>() {
+            let $tree = t.inner.as_ref();
+            $body
+        } else {
+            return Err(PyTypeError::new_err("unsupported spatial tree type"));
+        }
+    }};
 }
 
-#[pyfunction]
-pub fn dual_kdtree_knn<'py>(
+#[pyfunction(name = "dual_tree_knn")]
+pub fn py_dual_tree_knn<'py>(
     py: Python<'py>,
-    query_tree: &PyKdTree,
-    ref_tree: &PyKdTree,
+    query_tree: &Bound<'_, PyAny>,
+    ref_tree: &Bound<'_, PyAny>,
     k: usize,
     config: ConfigTuple,
 ) -> PyResult<DualKnnReturn<'py>> {
     let cfg = build_config(config)?;
-    let (res, stats) = py
-        .allow_threads(|| dual_tree_knn(&query_tree.inner, &ref_tree.inner, k, cfg))
-        .map_err(to_py_err)?;
-    let idx_i64: Vec<i64> = res.indices.into_iter().map(i64::from).collect();
-    let idx_arr = Array2::from_shape_vec((res.num_queries, res.k), idx_i64)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    let dist_arr = Array2::from_shape_vec((res.num_queries, res.k), res.distances)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok((
-        idx_arr.into_pyarray(py),
-        dist_arr.into_pyarray(py),
-        stats_to_tuple(stats),
-    ))
+    let (res, stats) = dispatch_tree_pair!(query_tree, ref_tree, |qt, rt| {
+        py.allow_threads(|| dual_tree_knn(qt, rt, k, cfg))
+            .map_err(to_py_err)?
+    });
+    let (idx_arr, dist_arr) = knn_to_py(py, res)?;
+    Ok((idx_arr, dist_arr, stats_to_tuple(stats)))
 }
 
-#[pyfunction]
-pub fn dual_kdtree_radius<'py>(
+#[pyfunction(name = "dual_tree_radius")]
+pub fn py_dual_tree_radius<'py>(
     py: Python<'py>,
-    query_tree: &PyKdTree,
-    ref_tree: &PyKdTree,
+    query_tree: &Bound<'_, PyAny>,
+    ref_tree: &Bound<'_, PyAny>,
     radius: f64,
     config: ConfigTuple,
 ) -> PyResult<DualRadiusReturn<'py>> {
     let cfg = build_config(config)?;
-    let (csr, stats) = py
-        .allow_threads(|| dual_tree_radius(&query_tree.inner, &ref_tree.inner, radius, cfg))
-        .map_err(to_py_err)?;
-    let indptr: Vec<i64> = csr.indptr.into_iter().map(|v| v as i64).collect();
-    let indices: Vec<i64> = csr.indices.into_iter().map(i64::from).collect();
-    Ok((
-        PyArray1::from_vec(py, indptr),
-        PyArray1::from_vec(py, indices),
-        PyArray1::from_vec(py, csr.data),
-        stats_to_tuple(stats),
-    ))
+    let (csr, stats) = dispatch_tree_pair!(query_tree, ref_tree, |qt, rt| {
+        py.allow_threads(|| dual_tree_radius(qt, rt, radius, cfg))
+            .map_err(to_py_err)?
+    });
+    let (indptr, indices, data) = csr_to_py(py, csr);
+    Ok((indptr, indices, data, stats_to_tuple(stats)))
 }
 
-#[pyfunction]
-pub fn dual_kdtree_mst<'py>(
+#[pyfunction(name = "dual_tree_mst")]
+pub fn py_dual_tree_mst<'py>(
     py: Python<'py>,
-    tree: &PyKdTree,
+    tree: &Bound<'_, PyAny>,
     config: ConfigTuple,
 ) -> PyResult<MstReturn<'py>> {
     let cfg = build_config(config)?;
-    let res = py
-        .allow_threads(|| dual_tree_mst(&tree.inner, cfg))
-        .map_err(to_py_err)?;
+    let res = dispatch_tree!(tree, |t| {
+        py.allow_threads(|| dual_tree_mst(t, cfg))
+            .map_err(to_py_err)?
+    });
     mst_to_py(py, res)
 }
 
-#[pyfunction]
-pub fn dual_kdtree_mutual_reachability_mst<'py>(
+#[pyfunction(name = "dual_tree_mutual_reachability_mst")]
+pub fn py_dual_tree_mutual_reachability_mst<'py>(
     py: Python<'py>,
-    tree: &PyKdTree,
+    tree: &Bound<'_, PyAny>,
     core_distances: PyReadonlyArray1<'py, f64>,
     config: ConfigTuple,
 ) -> PyResult<MstReturn<'py>> {
     let cfg = build_config(config)?;
     let cores = core_distances.as_slice()?;
-    let res = py
-        .allow_threads(|| dual_tree_mutual_reachability_mst(&tree.inner, cores, cfg))
-        .map_err(to_py_err)?;
-    mst_to_py(py, res)
-}
-
-#[pyfunction]
-pub fn dual_covertree_knn<'py>(
-    py: Python<'py>,
-    query_tree: &PyCoverTree,
-    ref_tree: &PyCoverTree,
-    k: usize,
-    config: ConfigTuple,
-) -> PyResult<DualKnnReturn<'py>> {
-    let cfg = build_config(config)?;
-    let (res, stats) = py
-        .allow_threads(|| dual_tree_knn(&query_tree.inner, &ref_tree.inner, k, cfg))
-        .map_err(to_py_err)?;
-    let idx_i64: Vec<i64> = res.indices.into_iter().map(i64::from).collect();
-    let idx_arr = Array2::from_shape_vec((res.num_queries, res.k), idx_i64)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    let dist_arr = Array2::from_shape_vec((res.num_queries, res.k), res.distances)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok((
-        idx_arr.into_pyarray(py),
-        dist_arr.into_pyarray(py),
-        stats_to_tuple(stats),
-    ))
-}
-
-#[pyfunction]
-pub fn dual_covertree_radius<'py>(
-    py: Python<'py>,
-    query_tree: &PyCoverTree,
-    ref_tree: &PyCoverTree,
-    radius: f64,
-    config: ConfigTuple,
-) -> PyResult<DualRadiusReturn<'py>> {
-    let cfg = build_config(config)?;
-    let (csr, stats) = py
-        .allow_threads(|| dual_tree_radius(&query_tree.inner, &ref_tree.inner, radius, cfg))
-        .map_err(to_py_err)?;
-    let indptr: Vec<i64> = csr.indptr.into_iter().map(|v| v as i64).collect();
-    let indices: Vec<i64> = csr.indices.into_iter().map(i64::from).collect();
-    Ok((
-        PyArray1::from_vec(py, indptr),
-        PyArray1::from_vec(py, indices),
-        PyArray1::from_vec(py, csr.data),
-        stats_to_tuple(stats),
-    ))
-}
-
-#[pyfunction]
-pub fn dual_covertree_mst<'py>(
-    py: Python<'py>,
-    tree: &PyCoverTree,
-    config: ConfigTuple,
-) -> PyResult<MstReturn<'py>> {
-    let cfg = build_config(config)?;
-    let res = py
-        .allow_threads(|| dual_tree_mst(&tree.inner, cfg))
-        .map_err(to_py_err)?;
-    mst_to_py(py, res)
-}
-
-#[pyfunction]
-pub fn dual_covertree_mutual_reachability_mst<'py>(
-    py: Python<'py>,
-    tree: &PyCoverTree,
-    core_distances: PyReadonlyArray1<'py, f64>,
-    config: ConfigTuple,
-) -> PyResult<MstReturn<'py>> {
-    let cfg = build_config(config)?;
-    let cores = core_distances.as_slice()?;
-    let res = py
-        .allow_threads(|| dual_tree_mutual_reachability_mst(&tree.inner, cores, cfg))
-        .map_err(to_py_err)?;
-    mst_to_py(py, res)
-}
-
-#[pyfunction]
-pub fn dual_quadtree_knn<'py>(
-    py: Python<'py>,
-    query_tree: &PyQuadTree,
-    ref_tree: &PyQuadTree,
-    k: usize,
-    config: ConfigTuple,
-) -> PyResult<DualKnnReturn<'py>> {
-    let cfg = build_config(config)?;
-    let (res, stats) = py
-        .allow_threads(|| dual_tree_knn(&query_tree.inner, &ref_tree.inner, k, cfg))
-        .map_err(to_py_err)?;
-    let idx_i64: Vec<i64> = res.indices.into_iter().map(i64::from).collect();
-    let idx_arr = Array2::from_shape_vec((res.num_queries, res.k), idx_i64)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    let dist_arr = Array2::from_shape_vec((res.num_queries, res.k), res.distances)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok((
-        idx_arr.into_pyarray(py),
-        dist_arr.into_pyarray(py),
-        stats_to_tuple(stats),
-    ))
-}
-
-#[pyfunction]
-pub fn dual_quadtree_radius<'py>(
-    py: Python<'py>,
-    query_tree: &PyQuadTree,
-    ref_tree: &PyQuadTree,
-    radius: f64,
-    config: ConfigTuple,
-) -> PyResult<DualRadiusReturn<'py>> {
-    let cfg = build_config(config)?;
-    let (csr, stats) = py
-        .allow_threads(|| dual_tree_radius(&query_tree.inner, &ref_tree.inner, radius, cfg))
-        .map_err(to_py_err)?;
-    let indptr: Vec<i64> = csr.indptr.into_iter().map(|v| v as i64).collect();
-    let indices: Vec<i64> = csr.indices.into_iter().map(i64::from).collect();
-    Ok((
-        PyArray1::from_vec(py, indptr),
-        PyArray1::from_vec(py, indices),
-        PyArray1::from_vec(py, csr.data),
-        stats_to_tuple(stats),
-    ))
-}
-
-#[pyfunction]
-pub fn dual_quadtree_mst<'py>(
-    py: Python<'py>,
-    tree: &PyQuadTree,
-    config: ConfigTuple,
-) -> PyResult<MstReturn<'py>> {
-    let cfg = build_config(config)?;
-    let res = py
-        .allow_threads(|| dual_tree_mst(&tree.inner, cfg))
-        .map_err(to_py_err)?;
-    mst_to_py(py, res)
-}
-
-#[pyfunction]
-pub fn dual_quadtree_mutual_reachability_mst<'py>(
-    py: Python<'py>,
-    tree: &PyQuadTree,
-    core_distances: PyReadonlyArray1<'py, f64>,
-    config: ConfigTuple,
-) -> PyResult<MstReturn<'py>> {
-    let cfg = build_config(config)?;
-    let cores = core_distances.as_slice()?;
-    let res = py
-        .allow_threads(|| dual_tree_mutual_reachability_mst(&tree.inner, cores, cfg))
-        .map_err(to_py_err)?;
-    mst_to_py(py, res)
-}
-
-#[pyfunction]
-pub fn dual_greedytree_knn<'py>(
-    py: Python<'py>,
-    query_tree: &PyGreedyTree,
-    ref_tree: &PyGreedyTree,
-    k: usize,
-    config: ConfigTuple,
-) -> PyResult<DualKnnReturn<'py>> {
-    let cfg = build_config(config)?;
-    let (res, stats) = py
-        .allow_threads(|| dual_tree_knn(&query_tree.inner, &ref_tree.inner, k, cfg))
-        .map_err(to_py_err)?;
-    let idx_i64: Vec<i64> = res.indices.into_iter().map(i64::from).collect();
-    let idx_arr = Array2::from_shape_vec((res.num_queries, res.k), idx_i64)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    let dist_arr = Array2::from_shape_vec((res.num_queries, res.k), res.distances)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok((
-        idx_arr.into_pyarray(py),
-        dist_arr.into_pyarray(py),
-        stats_to_tuple(stats),
-    ))
-}
-
-#[pyfunction]
-pub fn dual_greedytree_radius<'py>(
-    py: Python<'py>,
-    query_tree: &PyGreedyTree,
-    ref_tree: &PyGreedyTree,
-    radius: f64,
-    config: ConfigTuple,
-) -> PyResult<DualRadiusReturn<'py>> {
-    let cfg = build_config(config)?;
-    let (csr, stats) = py
-        .allow_threads(|| dual_tree_radius(&query_tree.inner, &ref_tree.inner, radius, cfg))
-        .map_err(to_py_err)?;
-    let indptr: Vec<i64> = csr.indptr.into_iter().map(|v| v as i64).collect();
-    let indices: Vec<i64> = csr.indices.into_iter().map(i64::from).collect();
-    Ok((
-        PyArray1::from_vec(py, indptr),
-        PyArray1::from_vec(py, indices),
-        PyArray1::from_vec(py, csr.data),
-        stats_to_tuple(stats),
-    ))
-}
-
-#[pyfunction]
-pub fn dual_greedytree_mst<'py>(
-    py: Python<'py>,
-    tree: &PyGreedyTree,
-    config: ConfigTuple,
-) -> PyResult<MstReturn<'py>> {
-    let cfg = build_config(config)?;
-    let res = py
-        .allow_threads(|| dual_tree_mst(&tree.inner, cfg))
-        .map_err(to_py_err)?;
-    mst_to_py(py, res)
-}
-
-#[pyfunction]
-pub fn dual_greedytree_mutual_reachability_mst<'py>(
-    py: Python<'py>,
-    tree: &PyGreedyTree,
-    core_distances: PyReadonlyArray1<'py, f64>,
-    config: ConfigTuple,
-) -> PyResult<MstReturn<'py>> {
-    let cfg = build_config(config)?;
-    let cores = core_distances.as_slice()?;
-    let res = py
-        .allow_threads(|| dual_tree_mutual_reachability_mst(&tree.inner, cores, cfg))
-        .map_err(to_py_err)?;
+    let res = dispatch_tree!(tree, |t| {
+        py.allow_threads(|| dual_tree_mutual_reachability_mst(t, cores, cfg))
+            .map_err(to_py_err)?
+    });
     mst_to_py(py, res)
 }
 
@@ -380,14 +178,7 @@ pub fn prim_square_mst<'py>(
     py: Python<'py>,
     matrix: PyReadonlyArray2<'py, f64>,
 ) -> PyResult<MstReturn<'py>> {
-    let view = matrix.as_array();
-    let (n, m) = view.dim();
-    if n != m {
-        return Err(PyValueError::new_err(format!(
-            "precomputed distance matrix must be square, got ({n}, {m})"
-        )));
-    }
-    let flat: Vec<f64> = view.iter().copied().collect();
+    let (n, flat) = extract_square_matrix(matrix)?;
     let res = py
         .allow_threads(|| {
             let pre = Precomputed::from_square(n, &flat)?;
@@ -442,6 +233,34 @@ fn build_dual_kernel_config(theta: f64, trav: DualKernelTravTuple) -> PyResult<D
     Ok(cfg)
 }
 
+fn eval_dual_order<K, M0, M1>(
+    q_tree: &QuadTree,
+    r_tree: &QuadTree,
+    sources: &[f64],
+    kernel: &K,
+    order: u8,
+    cfg: DualKernelConfig,
+) -> Result<(Vec<K::Output>, DualKernelStats), TreeError>
+where
+    K: KernelSum<CentroidSummary>
+        + DualKernelSum<CentroidSummary, M0>
+        + DualKernelSum<CentroidSummary, M1>,
+    M0: LocalModel<Output = K::Output>,
+    M1: LocalModel<Output = K::Output>,
+{
+    match order {
+        0 => {
+            evaluate_dual_kernel_sum::<CentroidSummary, M0, _>(q_tree, r_tree, sources, kernel, cfg)
+        }
+        1 => {
+            evaluate_dual_kernel_sum::<CentroidSummary, M1, _>(q_tree, r_tree, sources, kernel, cfg)
+        }
+        _ => Err(TreeError::InvalidParameter(format!(
+            "unsupported dual-tree local order {order}; expected 0 or 1"
+        ))),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn dispatch_dual_vector_kernel(
     q_tree: &QuadTree,
@@ -451,57 +270,33 @@ fn dispatch_dual_vector_kernel(
     order: u8,
     param: f64,
     cfg: DualKernelConfig,
-) -> Result<(Vec<[f64; 2]>, DualKernelStats), spatial_trees_core::TreeError> {
-    match (kernel, order) {
-        ("inverse_square", 0) => {
-            evaluate_dual_kernel_sum::<CentroidSummary, ConstantVectorModel, _>(
-                q_tree,
-                r_tree,
-                sources,
-                &InverseSquareKernel::new(param),
-                cfg,
-            )
-        }
-        ("inverse_square", 1) => evaluate_dual_kernel_sum::<CentroidSummary, LinearVectorModel, _>(
+) -> Result<(Vec<[f64; 2]>, DualKernelStats), TreeError> {
+    match kernel {
+        "inverse_square" => eval_dual_order::<_, ConstantVectorModel, LinearVectorModel>(
             q_tree,
             r_tree,
             sources,
             &InverseSquareKernel::new(param),
+            order,
             cfg,
         ),
-        ("inverse_distance", 0) => {
-            evaluate_dual_kernel_sum::<CentroidSummary, ConstantVectorModel, _>(
-                q_tree,
-                r_tree,
-                sources,
-                &InverseDistanceKernel::new(param),
-                cfg,
-            )
-        }
-        ("inverse_distance", 1) => {
-            evaluate_dual_kernel_sum::<CentroidSummary, LinearVectorModel, _>(
-                q_tree,
-                r_tree,
-                sources,
-                &InverseDistanceKernel::new(param),
-                cfg,
-            )
-        }
-        ("cauchy", 0) => evaluate_dual_kernel_sum::<CentroidSummary, ConstantVectorModel, _>(
+        "inverse_distance" => eval_dual_order::<_, ConstantVectorModel, LinearVectorModel>(
+            q_tree,
+            r_tree,
+            sources,
+            &InverseDistanceKernel::new(param),
+            order,
+            cfg,
+        ),
+        "cauchy" => eval_dual_order::<_, ConstantVectorModel, LinearVectorModel>(
             q_tree,
             r_tree,
             sources,
             &CauchyKernel::new(param),
+            order,
             cfg,
         ),
-        ("cauchy", 1) => evaluate_dual_kernel_sum::<CentroidSummary, LinearVectorModel, _>(
-            q_tree,
-            r_tree,
-            sources,
-            &CauchyKernel::new(param),
-            cfg,
-        ),
-        _ => Err(spatial_trees_core::TreeError::InvalidParameter(format!(
+        _ => Err(TreeError::InvalidParameter(format!(
             "unsupported dual-tree vector kernel/order pair ({kernel:?}, {order})"
         ))),
     }
@@ -516,81 +311,49 @@ fn dispatch_dual_scalar_kernel(
     order: u8,
     param: f64,
     cfg: DualKernelConfig,
-) -> Result<(Vec<f64>, DualKernelStats), spatial_trees_core::TreeError> {
-    match (kernel, order) {
-        ("gaussian", 0) => evaluate_dual_kernel_sum::<CentroidSummary, ConstantScalarModel, _>(
+) -> Result<(Vec<f64>, DualKernelStats), TreeError> {
+    match kernel {
+        "gaussian" => eval_dual_order::<_, ConstantScalarModel, LinearScalarModel>(
             q_tree,
             r_tree,
             sources,
             &GaussianKernel::new(param),
+            order,
             cfg,
         ),
-        ("gaussian", 1) => evaluate_dual_kernel_sum::<CentroidSummary, LinearScalarModel, _>(
-            q_tree,
-            r_tree,
-            sources,
-            &GaussianKernel::new(param),
-            cfg,
-        ),
-        ("logarithmic", 0) => evaluate_dual_kernel_sum::<CentroidSummary, ConstantScalarModel, _>(
+        "logarithmic" => eval_dual_order::<_, ConstantScalarModel, LinearScalarModel>(
             q_tree,
             r_tree,
             sources,
             &LogarithmicKernel::new(param),
+            order,
             cfg,
         ),
-        ("logarithmic", 1) => evaluate_dual_kernel_sum::<CentroidSummary, LinearScalarModel, _>(
-            q_tree,
-            r_tree,
-            sources,
-            &LogarithmicKernel::new(param),
-            cfg,
-        ),
-        ("laplace", 0) => evaluate_dual_kernel_sum::<CentroidSummary, ConstantScalarModel, _>(
+        "laplace" => eval_dual_order::<_, ConstantScalarModel, LinearScalarModel>(
             q_tree,
             r_tree,
             sources,
             &LaplaceKernel::new(param),
+            order,
             cfg,
         ),
-        ("laplace", 1) => evaluate_dual_kernel_sum::<CentroidSummary, LinearScalarModel, _>(
-            q_tree,
-            r_tree,
-            sources,
-            &LaplaceKernel::new(param),
-            cfg,
-        ),
-        ("scalar_cauchy", 0) => {
-            evaluate_dual_kernel_sum::<CentroidSummary, ConstantScalarModel, _>(
-                q_tree,
-                r_tree,
-                sources,
-                &ScalarCauchyKernel::new(param),
-                cfg,
-            )
-        }
-        ("scalar_cauchy", 1) => evaluate_dual_kernel_sum::<CentroidSummary, LinearScalarModel, _>(
+        "scalar_cauchy" => eval_dual_order::<_, ConstantScalarModel, LinearScalarModel>(
             q_tree,
             r_tree,
             sources,
             &ScalarCauchyKernel::new(param),
+            order,
             cfg,
         ),
-        ("matern32", 0) => evaluate_dual_kernel_sum::<CentroidSummary, ConstantScalarModel, _>(
+        "matern32" => eval_dual_order::<_, ConstantScalarModel, LinearScalarModel>(
             q_tree,
             r_tree,
             sources,
             &Matern32Kernel::new(param),
+            order,
             cfg,
         ),
-        ("matern32", 1) => evaluate_dual_kernel_sum::<CentroidSummary, LinearScalarModel, _>(
-            q_tree,
-            r_tree,
-            sources,
-            &Matern32Kernel::new(param),
-            cfg,
-        ),
-        _ => Err(spatial_trees_core::TreeError::InvalidParameter(format!(
+        _ => Err(TreeError::InvalidParameter(format!(
             "unsupported dual-tree scalar kernel/order pair ({kernel:?}, {order})"
         ))),
     }
@@ -621,15 +384,10 @@ pub fn dual_quadtree_kernel_sum_vector<'py>(
             )
         })
         .map_err(to_py_err)?;
-    let m = vecs.len();
-    let mut flat = Vec::with_capacity(m * 2);
-    for [fx, fy] in vecs {
-        flat.push(fx);
-        flat.push(fy);
-    }
-    let arr =
-        Array2::from_shape_vec((m, 2), flat).map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok((arr.into_pyarray(py), dual_kernel_stats_to_tuple(stats)))
+    Ok((
+        vec2_to_pyarray(py, vecs)?,
+        dual_kernel_stats_to_tuple(stats),
+    ))
 }
 
 #[pyfunction]
@@ -660,21 +418,5 @@ pub fn dual_quadtree_kernel_sum_scalar<'py>(
     Ok((
         PyArray1::from_vec(py, vals),
         dual_kernel_stats_to_tuple(stats),
-    ))
-}
-
-fn mst_to_py<'py>(py: Python<'py>, res: spatial_trees_core::MstResult) -> PyResult<MstReturn<'py>> {
-    let n_edges = res.edges.len();
-    let mut flat = Vec::with_capacity(n_edges * 2);
-    for [u, v] in res.edges {
-        flat.push(i64::from(u));
-        flat.push(i64::from(v));
-    }
-    let edges_arr = Array2::from_shape_vec((n_edges, 2), flat)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok((
-        edges_arr.into_pyarray(py),
-        PyArray1::from_vec(py, res.weights),
-        stats_to_tuple(res.stats),
     ))
 }

@@ -1,0 +1,133 @@
+{
+  "metadata": {
+    "generated_at": "2026-12-23T18:40:43.513900+00:00",
+    "platform": "macOS-26.7.3-arm64-arm-64bit",
+    "machine": "arm64",
+    "cpu_count": 18,
+    "python": "3.12.13",
+    "spatial_trees_parallel": true
+  },
+  "one_d": [
+    {
+      "n": 5000,
+      "q": 1000,
+      "segtree_ms": 0.0372,
+      "numpy_sum_ms": 0.3315,
+      "ivtree_ms": 0.3073,
+      "numpy_stab_ms": 3.9564,
+      "btree_scan_ms": 0.3802,
+      "btree_count_ms": 0.732,
+      "bisect_count_ms": 0.6157
+    },
+    {
+      "n": 20000,
+      "q": 1000,
+      "segtree_ms": 0.0457,
+      "numpy_sum_ms": 0.4666,
+      "ivtree_ms": 1.2419,
+      "numpy_stab_ms": 12.2375,
+      "btree_scan_ms": 1.0139,
+      "btree_count_ms": 0.7731,
+      "bisect_count_ms": 0.7219
+    },
+    {
+      "n": 100000,
+      "q": 1000,
+      "segtree_ms": 0.0623,
+      "numpy_sum_ms": 1.2634,
+      "ivtree_ms": 6.7495,
+      "numpy_stab_ms": 55.918,
+      "btree_scan_ms": 5.4075,
+      "btree_count_ms": 0.8521,
+      "bisect_count_ms": 0.7986
+    }
+  ],
+  "box_2d": [
+    {
+      "n": 5000,
+      "n_boxes": 200,
+      "spatial_btree_ms": 0.1954,
+      "quadtree_ms": 0.4235,
+      "kdtree_ms": 0.5582,
+      "numpy_mask_ms": 9.0832
+    },
+    {
+      "n": 20000,
+      "n_boxes": 200,
+      "spatial_btree_ms": 0.3817,
+      "quadtree_ms": 0.5147,
+      "kdtree_ms": 0.7161,
+      "numpy_mask_ms": 35.2178
+    },
+    {
+      "n": 100000,
+      "n_boxes": 200,
+      "spatial_btree_ms": 1.1028,
+      "quadtree_ms": 1.0953,
+      "kdtree_ms": 1.3455,
+      "numpy_mask_ms": 172.3707
+    }
+  ],
+  "py_ecosystem": [
+    {
+      "n": 5000,
+      "q": 1000,
+      "iv_build_st_ms": 0.4503,
+      "iv_build_py_ms": 11.705,
+      "iv_stab_st_ms": 0.391,
+      "iv_stab_py_ms": 12.974,
+      "bt_scan_st_ms": 0.4156,
+      "bt_scan_sl_ms": 1.2105
+    },
+    {
+      "n": 20000,
+      "q": 1000,
+      "iv_build_st_ms": 1.8768,
+      "iv_build_py_ms": 59.952,
+      "iv_stab_st_ms": 1.2204,
+      "iv_stab_py_ms": 50.2366,
+      "bt_scan_st_ms": 1.0554,
+      "bt_scan_sl_ms": 3.5497
+    },
+    {
+      "n": 100000,
+      "q": 1000,
+      "iv_build_st_ms": 9.5846,
+      "iv_build_py_ms": 370.8632,
+      "iv_stab_st_ms": 6.8996,
+      "iv_stab_py_ms": 272.7275,
+      "bt_scan_st_ms": 5.5879,
+      "bt_scan_sl_ms": 14.0342
+    }
+  ],
+  "rust_box": [
+    {
+      "key": "rstar",
+      "label": "rstar 0.12 (RTree::bulk_load)",
+      "domain": "Continuous f64",
+      "build_ms": 2.11,
+      "query_ms": 0.68
+    },
+    {
+      "key": "kdtree",
+      "label": "spatial_trees::KdTree",
+      "domain": "Continuous f64",
+      "build_ms": 1.38,
+      "query_ms": 0.92
+    },
+    {
+      "key": "quadtree",
+      "label": "spatial_trees::QuadTree",
+      "domain": "Continuous f64",
+      "build_ms": 1.45,
+      "query_ms": 1.06
+    },
+    {
+      "key": "quadtree_rs",
+      "label": "quadtree_rs 0.1 (Quadtree)",
+      "domain": "Discrete u64 grid",
+      "build_ms": 34.57,
+      "query_ms": 13.55
+    }
+  ]
+}

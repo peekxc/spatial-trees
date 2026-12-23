@@ -2,33 +2,20 @@
 
 from __future__ import annotations
 
-import math
 from typing import Literal
 
 from numpy.typing import ArrayLike
 
 from ._core import (
-    dual_covertree_knn,
-    dual_covertree_radius,
-    dual_greedytree_knn,
-    dual_greedytree_radius,
-    dual_kdtree_knn,
-    dual_kdtree_radius,
     dual_quadtree_kernel_sum_scalar,
     dual_quadtree_kernel_sum_vector,
-    dual_quadtree_knn,
-    dual_quadtree_radius,
+    dual_tree_knn,
+    dual_tree_radius,
 )
 from .covertree import CoverTree
 from .greedy_tree import GreedyTree
 from .kdtree import KdTree
-from .quadtree import (
-    KernelSpec,
-    QuadTree,
-    _normalize_weights,
-    _resolve_kernel,
-    _validate_nonneg,
-)
+from .quadtree import KernelSpec, QuadTree, _normalize_weights, _resolve_kernel
 from .split_tree import SplitTree
 from .types import (
     DualKernelResult,
@@ -37,12 +24,10 @@ from .types import (
     TraversalOrderName,
     TraversalStats,
 )
-from .utility import ensure
+from .utility import ensure, validate_nonneg_finite, validate_radius, validate_traversal
 
 type SpatialTree = KdTree | CoverTree | GreedyTree | SplitTree | QuadTree
 type LocalOrder = Literal[0, 1]
-
-_VALID_TRAVERSALS = frozenset({"dfs", "best_first", "bfs"})
 
 
 def _validate_tree_pair(query_tree: SpatialTree, target: SpatialTree) -> None:
@@ -65,11 +50,6 @@ def _validate_tree_pair(query_tree: SpatialTree, target: SpatialTree) -> None:
             query_tree is target,
             "precomputed trees only support monochromatic dual-tree queries",
         )
-
-
-def _validate_traversal(traversal: str) -> None:
-    msg = f"traversal must be 'dfs', 'best_first', or 'bfs', got {traversal!r}"
-    ensure(traversal in _VALID_TRAVERSALS, msg)
 
 
 def dual_knn(
@@ -109,25 +89,13 @@ def dual_knn(
           Isbell, C. L. (2013). *Tree-independent dual-tree algorithms*. ICML.
     """
     ensure(k >= 0, f"k must be non-negative, got {k}")
-    eps_f = float(eps)
-    eps_ok = math.isfinite(eps_f) and eps_f >= 0.0
-    ensure(eps_ok, f"eps must be finite and non-negative, got {eps}")
-    _validate_traversal(traversal)
+    eps_f = validate_nonneg_finite(eps, "eps")
+    validate_traversal(traversal)
     target = query_tree if ref_tree is None else ref_tree
     _validate_tree_pair(query_tree, target)
 
     cfg = (traversal, pruning, eps_f, exclude_self)
-    if isinstance(query_tree, KdTree) and isinstance(target, KdTree):
-        indices, distances, raw_stats = dual_kdtree_knn(query_tree._core, target._core, k, cfg)
-    elif isinstance(query_tree, QuadTree) and isinstance(target, QuadTree):
-        indices, distances, raw_stats = dual_quadtree_knn(query_tree._core, target._core, k, cfg)
-    elif isinstance(query_tree, GreedyTree) and isinstance(target, GreedyTree):
-        indices, distances, raw_stats = dual_greedytree_knn(query_tree._core, target._core, k, cfg)
-    elif isinstance(query_tree, SplitTree) and isinstance(target, SplitTree):
-        indices, distances, raw_stats = query_tree._core.dual_knn(target._core, k, cfg)
-    else:
-        assert isinstance(query_tree, CoverTree) and isinstance(target, CoverTree)
-        indices, distances, raw_stats = dual_covertree_knn(query_tree._core, target._core, k, cfg)
+    indices, distances, raw_stats = dual_tree_knn(query_tree._core, target._core, k, cfg)
     return KnnResult(
         indices=indices,
         distances=distances,
@@ -161,33 +129,13 @@ def dual_radius_graph(
     Returns:
         [RadiusGraph][spatial_trees.types.RadiusGraph] with populated traversal diagnostics.
     """
-    r = float(radius)
-    rad_ok = (not math.isnan(r)) and r >= 0.0
-    ensure(rad_ok, f"radius must be non-negative and non-NaN, got {radius}")
-    _validate_traversal(traversal)
+    r = validate_radius(radius)
+    validate_traversal(traversal)
     target = query_tree if ref_tree is None else ref_tree
     _validate_tree_pair(query_tree, target)
 
     cfg = (traversal, pruning, 0.0, exclude_self)
-    if isinstance(query_tree, KdTree) and isinstance(target, KdTree):
-        indptr, indices, data, raw_stats = dual_kdtree_radius(
-            query_tree._core, target._core, r, cfg
-        )
-    elif isinstance(query_tree, QuadTree) and isinstance(target, QuadTree):
-        indptr, indices, data, raw_stats = dual_quadtree_radius(
-            query_tree._core, target._core, r, cfg
-        )
-    elif isinstance(query_tree, GreedyTree) and isinstance(target, GreedyTree):
-        indptr, indices, data, raw_stats = dual_greedytree_radius(
-            query_tree._core, target._core, r, cfg
-        )
-    elif isinstance(query_tree, SplitTree) and isinstance(target, SplitTree):
-        indptr, indices, data, raw_stats = query_tree._core.dual_radius(target._core, r, cfg)
-    else:
-        assert isinstance(query_tree, CoverTree) and isinstance(target, CoverTree)
-        indptr, indices, data, raw_stats = dual_covertree_radius(
-            query_tree._core, target._core, r, cfg
-        )
+    indptr, indices, data, raw_stats = dual_tree_radius(query_tree._core, target._core, r, cfg)
     pts = query_tree.structure().points if ref_tree is None and query_tree.dim == 2 else None
     return RadiusGraph(
         indptr=indptr,
@@ -254,10 +202,10 @@ def dual_kernel_sum(
     ensure(isinstance(query_tree, QuadTree), "query_tree must be a QuadTree")
     target = query_tree if ref_tree is None else ref_tree
     ensure(isinstance(target, QuadTree), "ref_tree must be a QuadTree")
-    th = _validate_nonneg(theta, "theta")
+    th = validate_nonneg_finite(theta, "theta")
     ensure(order in (0, 1), f"order must be 0 or 1, got {order!r}")
     ensure(m2p_threshold >= 0, f"m2p_threshold must be non-negative, got {m2p_threshold}")
-    _validate_traversal(traversal)
+    validate_traversal(traversal)
     kernel_name, is_vec, param = _resolve_kernel(kernel, eps, bandwidth)
 
     src = target.weights if weights is None else _normalize_weights(weights, target.n_points)

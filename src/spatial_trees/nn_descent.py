@@ -13,8 +13,9 @@ from .types import (
     NNDescentStructure,
     RadiusGraph,
     as_points,
+    as_precomputed_distances,
 )
-from .utility import ensure, infer_condensed_size
+from .utility import ensure, validate_nonneg_finite
 
 
 def _validate_nn_params(
@@ -98,20 +99,18 @@ class NNDescent:
         )
         pts = as_points(points, name="points")
         canonical, order = normalize_cover_metric(metric, p=p)
-        self._core = _CoreNNDescent(
-            pts,
-            n_neighbors=n_neighbors,
-            metric=canonical,
-            p=order,
-            n_trees=n_trees,
-            leaf_size=leaf_size,
-            max_candidates=max_candidates,
-            max_iters=max_iters,
-            delta=delta,
-            pruning_degree_multiplier=pruning_degree_multiplier,
-            diversify_prob=diversify_prob,
-            seed=seed,
+        cfg = (
+            n_neighbors,
+            n_trees,
+            leaf_size,
+            max_candidates,
+            max_iters,
+            delta,
+            pruning_degree_multiplier,
+            diversify_prob,
+            seed,
         )
+        self._core = _CoreNNDescent(pts, cfg, metric=canonical, p=order)
 
     @classmethod
     def _from_core(cls, core: _CoreNNDescent) -> NNDescent:
@@ -156,36 +155,22 @@ class NNDescent:
             diversify_prob=diversify_prob,
             seed=seed,
         )
-        arr = np.ascontiguousarray(np.asarray(distances, dtype=np.float64))
-        finite_ok = bool(np.all(np.isfinite(arr)) and np.all(arr >= 0.0))
-        ensure(finite_ok, "precomputed distances must be finite and non-negative")
-        if arr.ndim == 2:
-            ensure(arr.shape[0] == arr.shape[1], f"distance matrix must be square, got {arr.shape}")
-            core = _CoreNNDescent.from_precomputed_square(
-                arr,
-                n_neighbors=n_neighbors,
-                max_candidates=max_candidates,
-                max_iters=max_iters,
-                delta=delta,
-                pruning_degree_multiplier=pruning_degree_multiplier,
-                diversify_prob=diversify_prob,
-                seed=seed,
-            )
-            return cls._from_core(core)
-
-        ensure(arr.ndim == 1, f"precomputed distances must be 1D or 2D, got {arr.ndim}D")
-        n = infer_condensed_size(int(arr.shape[0])) if n_points is None else n_points
-        ensure(n >= 0, f"n_points must be non-negative, got {n}")
-        core = _CoreNNDescent.from_precomputed_condensed(
-            n,
-            arr,
-            n_neighbors=n_neighbors,
-            max_candidates=max_candidates,
-            max_iters=max_iters,
-            delta=delta,
-            pruning_degree_multiplier=pruning_degree_multiplier,
-            diversify_prob=diversify_prob,
-            seed=seed,
+        arr, n = as_precomputed_distances(distances, n_points=n_points)
+        cfg = (
+            n_neighbors,
+            0,
+            None,
+            max_candidates,
+            max_iters,
+            delta,
+            pruning_degree_multiplier,
+            diversify_prob,
+            seed,
+        )
+        core = (
+            _CoreNNDescent.from_precomputed_square(arr, cfg)
+            if n is None
+            else _CoreNNDescent.from_precomputed_condensed(n, arr, cfg)
         )
         return cls._from_core(core)
 
@@ -254,43 +239,18 @@ class NNDescent:
             [KnnResult][spatial_trees.types.KnnResult] of shape ``(m, min(k, n))``.
         """
         ensure(k >= 0, f"k must be non-negative, got {k}")
-        eps_ok = bool(np.isfinite(epsilon) and epsilon >= 0.0)
-        ensure(eps_ok, f"epsilon must be finite >= 0, got {epsilon}")
+        eps_f = validate_nonneg_finite(epsilon, "epsilon")
         q_arr = np.asarray(queries, dtype=np.float64)
         if q_arr.ndim == 1:
             q_arr = q_arr.reshape(1, -1)
-        q_pts = as_points(q_arr, name="queries")
-        ensure(
-            q_pts.shape[1] == self.dim,
-            f"queries dimension {q_pts.shape[1]} does not match index dimension {self.dim}",
-        )
-        indices, distances = self._core.query_knn(q_pts, k, epsilon)
+        q_pts = as_points(q_arr, name="queries", dim=self.dim)
+        indices, distances = self._core.query_knn(q_pts, k, eps_f)
         return KnnResult(indices=indices, distances=distances)
 
     def structure(self) -> NNDescentStructure:
         """Export a read-only structural snapshot for inspection and visualization."""
-        (
-            n_points,
-            dim,
-            k,
-            metric,
-            nbr_idx,
-            nbr_dist,
-            search_deg,
-            raw_stats,
-            pts_2d,
-        ) = self._core.structure()
-        return NNDescentStructure(
-            n_points=n_points,
-            dim=dim,
-            k=k,
-            metric=metric,
-            neighbor_indices=nbr_idx,
-            neighbor_distances=nbr_dist,
-            search_degrees=search_deg,
-            stats=NNDescentStats(*raw_stats),
-            points=pts_2d,
-        )
+        s = self._core.structure()
+        return NNDescentStructure(*s[:7], NNDescentStats(*s[7]), s[8])
 
 
 def nn_descent(

@@ -2,7 +2,13 @@
 
 --8<-- "docs/_includes/attribution.html"
 
-Exact and approximate proximity benchmarks emphasizing `spatial-trees`'s primary workloads—2D/3D and low-dimensional Euclidean clouds ($d \le 6$), low-intrinsic manifolds, non-$L_p$ metric spaces, fixed-radius queries, Rayon multi-threading, and `memray` memory footprints. Every exact timing verifies neighbor indices and distances (`atol=1e-10`) against reference baselines[^env].
+<p class="mt-page-badges">
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/benches/kdtree_bench.rs" title="Rust module spatial_trees_core proximity benches"><span class="mt-badge-key">rust</span><span class="mt-badge-val">kdtree·cover·greedy·nnd</span></a>
+  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/kdtree (35.1 KB gz)"><span class="mt-badge-key">wasm/kdtree</span><span class="mt-badge-val">35.1 KB gz</span></a>
+  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/metric-trees (59.5 KB gz)"><span class="mt-badge-key">wasm/metric-trees</span><span class="mt-badge-val">59.5 KB gz</span></a>
+</p>
+
+This page benchmarks the proximity indices in `spatial-trees` against standard Python and Rust peers, grouping methods that share the same geometric assumptions so every comparison is direct. Every exact run verifies returned indices and distances against a brute-force reference (`atol=1e-10`) before timings are recorded, and you can expand **Data table** beneath any chart for exact latencies and build costs[^env].
 
 ```python exec="on" html="1" session="prox"
 # markdown-exec: hide
@@ -15,166 +21,74 @@ importlib.reload(_bc)
 importlib.reload(_pv)
 
 from docs._prox_views import (
-    render_anisotropic_primary,
     render_approx_tab,
-    render_euclid_deep_dive,
     render_euclid_primary,
-    render_layout_leaf_primary,
-    render_memory_bars,
     render_memory_primary,
     render_non_lp_primary,
-    render_overview_kpis,
     render_radius_primary,
-    render_rust_crates_bar,
-    render_rust_crates_table,
+    render_rust_crates_primary,
     render_threading_primary,
+    render_torus_primary,
 )
-
-print(render_overview_kpis())
 ```
 
-## Exact $k$-NN by dataset
+## Euclidean $k$-NN
 
-Each tab shows a one-line takeaway, a compact single-threaded (`1T`, `float64`, $k = 10$) table with hover tooltips for build time and IQR, and one primary scaling plot. Higher ambient dimensions ($d = 8 \dots 16$) and build-vs-query breakdowns sit in collapsed drawers below each primary view.
+For Euclidean point clouds, axis-aligned trees partition space directly along coordinates and stay fast into moderate dimensions before exact $O(n^2)$ scans catch up. The plots below compare [KdTree][spatial_trees.kdtree.KdTree] and [QuadTree][spatial_trees.quadtree.QuadTree] against `pykdtree`, `scipy.cKDTree`, `sklearn.KDTree`, and fused `PyKeOps` scans[^jit] on 10,000 points across dimensions $d = 2$ to $16$ (512 queries, $k = 10$, single-threaded).
 
-=== "Clustered ($d \le 6$)"
-
-    ```python exec="on" html="1" session="prox"
-    # markdown-exec: hide
-    print(
-        render_euclid_primary(
-            "exact_clustered",
-            "Clustered Gaussian Mixture (d ≤ 6)",
-            "In 2D–6D clustered data (12 Gaussian centers, σ=0.8), <code>QuadTree</code> "
-            "(2D) and <code>KdTree</code> stay within ~1.2–1.5× of <code>scipy.cKDTree</code> "
-            "single-threaded while pulling ahead in parallel and radius queries.",
-            dims=(2, 3, 4, 6),
-        )
-    )
-    ```
-
-    ??? info "Higher ambient dimensions ($d = 8, 12, 16$) & build-time breakdown"
-        ```python exec="on" html="1" session="prox"
-        # markdown-exec: hide
-        print(
-            render_euclid_deep_dive(
-                "exact_clustered",
-                "Clustered Gaussian Mixture",
-                high_dims=(8, 12, 16),
-                stack_dim=6,
-            )
-        )
-        ```
-
-=== "Uniform ($d \le 6$)"
+=== "Clustered"
 
     ```python exec="on" html="1" session="prox"
     # markdown-exec: hide
-    print(
-        render_euclid_primary(
-            "exact_uniform",
-            "Uniform Hypercube (d ≤ 6)",
-            "Uniform data in [-1, 1]<sup>d</sup> is the hardest exact regime: "
-            "<code>QuadTree</code> leads <code>scipy.cKDTree</code> in 2D, while "
-            "<code>KdTree</code> tracks <code>scipy</code> closely up to d=6 and overtakes at d≥8.",
-            dims=(2, 3, 4, 6),
-        )
-    )
+    print(render_euclid_primary("exact_clustered", "Clustered Gaussian Mixture"))
     ```
 
-    ??? info "Higher ambient dimensions ($d = 8, 12, 16$) & build-time breakdown"
-        ```python exec="on" html="1" session="prox"
-        # markdown-exec: hide
-        print(
-            render_euclid_deep_dive(
-                "exact_uniform",
-                "Uniform Hypercube",
-                high_dims=(8, 12, 16),
-                stack_dim=6,
-            )
-        )
-        ```
-
-=== "2D Torus ($\mathbb{R}^{20 \dots 100}$)"
+=== "Uniform"
 
     ```python exec="on" html="1" session="prox"
     # markdown-exec: hide
-    print(
-        render_euclid_primary(
-            "exact_torus",
-            "Embedded 2D Torus (intrinsic d_D = 2)",
-            "On a rotated 2D torus in ℝ<sup>d</sup>, <code>GreedyTree</code> rises only 1.6× "
-            "from d=20 to d=100 and finishes fastest overall at d=100 (1.97 ms), while "
-            "axis-aligned trees degrade ~8×.",
-            dims=(20, 40, 64, 100),
-            chart_keys=(
-                "greedytree",
-                "covertree",
-                "kdtree",
-                "pykdtree",
-                "scipy_ckdtree",
-                "sklearn_balltree",
-            ),
-            x_title="Ambient dimension d (intrinsic dim = 2)",
-        )
-    )
+    print(render_euclid_primary("exact_uniform", "Uniform Hypercube"))
     ```
 
-    ??? info "Build + query breakdown at $d = 100$"
-        ```python exec="on" html="1" session="prox"
-        # markdown-exec: hide
-        print(
-            render_euclid_deep_dive(
-                "exact_torus",
-                "Embedded 2D Torus",
-                high_dims=(),
-                stack_dim=100,
-            )
-        )
-        ```
+## Metric spaces & manifolds
 
-=== "Non-$L_p$ Metrics"
+When distances are spherical, angular, or statistical, coordinate-splitting trees like k-d trees no longer apply, so you can use [CoverTree][spatial_trees.covertree.CoverTree] or [GreedyTree][spatial_trees.greedy_tree.GreedyTree] instead. Because both structures prune solely with metric balls and the triangle inequality, they also adapt to low-dimensional manifolds embedded in high ambient dimensions where axis-aligned splits degrade. Across the non-$L_p$ spaces below ($n = 4{,}000$, $m = 256$, $k = 10$), `CoverTree` builds 2–50× faster than `GreedyTree`, and `sklearn.BallTree` is included in the data table for the two metrics it supports (`haversine` and `canberra`).
+
+=== "Non-$L_p$ metrics"
 
     ```python exec="on" html="1" session="prox"
     # markdown-exec: hide
     print(render_non_lp_primary())
     ```
 
-=== "Anisotropic ($d = 4, 8$)"
+=== "2D torus in $\mathbb{R}^{20 \dots 100}$"
 
     ```python exec="on" html="1" session="prox"
     # markdown-exec: hide
-    print(render_anisotropic_primary())
+    print(render_torus_primary())
     ```
 
-## Radius & parallel scaling
+## Radius search & multi-threading
 
-Fixed-radius queries return contiguous CSR arrays (or $O(1)$ subtree counts via `count_radius`), while multi-threaded benchmarks isolate `1T` against all-core execution (`--features parallel`, OpenMP, `workers=-1`) in separate subprocesses.
+Beyond fixed-$k$ queries, many spatial workflows ask for all neighbors within a distance threshold or dispatch large query batches across multiple CPU cores. Fixed-radius queries in `spatial-trees` return sorted CSR arrays (while `count_radius` skips neighbor allocation altogether), and enabling `--features parallel` activates Rayon multi-threading on batches above 256 queries[^rayon].
 
-=== "Fixed-Radius ($d = 2, 3, 6$)"
+=== "Fixed-radius (1T)"
 
     ```python exec="on" html="1" session="prox"
     # markdown-exec: hide
     print(render_radius_primary())
     ```
 
-=== "1T vs. Multi-Threaded"
+=== "Multi-threaded (1T → MT)"
 
     ```python exec="on" html="1" session="prox"
     # markdown-exec: hide
     print(render_threading_primary())
     ```
 
-=== "Layout & Leaf Size (3D)"
+## Memory footprint
 
-    ```python exec="on" html="1" session="prox"
-    # markdown-exec: hide
-    print(render_layout_leaf_primary())
-    ```
-
-## Memory footprint (`memray`)
-
-Each index is constructed in a fresh subprocess wrapped by `memray.Tracker` after pre-allocating the raw `float64` coordinate array. Hover any cell for bytes per point, peak-to-retained ratio, and uninstrumented build latency.
+To show how index memory trades off against search speed, each structure is constructed inside `memray.Tracker` after the `float64` input array is allocated, reporting peak build memory (excluding the input array) alongside single-threaded query latency. By default, `KdTree` copies coordinates into leaf order for contiguous scans; passing `copy_data=False` borrows the caller's array instead. In 16D, exact Clarkson construction in `GreedyTree` builds a temporary neighbor graph that peaks near 85 MB, which you can avoid with `approx > 1.0` or `method="gonzalez"`.
 
 === "2D ($n = 50{,}000$)"
 
@@ -183,25 +97,6 @@ Each index is constructed in a fresh subprocess wrapped by `memray.Tracker` afte
     print(render_memory_primary("2d_50k"))
     ```
 
-    ??? info "Retained vs. peak build heap bar chart"
-        ```python exec="on" html="1" session="prox"
-        # markdown-exec: hide
-        print(render_memory_bars("2d_50k"))
-        ```
-
-=== "3D ($n = 50{,}000$)"
-
-    ```python exec="on" html="1" session="prox"
-    # markdown-exec: hide
-    print(render_memory_primary("3d_50k"))
-    ```
-
-    ??? info "Retained vs. peak build heap bar chart"
-        ```python exec="on" html="1" session="prox"
-        # markdown-exec: hide
-        print(render_memory_bars("3d_50k"))
-        ```
-
 === "16D ($n = 20{,}000$)"
 
     ```python exec="on" html="1" session="prox"
@@ -209,15 +104,9 @@ Each index is constructed in a fresh subprocess wrapped by `memray.Tracker` afte
     print(render_memory_primary("16d_20k"))
     ```
 
-    ??? info "Retained vs. peak build heap bar chart"
-        ```python exec="on" html="1" session="prox"
-        # markdown-exec: hide
-        print(render_memory_bars("16d_20k"))
-        ```
-
 ## High-dimensional approximate search
 
-In higher ambient dimensions where exact pruning slows down, [NNDescent][spatial_trees.nn_descent.NNDescent] trades controllable recall for fast graph beam search without JIT warm-up ($n = 10{,}000$, $m = 512$, $k = 10$, 24 clusters with $\sigma = 1.2$, `1T`).
+In higher dimensions where exact spatial trees approach linear scans, approximate neighbor graphs trade a small amount of recall for substantially faster queries. The curves below trace Recall@10 against query latency on 10,000 clustered points ($m = 512$, $k = 10$, single-threaded), with exact `KdTree` drawn as a dashed reference line. Because `pynndescent` is timed after Numba JIT compilation[^jit] and uses roughly 4.4× more peak heap in 16D, [NNDescent][spatial_trees.nn_descent.NNDescent] offers an alternative with zero JIT warm-up and native Rust and WebAssembly portability.
 
 === "$d = 32$"
 
@@ -233,48 +122,32 @@ In higher ambient dimensions where exact pruning slows down, [NNDescent][spatial
     print(render_approx_tab(64))
     ```
 
-??? info "Higher dimension ($d = 128$)"
+=== "$d = 128$"
+
     ```python exec="on" html="1" session="prox"
     # markdown-exec: hide
     print(render_approx_tab(128))
     ```
 
-## Rust crate comparison
+## Pure-Rust crates
 
-Pure-Rust exact $k$-NN ($n = 10{,}000$ uniform, $m = 512$, $k = 10$, `1T`, `float64`). `kiddo` specializes dimensionality at compile time (`const D`) for faster builds, while dynamic-dimension `spatial_trees::KdTree` matches `rstar` in 2D and leads query latency at $d = 8$.
+If you are calling `spatial_trees-core` directly from Rust without Python bindings, you can compare it against native Rust spatial crates on 10,000 uniform points ($m = 512$, $k = 10$, single-threaded, `float64`). Note that `kiddo` fixes dimensionality at compile time via a const generic (`const D`), whereas `spatial_trees::KdTree` and `rstar` accept dynamic dimensions at runtime.
 
 ```python exec="on" html="1" session="prox"
 # markdown-exec: hide
-print(render_rust_crates_table())
+print(render_rust_crates_primary())
 ```
 
-??? info "Build + query breakdown at $d = 8$"
-    ```python exec="on" html="1" session="prox"
-    # markdown-exec: hide
-    print(render_rust_crates_bar())
-    ```
-
-## Experimental design & caveats
-
-Key limitations and trade-offs to keep in mind when reading these measurements:
-
-- **Where external libraries win:** `pykdtree` uses an unrolled C + OpenMP Euclidean-only kernel and leads raw single-threaded low-$d$ $k$-NN; `kiddo` leverages compile-time `const D` arrays for 4–5× faster Rust builds; `sklearn.BallTree` is faster than `CoverTree` and `GreedyTree` on low-$d$ `haversine` and `canberra`; `pynndescent` leads raw query speed at ~90–96% recall after Numba JIT compilation; at $n > 10^6$ in high dimensions, dedicated SIMD/GPU ANN libraries (`faiss`, `hnswlib`) will outperform general-purpose trees.
-- **Coordinate ownership vs. retained heap:** `spatial-trees` stores an internal permuted `float64` coordinate copy for contiguous leaf scans (which appears in `memray` retained bytes), whereas `scipy.cKDTree` and `pykdtree` borrow the caller's input buffer without copying.
-- **Rayon batch threshold:** Parallel dispatch (`--features parallel`) activates only when a query batch exceeds `PAR_THRESHOLD = 256`; smaller batches run single-threaded to avoid thread-pool synchronization overhead.
-- **JIT warm-up exclusions:** Both `PyKeOps` (C++ compilation) and `pynndescent` (Numba LLVM JIT) incur multi-second first-call overhead excluded by warm-up passes, and `pynndescent`'s JIT runs before entering `memray.Tracker` so compiler tables are not billed to index memory.
-- **Synthetic vs. real data:** Gaussian clusters, uniform cubes, anisotropic tails, and rotated tori isolate specific geometric phenomena cleanly; real embeddings often combine hubs, outliers, and varying local intrinsic dimension, so benchmark on your target distribution.
-
-??? info "Matched hyperparameters & measurement protocol"
+??? info "Benchmark setup & reproduction"
     | Parameter | Setting | Rationale |
     |---|---|---|
     | Precision | `float64` everywhere | Avoids `float32` bandwidth skew; enables `atol=1e-10` verification |
-    | Leaf / index defaults | `leaf_size=16`, `base=1.3`, `n_neighbors=15` | Matches library defaults without per-dataset hand-tuning |
-    | Query distribution | Shared centers / QR basis for reference and queries | Prevents out-of-distribution distortion in radius and ANN recall |
+    | Index defaults | `leaf_size=16`, `base=1.3`, `n_neighbors=15` | Library defaults without per-dataset tuning |
+    | Query sampling | Shared centers / QR basis for reference and queries | Prevents out-of-distribution distortion in radius and ANN recall |
     | Timing | 1 warm-up + 5 reps (3 for slow high-$d$), median + IQR | Dampens OS scheduling jitter (hover cells for IQR) |
-    | Thread & heap isolation | Separate subprocesses (`RAYON/OMP=1` vs. all cores; `memray`) | Avoids cross-run thread-pool or allocator free-list bleed |
+    | Isolation | Separate subprocesses (`RAYON/OMP=1` vs. all cores; `memray`) | Prevents thread-pool or allocator free-list bleed |
 
-??? info "Reproducing these results"
-    All tables and plots render directly from `benchmarks/results/proximity.json`. Regenerate the full verified dataset with:
+    Regenerate `benchmarks/results/proximity.json`:
 
     ```bash
     uv run --no-project --refresh-package spatial-trees \
@@ -284,4 +157,6 @@ Key limitations and trade-offs to keep in mind when reading these measurements:
         python benchmarks/bench_proximity.py
     ```
 
-[^env]: Measured on Apple Silicon (macOS arm64, 18 logical cores), Python 3.12, Rust `--release`, `float64`; single-threaded (`1T`) unless marked `MT`.
+[^env]: Measured on Apple Silicon (macOS arm64, 18 logical cores), Python 3.12, Rust `--release`, `float64`; single-threaded (`1T`) unless marked `MT`. Synthetic clouds isolate individual geometric regimes cleanly, though real embeddings often mix hubs and varying local dimension.
+[^jit]: `PyKeOps` (C++ compilation) and `pynndescent` (Numba LLVM JIT) incur multi-second first-call compilation that is excluded by warm-up passes; `pynndescent` JIT also runs before `memray.Tracker` starts.
+[^rayon]: Multi-threaded query dispatch activates only above `PAR_THRESHOLD = 256` query rows so small batches incur no thread-pool synchronization cost.

@@ -806,7 +806,7 @@ def _bench_approx_1t() -> list[dict[str, Any]]:
 
 
 def _memray_worker(regime: str, lib: str) -> dict[str, Any]:
-    """Measure isolated retained heap, peak build heap (memray), and query time."""
+    """Measure isolated peak build heap excluding pre-allocated input (memray) and query time."""
     import memray
 
     specs = {
@@ -822,6 +822,10 @@ def _memray_worker(regime: str, lib: str) -> dict[str, Any]:
     builder_map: dict[str, tuple[Callable[[], Any], Callable[[Any], Any]]] = {
         "kdtree": (
             lambda: KdTree(pts, leaf_size=16, layout="veb"),
+            lambda t: t.query_knn(qs, k=k),
+        ),
+        "kdtree_borrow": (
+            lambda: KdTree(pts, leaf_size=16, layout="veb", copy_data=False),
             lambda t: t.query_knn(qs, k=k),
         ),
         "splittree": (
@@ -896,11 +900,9 @@ def _memray_worker(regime: str, lib: str) -> dict[str, Any]:
 
         q_stats = _time_stats(lambda obj=idx_obj: query_fn(obj), reps=3)
         rss_after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        # Keep idx_obj alive until after reader inspects retained allocations.
         with memray.FileReader(bin_path) as reader:
             meta = reader.metadata
             peak_bytes = int(meta.peak_memory)
-            retained_bytes = int(sum(rec.size for rec in reader.get_leaked_allocation_records()))
         del idx_obj
         gc.collect()
         # Measure uninstrumented build latency outside memray.Tracker.
@@ -910,8 +912,7 @@ def _memray_worker(regime: str, lib: str) -> dict[str, Any]:
     return {
         "available": True,
         "peak_mb": round(peak_bytes / (1024.0 * 1024.0), 3),
-        "retained_mb": round(retained_bytes / (1024.0 * 1024.0), 3),
-        "bytes_per_point": round(retained_bytes / float(n), 1),
+        "bytes_per_point": round(peak_bytes / float(n), 1),
         "input_mb": round(pts.nbytes / (1024.0 * 1024.0), 3),
         "build_ms": round(build_ms, 2),
         "query_ms": q_stats["median_ms"],
@@ -1020,6 +1021,7 @@ def _orchestrate_all(sections: set[str], out_path: Path) -> None:
                 50_000,
                 (
                     "kdtree",
+                    "kdtree_borrow",
                     "quadtree",
                     "splittree",
                     "covertree",
@@ -1037,6 +1039,7 @@ def _orchestrate_all(sections: set[str], out_path: Path) -> None:
                 50_000,
                 (
                     "kdtree",
+                    "kdtree_borrow",
                     "splittree",
                     "covertree",
                     "greedytree",
@@ -1053,6 +1056,7 @@ def _orchestrate_all(sections: set[str], out_path: Path) -> None:
                 20_000,
                 (
                     "kdtree",
+                    "kdtree_borrow",
                     "splittree",
                     "covertree",
                     "greedytree",
@@ -1076,9 +1080,8 @@ def _orchestrate_all(sections: set[str], out_path: Path) -> None:
                 if res.get("available"):
                     entry["methods"][lib] = res
                     print(
-                        f"  [memray:{key}] {lib:16s} retained={res['retained_mb']:6.2f} MB "
-                        f"({res['bytes_per_point']:6.1f} B/pt) peak={res['peak_mb']:6.2f} MB "
-                        f"q={res['query_ms']:6.2f} ms",
+                        f"  [memray:{key}] {lib:16s} peak={res['peak_mb']:6.2f} MB "
+                        f"({res['bytes_per_point']:6.1f} B/pt) q={res['query_ms']:6.2f} ms",
                         flush=True,
                     )
             mem_out[key] = entry

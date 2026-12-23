@@ -2,6 +2,11 @@
 
 --8<-- "docs/_includes/attribution.html"
 
+<p class="mt-page-badges">
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/dual_tree/knn.rs" title="Rust module spatial_trees_core::dual_tree::knn"><span class="mt-badge-key">rust</span><span class="mt-badge-val">dual_tree::knn</span></a>
+  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/kdtree (35.1 KB gz)"><span class="mt-badge-key">wasm/kdtree</span><span class="mt-badge-val">35.1 KB gz</span></a>
+</p>
+
 Given a reference set $X \subset \mathcal{X}$, a query set $Q \subset \mathcal{X}$, and a metric $d : \mathcal{X} \times \mathcal{X} \to [0, \infty)$, the $k$-nearest-neighbor query returns for every $q \in Q$ the $k$ indices $j_0, \dots, j_{k-1} \in X$ minimizing $d(q, x_j)$:
 
 $$

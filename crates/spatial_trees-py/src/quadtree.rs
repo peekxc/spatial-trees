@@ -1,23 +1,19 @@
 //! PyO3 bindings for 2D [`spatial_trees_core::QuadTree`] and generic Barnes-Hut kernel sums.
 
-use ndarray::Array2;
-use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
+use numpy::{PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use spatial_trees_core::{
     BarnesHutStats, CauchyKernel, CentroidSummary, GaussianKernel, InverseDistanceKernel,
-    InverseSquareKernel, LaplaceKernel, LogarithmicKernel, Matern32Kernel, MetricTree, PointId,
-    QuadTree, QuadraticSummary, ScalarCauchyKernel, evaluate_barnes_hut,
+    InverseSquareKernel, KernelSum, LaplaceKernel, LogarithmicKernel, Matern32Kernel, MetricTree,
+    PointId, QuadTree, QuadraticSummary, ScalarCauchyKernel, TreeError, evaluate_barnes_hut,
 };
 
-use crate::kdtree::to_py_err;
+use crate::convert::{
+    CsrArrays, KnnArrays, csr_to_py, knn_to_py, node_ids_to_i64, read_fixed_rows, to_py_err,
+    to_pyarray2, vec2_to_pyarray, widen_u32, widen_u32_slice, widen_usize,
+};
 
-type KnnArrays<'py> = (Bound<'py, PyArray2<i64>>, Bound<'py, PyArray2<f64>>);
-type CsrArrays<'py> = (
-    Bound<'py, PyArray1<i64>>,
-    Bound<'py, PyArray1<i64>>,
-    Bound<'py, PyArray1<f64>>,
-);
 type BhStats = (u64, u64);
 type BhVecReturn<'py> = (Bound<'py, PyArray2<f64>>, BhStats);
 type BhScalarReturn<'py> = (Bound<'py, PyArray1<f64>>, BhStats);
@@ -37,35 +33,12 @@ type QuadArrayTuple<'py> = (
 type QuadStructureTuple<'py> = (QuadMetaTuple, QuadArrayTuple<'py>);
 type BhConfig = (String, u8, f64, f64);
 
-fn node_ids_to_i64(ids: &[u32]) -> Vec<i64> {
-    ids.iter()
-        .map(|&id| {
-            if id == spatial_trees_core::NULL_NODE {
-                -1
-            } else {
-                i64::from(id)
-            }
-        })
-        .collect()
-}
-
 fn read_targets_2d(targets: PyReadonlyArray2<'_, f64>) -> PyResult<Vec<[f64; 2]>> {
-    let view = targets.as_array();
-    if view.ncols() != 2 {
-        return Err(PyValueError::new_err(format!(
-            "targets must have shape (m, 2), got {:?}",
-            view.dim()
-        )));
-    }
-    let mut out = Vec::with_capacity(view.nrows());
-    for row in view.rows() {
-        let (x, y) = (row[0], row[1]);
-        if !x.is_finite() || !y.is_finite() {
-            return Err(PyValueError::new_err(
-                "targets must contain only finite values",
-            ));
-        }
-        out.push([x, y]);
+    let out = read_fixed_rows::<2>(targets, "targets")?;
+    if out.iter().any(|&[x, y]| !x.is_finite() || !y.is_finite()) {
+        return Err(PyValueError::new_err(
+            "targets must contain only finite values",
+        ));
     }
     Ok(out)
 }
@@ -159,9 +132,7 @@ impl PyQuadTree {
 
     fn points<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f64>>> {
         let (pts, _) = py.allow_threads(|| self.inner.points_and_weights_caller_order());
-        let arr = Array2::from_shape_vec((self.inner.num_points(), 2), pts)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok(arr.into_pyarray(py))
+        to_pyarray2(py, self.inner.num_points(), 2, pts)
     }
 
     fn weights<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
@@ -177,10 +148,13 @@ impl PyQuadTree {
         max_x: f64,
         max_y: f64,
     ) -> PyResult<Bound<'py, PyArray1<i64>>> {
-        let ids = py
-            .allow_threads(|| self.inner.query_box([min_x, min_y], [max_x, max_y]))
+        let out = py
+            .allow_threads(|| {
+                self.inner
+                    .query_box([min_x, min_y], [max_x, max_y])
+                    .map(widen_u32)
+            })
             .map_err(to_py_err)?;
-        let out: Vec<i64> = ids.into_iter().map(i64::from).collect();
         Ok(PyArray1::from_vec(py, out))
     }
 
@@ -194,12 +168,7 @@ impl PyQuadTree {
         let res = py
             .allow_threads(|| self.inner.query_knn(view, k))
             .map_err(to_py_err)?;
-        let idx_i64: Vec<i64> = res.indices.into_iter().map(i64::from).collect();
-        let idx_arr = Array2::from_shape_vec((res.num_queries, res.k), idx_i64)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let dist_arr = Array2::from_shape_vec((res.num_queries, res.k), res.distances)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok((idx_arr.into_pyarray(py), dist_arr.into_pyarray(py)))
+        knn_to_py(py, res)
     }
 
     fn query_radius<'py>(
@@ -212,13 +181,7 @@ impl PyQuadTree {
         let csr = py
             .allow_threads(|| self.inner.query_radius(view, radius))
             .map_err(to_py_err)?;
-        let indptr: Vec<i64> = csr.indptr.into_iter().map(|v| v as i64).collect();
-        let indices: Vec<i64> = csr.indices.into_iter().map(i64::from).collect();
-        Ok((
-            PyArray1::from_vec(py, indptr),
-            PyArray1::from_vec(py, indices),
-            PyArray1::from_vec(py, csr.data),
-        ))
+        Ok(csr_to_py(py, csr))
     }
 
     fn count_radius<'py>(
@@ -228,10 +191,9 @@ impl PyQuadTree {
         radius: f64,
     ) -> PyResult<Bound<'py, PyArray1<i64>>> {
         let view = queries.as_array();
-        let counts = py
-            .allow_threads(|| self.inner.count_radius(view, radius))
+        let out = py
+            .allow_threads(|| self.inner.count_radius(view, radius).map(widen_usize))
             .map_err(to_py_err)?;
-        let out: Vec<i64> = counts.into_iter().map(|c| c as i64).collect();
         Ok(PyArray1::from_vec(py, out))
     }
 
@@ -265,16 +227,8 @@ impl PyQuadTree {
             })
             .map_err(to_py_err)?;
 
-        let m = vecs.len();
-        let mut flat = Vec::with_capacity(m * 2);
-        for [fx, fy] in vecs {
-            flat.push(fx);
-            flat.push(fy);
-        }
-        let arr = Array2::from_shape_vec((m, 2), flat)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
         Ok((
-            arr.into_pyarray(py),
+            vec2_to_pyarray(py, vecs)?,
             (stats.direct_evals, stats.far_field_evals),
         ))
     }
@@ -317,39 +271,54 @@ impl PyQuadTree {
 
     fn structure<'py>(&self, py: Python<'py>) -> PyResult<QuadStructureTuple<'py>> {
         let s = py.allow_threads(|| self.inner.structure());
-        let children = Array2::from_shape_vec((s.n_nodes, 4), node_ids_to_i64(&s.children))
-            .map_err(|e| PyValueError::new_err(e.to_string()))?
-            .into_pyarray(py);
-        let parent = PyArray1::from_vec(py, node_ids_to_i64(&s.parent));
-        let depth = PyArray1::from_vec(py, s.depth.iter().map(|&d| i64::from(d)).collect());
-        let counts = PyArray1::from_vec(py, s.counts.iter().map(|&c| i64::from(c)).collect());
-        let cell_centers = Array2::from_shape_vec((s.n_nodes, 2), s.cell_centers)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?
-            .into_pyarray(py);
-        let cell_sides = PyArray1::from_vec(py, s.cell_sides);
-        let total_weight = PyArray1::from_vec(py, s.total_weight);
-        let centroids = Array2::from_shape_vec((s.n_nodes, 2), s.centroids)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?
-            .into_pyarray(py);
-        let points = Array2::from_shape_vec((s.n_points, 2), s.points)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?
-            .into_pyarray(py);
-        let weights = PyArray1::from_vec(py, s.weights);
         Ok((
             (s.n_points, s.n_nodes, s.height),
             (
-                children,
-                parent,
-                depth,
-                counts,
-                cell_centers,
-                cell_sides,
-                total_weight,
-                centroids,
-                points,
-                weights,
+                to_pyarray2(py, s.n_nodes, 4, node_ids_to_i64(&s.children))?,
+                PyArray1::from_vec(py, node_ids_to_i64(&s.parent)),
+                PyArray1::from_vec(py, widen_u32_slice(&s.depth)),
+                PyArray1::from_vec(py, widen_u32_slice(&s.counts)),
+                to_pyarray2(py, s.n_nodes, 2, s.cell_centers)?,
+                PyArray1::from_vec(py, s.cell_sides),
+                PyArray1::from_vec(py, s.total_weight),
+                to_pyarray2(py, s.n_nodes, 2, s.centroids)?,
+                to_pyarray2(py, s.n_points, 2, s.points)?,
+                PyArray1::from_vec(py, s.weights),
             ),
         ))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_bh_order<K>(
+    tree: &QuadTree,
+    sources: &[f64],
+    targets: &[[f64; 2]],
+    kernel: &K,
+    order: u8,
+    theta: f64,
+    self_ids: Option<&[PointId]>,
+) -> Result<
+    (
+        Vec<<K as KernelSum<CentroidSummary>>::Output>,
+        BarnesHutStats,
+    ),
+    TreeError,
+>
+where
+    K: KernelSum<CentroidSummary>
+        + KernelSum<QuadraticSummary, Output = <K as KernelSum<CentroidSummary>>::Output>,
+{
+    match order {
+        0 => evaluate_barnes_hut::<CentroidSummary, _>(
+            tree, sources, targets, kernel, theta, self_ids,
+        ),
+        2 => evaluate_barnes_hut::<QuadraticSummary, _>(
+            tree, sources, targets, kernel, theta, self_ids,
+        ),
+        _ => Err(TreeError::InvalidParameter(format!(
+            "unsupported Barnes-Hut order {order}; expected 0 or 2"
+        ))),
     }
 }
 
@@ -363,57 +332,36 @@ fn dispatch_vector_kernel(
     theta: f64,
     param: f64,
     self_ids: Option<&[PointId]>,
-) -> Result<(Vec<[f64; 2]>, BarnesHutStats), spatial_trees_core::TreeError> {
-    match (kernel, order) {
-        ("inverse_square", 0) => evaluate_barnes_hut::<CentroidSummary, _>(
+) -> Result<(Vec<[f64; 2]>, BarnesHutStats), TreeError> {
+    match kernel {
+        "inverse_square" => eval_bh_order(
             tree,
             sources,
             targets,
             &InverseSquareKernel::new(param),
+            order,
             theta,
             self_ids,
         ),
-        ("inverse_square", 2) => evaluate_barnes_hut::<QuadraticSummary, _>(
-            tree,
-            sources,
-            targets,
-            &InverseSquareKernel::new(param),
-            theta,
-            self_ids,
-        ),
-        ("inverse_distance", 0) => evaluate_barnes_hut::<CentroidSummary, _>(
+        "inverse_distance" => eval_bh_order(
             tree,
             sources,
             targets,
             &InverseDistanceKernel::new(param),
+            order,
             theta,
             self_ids,
         ),
-        ("inverse_distance", 2) => evaluate_barnes_hut::<QuadraticSummary, _>(
-            tree,
-            sources,
-            targets,
-            &InverseDistanceKernel::new(param),
-            theta,
-            self_ids,
-        ),
-        ("cauchy", 0) => evaluate_barnes_hut::<CentroidSummary, _>(
+        "cauchy" => eval_bh_order(
             tree,
             sources,
             targets,
             &CauchyKernel::new(param),
+            order,
             theta,
             self_ids,
         ),
-        ("cauchy", 2) => evaluate_barnes_hut::<QuadraticSummary, _>(
-            tree,
-            sources,
-            targets,
-            &CauchyKernel::new(param),
-            theta,
-            self_ids,
-        ),
-        _ => Err(spatial_trees_core::TreeError::InvalidParameter(format!(
+        _ => Err(TreeError::InvalidParameter(format!(
             "unsupported vector kernel/order pair ({kernel:?}, {order})"
         ))),
     }
@@ -429,89 +377,54 @@ fn dispatch_scalar_kernel(
     theta: f64,
     param: f64,
     self_ids: Option<&[PointId]>,
-) -> Result<(Vec<f64>, BarnesHutStats), spatial_trees_core::TreeError> {
-    match (kernel, order) {
-        ("gaussian", 0) => evaluate_barnes_hut::<CentroidSummary, _>(
+) -> Result<(Vec<f64>, BarnesHutStats), TreeError> {
+    match kernel {
+        "gaussian" => eval_bh_order(
             tree,
             sources,
             targets,
             &GaussianKernel::new(param),
+            order,
             theta,
             self_ids,
         ),
-        ("gaussian", 2) => evaluate_barnes_hut::<QuadraticSummary, _>(
-            tree,
-            sources,
-            targets,
-            &GaussianKernel::new(param),
-            theta,
-            self_ids,
-        ),
-        ("logarithmic", 0) => evaluate_barnes_hut::<CentroidSummary, _>(
+        "logarithmic" => eval_bh_order(
             tree,
             sources,
             targets,
             &LogarithmicKernel::new(param),
+            order,
             theta,
             self_ids,
         ),
-        ("logarithmic", 2) => evaluate_barnes_hut::<QuadraticSummary, _>(
-            tree,
-            sources,
-            targets,
-            &LogarithmicKernel::new(param),
-            theta,
-            self_ids,
-        ),
-        ("laplace", 0) => evaluate_barnes_hut::<CentroidSummary, _>(
+        "laplace" => eval_bh_order(
             tree,
             sources,
             targets,
             &LaplaceKernel::new(param),
+            order,
             theta,
             self_ids,
         ),
-        ("laplace", 2) => evaluate_barnes_hut::<QuadraticSummary, _>(
-            tree,
-            sources,
-            targets,
-            &LaplaceKernel::new(param),
-            theta,
-            self_ids,
-        ),
-        ("scalar_cauchy", 0) => evaluate_barnes_hut::<CentroidSummary, _>(
+        "scalar_cauchy" => eval_bh_order(
             tree,
             sources,
             targets,
             &ScalarCauchyKernel::new(param),
+            order,
             theta,
             self_ids,
         ),
-        ("scalar_cauchy", 2) => evaluate_barnes_hut::<QuadraticSummary, _>(
-            tree,
-            sources,
-            targets,
-            &ScalarCauchyKernel::new(param),
-            theta,
-            self_ids,
-        ),
-        ("matern32", 0) => evaluate_barnes_hut::<CentroidSummary, _>(
+        "matern32" => eval_bh_order(
             tree,
             sources,
             targets,
             &Matern32Kernel::new(param),
+            order,
             theta,
             self_ids,
         ),
-        ("matern32", 2) => evaluate_barnes_hut::<QuadraticSummary, _>(
-            tree,
-            sources,
-            targets,
-            &Matern32Kernel::new(param),
-            theta,
-            self_ids,
-        ),
-        _ => Err(spatial_trees_core::TreeError::InvalidParameter(format!(
+        _ => Err(TreeError::InvalidParameter(format!(
             "unsupported scalar kernel/order pair ({kernel:?}, {order})"
         ))),
     }

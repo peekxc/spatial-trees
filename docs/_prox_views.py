@@ -1,4 +1,4 @@
-"""Compact, tall-table and progressive-disclosure renderers for `proximity.md`."""
+"""Apples-to-apples, progressive-disclosure renderers for `docs/benchmarks/proximity.md`."""
 
 from __future__ import annotations
 
@@ -8,13 +8,27 @@ from docs._bench_charts import (
     LIB_META,
     load_results,
     render_heat_table,
-    render_kpi_strip,
     render_paired_bar_chart,
     render_pareto_chart,
     render_scaling_chart,
-    render_stacked_bar_chart,
-    render_takeaway,
     render_tradeoff_scatter,
+)
+
+
+def _details_drawer(title: str, body: str) -> str:
+    """Wrap secondary tables in a collapsed MkDocs info drawer."""
+    return f'<details class="info"><summary>{title}</summary>{body}</details>'
+
+
+# Coordinate-partitioning Euclidean peers + exact O(n^2) fused scan reference.
+EUCLID_OURS: tuple[str, ...] = ("kdtree", "quadtree")
+EUCLID_EXT: tuple[str, ...] = ("pykdtree", "scipy_ckdtree", "sklearn_kdtree")
+EUCLID_CHART_KEYS: tuple[str, ...] = (
+    "kdtree",
+    "pykdtree",
+    "scipy_ckdtree",
+    "sklearn_kdtree",
+    "pykeops",
 )
 
 
@@ -26,91 +40,29 @@ def _lib_label(key: str) -> str:
     return LIB_META.get(key, {}).get("label", key)
 
 
-def render_overview_kpis() -> str:
-    """Render 4 headline KPI cards emphasizing 2D/3D/<=6D and low-intrinsic regimes."""
-    d = _data()
-    rad2 = next(r for r in d["radius"] if r["d"] == 2)["methods"]
-    qt_r2 = rad2["quadtree_radius"]
-    sp_r2 = rad2["scipy_ball"]
-
-    t100 = next(r for r in d["exact_torus"] if r["d"] == 100)["methods"]
-    gt100 = t100["greedytree"]["query_ms"]
-    sp100 = t100["scipy_ckdtree"]["query_ms"]
-
-    th3 = next(r for r in d["threading"] if r["d"] == 3)
-    kd3_1t = th3["1T"]["kdtree"]
-    kd3_mt = th3["MT"]["kdtree"]
-    sp3_mt = th3["MT"]["scipy_ckdtree"]
-
-    th8 = next(r for r in d["threading"] if r["d"] == 8)
-    kd8_1t = th8["1T"]["kdtree"]
-    kd8_mt = th8["MT"]["kdtree"]
-    pk8_mt = th8["MT"]["pykdtree"]
-
-    return render_kpi_strip(
-        [
-            (
-                "2D Radius · 1T Exact",
-                f"{qt_r2:.2f} ms (QuadTree)",
-                f"{sp_r2 / qt_r2:.1f}× vs. <code>scipy</code> ({sp_r2:.2f} ms); "
-                f"<code>count</code> {rad2['kdtree_count']:.2f} ms",
-                "#db2777",
-            ),
-            (
-                "3D Parallel · Rayon MT",
-                f"{kd3_mt:.2f} ms ({kd3_1t / kd3_mt:.1f}×)",
-                f"<code>KdTree</code> MT is {sp3_mt / kd3_mt:.1f}× vs. "
-                f"<code>scipy</code> MT ({sp3_mt:.2f} ms)",
-                "#16a34a",
-            ),
-            (
-                "2D Torus in ℝ¹⁰⁰ · 1T",
-                f"{gt100:.2f} ms (fastest)",
-                f"<code>GreedyTree</code> beats <code>scipy</code> ({sp100:.2f} ms) "
-                "&amp; <code>pykdtree</code>",
-                "#7c3aed",
-            ),
-            (
-                "8D Parallel · Rayon MT",
-                f"{kd8_mt:.2f} ms ({kd8_1t / kd8_mt:.1f}×)",
-                f"<code>KdTree</code> MT matches <code>pykdtree</code> OpenMP ({pk8_mt:.2f} ms)",
-                "#dc2626",
-            ),
-        ]
-    )
-
-
-def _build_tall_euclid_table(
+def _build_dim_table(
     rows_raw: list[dict[str, Any]],
     dims: tuple[int, ...],
+    groups: tuple[tuple[str, tuple[str, ...]], ...],
     *,
-    footnote: str,
+    ref_key: str | None = "scipy_ckdtree",
+    ref_label: str = "scipy.cKDTree",
+    footnote: str = "",
 ) -> str:
-    """Build a compact, tall library-per-row table across selected dimensions."""
+    """Build a compact library-per-row table across selected dimensions."""
     by_d = {r["d"]: r for r in rows_raw if r["d"] in dims}
     ordered_dims = [d for d in dims if d in by_d]
     cols = [{"key": f"d{d}", "label": f"d = {d}", "swatch": False} for d in ordered_dims]
-
-    ours_order = ("quadtree", "kdtree", "splittree", "covertree", "greedytree")
-    ext_order = (
-        "pykdtree",
-        "scipy_ckdtree",
-        "sklearn_kdtree",
-        "sklearn_balltree",
-        "pykeops",
-        "numpy_brute",
-    )
     present = {k for r in by_d.values() for k in r["methods"]}
 
     table_rows: list[dict[str, Any]] = []
     ref_idx: int | None = None
     data_count = 0
 
-    def _add_group(title: str, keys: tuple[str, ...]) -> None:
-        nonlocal ref_idx, data_count
+    for title, keys in groups:
         active = [k for k in keys if k in present]
         if not active:
-            return
+            continue
         table_rows.append({"group": title})
         for k in active:
             vals: dict[str, float | None] = {}
@@ -126,7 +78,7 @@ def _build_tall_euclid_table(
                     b_str = f"build {m['build_ms']:.2f} ms" if m["build_ms"] > 0 else "no index"
                     iqr = m.get("query_iqr_ms", 0.0)
                     tips[f"d{d}"] = f"query {m['query_ms']:.2f} ms (IQR {iqr:.2f}) · {b_str}"
-            if k == "scipy_ckdtree":
+            if k == ref_key:
                 ref_idx = data_count
             data_count += 1
             table_rows.append(
@@ -138,16 +90,13 @@ def _build_tall_euclid_table(
                 }
             )
 
-    _add_group("spatial-trees (1T, f64)", ours_order)
-    _add_group("External baselines (1T, f64)", ext_order)
-
     return render_heat_table(
         row_header="Index",
         columns=cols,
         rows=table_rows,
         orient="cols",
         ref_row_idx=ref_idx,
-        ref_label="scipy.cKDTree",
+        ref_label=ref_label,
         unit="ms (query)",
         footnote=footnote,
     )
@@ -156,127 +105,91 @@ def _build_tall_euclid_table(
 def render_euclid_primary(
     section_key: str,
     title_prefix: str,
-    takeaway: str,
     *,
-    dims: tuple[int, ...] = (2, 3, 4, 6),
-    chart_keys: tuple[str, ...] = (
-        "kdtree",
-        "splittree",
-        "covertree",
-        "greedytree",
-        "pykdtree",
-        "scipy_ckdtree",
-        "sklearn_kdtree",
-        "pykeops",
-    ),
-    x_title: str = "Ambient Euclidean dimension d",
+    dims: tuple[int, ...] = (2, 3, 4, 6, 8, 12, 16),
 ) -> str:
-    """Primary view for an Euclidean dataset tab: takeaway + tight tall table + 1 scaling plot."""
+    """Full d=2..16 Euclidean plot (incl. PyKeOps crossover) with collapsed table."""
     rows_raw = _data()[section_key]
     sub_rows = [r for r in rows_raw if r["d"] in dims]
     n_val = sub_rows[0]["n"]
     m_val = sub_rows[0]["m"]
-    tbl = _build_tall_euclid_table(
+    tbl = _build_dim_table(
         sub_rows,
         dims,
-        footnote=f"n={n_val:,}, m={m_val}, k=10 (1T).",
+        (
+            ("spatial-trees (1T, f64)", EUCLID_OURS),
+            ("Coordinate-tree baselines (1T, f64)", EUCLID_EXT),
+            ("Exact O(n²) fused scan", ("pykeops",)),
+        ),
+        footnote=f"n={n_val:,}, m={m_val}, k=10 (1T, float64); hover cells for build time & IQR.",
     )
     present = {k for r in sub_rows for k in r["methods"]}
     series = [
         (k, [r["methods"][k]["query_ms"] if k in r["methods"] else None for r in sub_rows])
-        for k in chart_keys
+        for k in EUCLID_CHART_KEYS
         if k in present
     ]
-    x_labels = [f"d={r['d']}" for r in sub_rows]
     svg = render_scaling_chart(
-        f"{title_prefix} — Exact k-NN Query Latency (1T, k=10)",
-        x_labels,
+        f"{title_prefix} — Euclidean Coordinate Trees vs. PyKeOps (1T, k=10)",
+        [f"d={r['d']}" for r in sub_rows],
         series,
-        x_title=x_title,
+        x_title="Ambient Euclidean dimension d",
         y_unit="ms",
         log_y=True,
         width=680,
         plot_height=210,
+        subtitle="Solid = spatial-trees · Dashed = external trees · Dotted = PyKeOps O(n²)",
     )
-    return render_takeaway(takeaway) + tbl + svg
+    return svg + _details_drawer("Data table", tbl)
 
 
-def render_euclid_deep_dive(
-    section_key: str,
-    title_prefix: str,
-    *,
-    high_dims: tuple[int, ...] = (8, 12, 16),
-    stack_dim: int = 6,
-) -> str:
-    """Progressive-disclosure drawer: higher ambient dims table + Build/Query stacked bar."""
-    rows_raw = _data()[section_key]
-    parts: list[str] = []
-    sub_hi = [r for r in rows_raw if r["d"] in high_dims]
-    if sub_hi:
-        parts.append(
-            _build_tall_euclid_table(
-                sub_hi,
-                high_dims,
-                footnote=f"Higher ambient dims (n={sub_hi[0]['n']:,}, m={sub_hi[0]['m']}, k=10).",
-            )
-        )
-    target = next((r for r in rows_raw if r["d"] == stack_dim), rows_raw[-1])
-    bar_order = (
-        "quadtree",
-        "kdtree",
-        "splittree",
-        "covertree",
-        "greedytree",
-        "pykdtree",
-        "scipy_ckdtree",
-        "sklearn_kdtree",
-        "sklearn_balltree",
-        "pykeops",
-    )
-    stack_rows = [
-        (k, target["methods"][k]["build_ms"], target["methods"][k]["query_ms"])
-        for k in bar_order
-        if k in target["methods"]
+def render_torus_primary() -> str:
+    """Rotated 2D torus scaling plot with collapsed table (including d=100 build)."""
+    rows_raw = _data()["exact_torus"]
+    dims = (20, 40, 64, 100)
+    sub_rows = [r for r in rows_raw if r["d"] in dims]
+    by_d = {r["d"]: r for r in sub_rows}
+    n_val, m_val = sub_rows[0]["n"], sub_rows[0]["m"]
+    cols = [{"key": f"d{d}", "label": f"d = {d}", "swatch": False} for d in dims] + [
+        {"key": "b100", "label": "d=100 build", "swatch": False, "heat": False}
     ]
-    stack_rows.sort(key=lambda item: item[1] + item[2])
-    parts.append(
-        render_stacked_bar_chart(
-            f"{title_prefix} at d={target['d']} — Build + Query Breakdown (1T)",
-            stack_rows,
-            width=680,
-        )
+
+    groups = (
+        ("Metric-space trees (intrinsic scaling)", ("greedytree", "covertree", "sklearn_balltree")),
+        ("Coordinate trees (ambient splits)", ("kdtree", "scipy_ckdtree", "pykdtree")),
     )
-    return "".join(parts)
-
-
-def render_anisotropic_primary() -> str:
-    """Compact tall table + Build/Query bar for anisotropic skewed clouds."""
-    rows_raw = _data()["exact_anisotropic"]
-    by_d = {r["d"]: r for r in rows_raw}
-    dims = [r["d"] for r in rows_raw]
-    cols = [{"key": f"d{d}", "label": f"d = {d}", "swatch": False} for d in dims]
-
-    ours = ("kdtree_sliding", "kdtree_median", "splittree", "covertree", "greedytree")
-    ext = ("scipy_ckdtree", "sklearn_kdtree")
     table_rows: list[dict[str, Any]] = []
     ref_idx: int | None = None
     data_count = 0
-
-    for g_title, keys in (("spatial-trees (1T)", ours), ("External baselines (1T)", ext)):
+    for g_title, keys in groups:
         table_rows.append({"group": g_title})
         for k in keys:
-            vals: dict[str, float | None] = {}
-            tips: dict[str, str] = {}
-            for d in dims:
-                m = by_d[d]["methods"].get(k)
-                vals[f"d{d}"] = m["query_ms"] if m else None
-                if m:
-                    h_txt = f" · height {m['height']}" if "height" in m else ""
-                    tips[f"d{d}"] = f"build {m['build_ms']:.2f} ms{h_txt}"
+            vals: dict[str, float | None] = {
+                f"d{d}": by_d[d]["methods"][k]["query_ms"] if k in by_d[d]["methods"] else None
+                for d in dims
+            }
+            m100 = by_d[100]["methods"].get(k)
+            vals["b100"] = m100["build_ms"] if m100 else None
+            tips = {
+                f"d{d}": (
+                    f"build {by_d[d]['methods'][k]['build_ms']:.2f} ms · "
+                    f"IQR {by_d[d]['methods'][k].get('query_iqr_ms', 0.0):.2f} ms"
+                )
+                for d in dims
+                if k in by_d[d]["methods"]
+            }
             if k == "scipy_ckdtree":
                 ref_idx = data_count
             data_count += 1
-            table_rows.append({"label": _lib_label(k), "lib_key": k, "values": vals, "tips": tips})
+            table_rows.append(
+                {
+                    "label": _lib_label(k),
+                    "lib_key": k,
+                    "values": vals,
+                    "tips": tips,
+                    "exclude_best": {"b100"},
+                }
+            )
 
     tbl = render_heat_table(
         row_header="Index",
@@ -285,46 +198,62 @@ def render_anisotropic_primary() -> str:
         orient="cols",
         ref_row_idx=ref_idx,
         ref_label="scipy.cKDTree",
-        unit="ms (query)",
-        footnote="10³× axis span + exponential tail (n=10,000, m=512).",
+        unit="ms (query & d=100 build)",
+        footnote=f"2D torus rotated into ℝ^d (n={n_val:,}, m={m_val}, k=10, 1T).",
     )
-    t8 = rows_raw[-1]
-    bar_rows = [
-        (k, t8["methods"][k]["build_ms"], t8["methods"][k]["query_ms"])
-        for k in (*ours, *ext)
-        if k in t8["methods"]
+    chart_keys = ("greedytree", "covertree", "kdtree", "scipy_ckdtree", "pykdtree")
+    series = [
+        (k, [r["methods"][k]["query_ms"] if k in r["methods"] else None for r in sub_rows])
+        for k in chart_keys
     ]
-    bar_rows.sort(key=lambda item: item[1] + item[2])
-    svg = render_stacked_bar_chart(
-        f"Anisotropic Skewed Cloud at d={t8['d']} — Build + Query (1T)",
-        bar_rows,
+    svg = render_scaling_chart(
+        "Rotated 2D Torus in ℝ^d — Intrinsic vs. Ambient Scaling (1T, k=10)",
+        [f"d={r['d']}" for r in sub_rows],
+        series,
+        x_title="Ambient dimension d (intrinsic dimension = 2)",
+        y_unit="ms",
+        log_y=True,
         width=680,
+        plot_height=205,
+        subtitle="Solid = spatial-trees · Dashed = external coordinate trees",
     )
-    takeaway = render_takeaway(
-        "Under 10³× axis elongation and exponential tails, both <code>KdTree</code> split rules "
-        "outpace <code>scipy.cKDTree</code> while keeping compact depth (hover for tree height)."
-    )
-    return takeaway + tbl + svg
+    return svg + _details_drawer("Data table", tbl)
 
 
 def render_non_lp_primary() -> str:
-    """Compact tall table + CoverTree vs GreedyTree bar across non-Lp metric spaces."""
+    """Metric trees vs metric trees with BOTH build and query latency shown explicitly."""
     rows_raw = _data()["exact_non_lp"]
     cols = [
-        {"key": "covertree", "label": "CoverTree"},
-        {"key": "greedytree", "label": "GreedyTree"},
-        {"key": "sklearn_balltree", "label": "sklearn.BallTree"},
+        {"key": "ct_build", "label": "Cover build", "swatch": False, "heat": False},
+        {"key": "ct_query", "label": "Cover query", "lib_key": "covertree", "swatch": True},
+        {"key": "gt_build", "label": "Greedy build", "swatch": False, "heat": False},
+        {"key": "gt_query", "label": "Greedy query", "lib_key": "greedytree", "swatch": True},
+        {
+            "key": "bt_query",
+            "label": "BallTree query",
+            "lib_key": "sklearn_balltree",
+            "swatch": True,
+        },
     ]
     table_rows: list[dict[str, Any]] = []
     for r in rows_raw:
         m = r["methods"]
-        vals = {c["key"]: m[c["key"]]["query_ms"] if c["key"] in m else None for c in cols}
+        bt = m.get("sklearn_balltree")
+        vals: dict[str, float | None] = {
+            "ct_build": m["covertree"]["build_ms"],
+            "ct_query": m["covertree"]["query_ms"],
+            "gt_build": m["greedytree"]["build_ms"],
+            "gt_query": m["greedytree"]["query_ms"],
+            "bt_query": bt["query_ms"] if bt else None,
+        }
         tips = {
-            c["key"]: (
-                f"build {m[c['key']]['build_ms']:.2f} ms (IQR {m[c['key']]['query_iqr_ms']:.2f})"
-            )
-            for c in cols
-            if c["key"] in m
+            "ct_query": f"IQR {m['covertree']['query_iqr_ms']:.2f} ms",
+            "gt_query": f"IQR {m['greedytree']['query_iqr_ms']:.2f} ms",
+            "bt_query": (
+                f"build {bt['build_ms']:.2f} ms · IQR {bt['query_iqr_ms']:.2f} ms"
+                if bt
+                else "Unsupported in sklearn.BallTree"
+            ),
         }
         table_rows.append(
             {
@@ -332,6 +261,7 @@ def render_non_lp_primary() -> str:
                 "sub": r["domain"],
                 "values": vals,
                 "tips": tips,
+                "exclude_best": {"ct_build", "gt_build"},
             }
         )
     tbl = render_heat_table(
@@ -339,45 +269,31 @@ def render_non_lp_primary() -> str:
         columns=cols,
         rows=table_rows,
         orient="rows",
-        ref_key="covertree",
-        ref_label="CoverTree",
-        unit="ms (query)",
-        footnote="n=4,000, m=256, k=10 (1T); BallTree lacks angular cosine, Hellinger, and JS.",
+        unit="ms (build & query)",
+        footnote="n=4,000, m=256, k=10 (1T); bold marks fastest query per metric.",
     )
     pair_rows = []
     for r in rows_raw:
         ct_q = r["methods"]["covertree"]["query_ms"]
         gt_q = r["methods"]["greedytree"]["query_ms"]
-        pair_rows.append((r["metric"], ct_q, gt_q, f"({ct_q / gt_q:.2f}×)"))
+        pair_rows.append((r["metric"], ct_q, gt_q, ""))
     svg = render_paired_bar_chart(
-        "Non-Lp Metric Spaces — CoverTree (light) vs. GreedyTree (solid)",
+        "Non-Lp Metric Spaces — Query Latency: CoverTree (light) vs. GreedyTree (solid)",
         pair_rows,
         pair_labels=("CoverTree", "GreedyTree"),
         width=680,
     )
-    takeaway = render_takeaway(
-        "<code>GreedyTree</code> leads on low-intrinsic spherical geodesics "
-        "(<code>haversine</code>), while <code>CoverTree</code> builds 10–50× faster and "
-        "leads on higher-dimensional simplex/sphere metrics."
-    )
-    return takeaway + tbl + svg
+    return svg + _details_drawer("Data table (build & query, incl. sklearn.BallTree)", tbl)
 
 
 def render_radius_primary() -> str:
-    """Compact tall table + paired bar chart for fixed-radius (d=2, 3, 6) & count_radius."""
+    """Fixed-radius search (d=2, 3, 6): coordinate/ball peers + count_radius."""
     rows_raw = _data()["radius"]
     by_d = {r["d"]: r for r in rows_raw}
     dims = [r["d"] for r in rows_raw]
     cols = [{"key": f"d{d}", "label": f"d = {d}", "swatch": False} for d in dims]
 
-    ours = (
-        "quadtree_radius",
-        "kdtree_radius",
-        "splittree_radius",
-        "covertree_radius",
-        "greedytree_radius",
-        "kdtree_count",
-    )
+    ours = ("kdtree_radius", "quadtree_radius", "kdtree_count")
     ext = ("scipy_ball", "sklearn_ball_radius")
     table_rows: list[dict[str, Any]] = []
     ref_idx: int | None = None
@@ -414,11 +330,15 @@ def render_radius_primary() -> str:
         ref_row_idx=ref_idx,
         ref_label="scipy.cKDTree",
         unit="ms",
-        footnote=f"Calibrated radii: {deg_note}.",
+        footnote=f"Calibrated radii: {deg_note}; spatial-trees returns sorted CSR arrays.",
     )
     r3 = by_d[dims[1]]["methods"]
     r_hi = by_d[dims[-1]]["methods"]
-    bar_keys = [k for k in (*ours, *ext) if k in r3 and k in r_hi]
+    bar_keys = [
+        k
+        for k in ("kdtree_radius", "scipy_ball", "sklearn_ball_radius", "kdtree_count")
+        if k in r3 and k in r_hi
+    ]
     pair_rows = [(k, r3[k], r_hi[k], "") for k in bar_keys]
     svg = render_paired_bar_chart(
         f"Fixed-Radius Search — d={dims[1]} (light) vs. d={dims[-1]} (solid), 1T",
@@ -426,16 +346,11 @@ def render_radius_primary() -> str:
         pair_labels=(f"d = {dims[1]}", f"d = {dims[-1]}"),
         width=680,
     )
-    takeaway = render_takeaway(
-        "<code>QuadTree</code> (2D) and <code>KdTree</code> (3D) beat "
-        "<code>scipy.cKDTree.query_ball_point</code> while returning contiguous CSR arrays; "
-        "<code>count_radius</code> avoids neighbor allocation via whole-box acceptance."
-    )
-    return takeaway + tbl + svg
+    return svg + _details_drawer("Data table", tbl)
 
 
 def render_threading_primary() -> str:
-    """Compact tall table (d=2, 3, 6, 8) showing MT query ms + speedup vs 1T."""
+    """Multi-threaded scaling: Euclidean coordinate trees only (1T vs all cores)."""
     rows_raw = _data()["threading"]
     by_d = {r["d"]: r for r in rows_raw}
     dims = [r["d"] for r in rows_raw]
@@ -450,13 +365,15 @@ def render_threading_primary() -> str:
         for d in dims
     ]
 
-    ours = ("kdtree", "covertree", "greedytree")
-    ext = ("pykdtree", "scipy_ckdtree")
+    groups = (
+        ("spatial-trees (Rayon MT)", ("kdtree",)),
+        ("External coordinate trees (MT)", ("pykdtree", "scipy_ckdtree")),
+    )
     table_rows: list[dict[str, Any]] = []
     ref_idx: int | None = None
     data_count = 0
 
-    for g_title, keys in (("spatial-trees (Rayon MT)", ours), ("External baselines (MT)", ext)):
+    for g_title, keys in groups:
         table_rows.append({"group": g_title})
         for k in keys:
             vals: dict[str, float | None] = {}
@@ -468,7 +385,7 @@ def render_threading_primary() -> str:
                 vals[f"d{d}"] = vm
                 if v1 and vm and vm > 0:
                     subs[f"d{d}"] = f"{v1 / vm:.1f}×"
-                    tips[f"d{d}"] = f"1T: {v1:.2f} ms → MT: {vm:.2f} ms ({v1 / vm:.1f}× speedup)"
+                    tips[f"d{d}"] = f"1T: {v1:.2f} ms → MT: {vm:.2f} ms ({v1 / vm:.1f}×)"
             if k == "scipy_ckdtree":
                 ref_idx = data_count
             data_count += 1
@@ -495,7 +412,7 @@ def render_threading_primary() -> str:
     r6 = by_d.get(6, rows_raw[-1])
     pair_rows = [
         (k, r6["1T"][k], r6["MT"][k], f"({r6['1T'][k] / r6['MT'][k]:.1f}×)")
-        for k in (*ours, *ext)
+        for k in ("kdtree", "pykdtree", "scipy_ckdtree")
         if k in r6["1T"] and k in r6["MT"]
     ]
     svg = render_paired_bar_chart(
@@ -504,16 +421,43 @@ def render_threading_primary() -> str:
         pair_labels=("1 Thread", "All Cores (MT)"),
         width=680,
     )
-    takeaway = render_takeaway(
-        "With <code>--features parallel</code>, Rayon scales <code>KdTree</code> 8.8×–16.7× "
-        "(and metric trees up to 20×), beating <code>scipy.cKDTree</code> MT at every dimension "
-        "and matching <code>pykdtree</code> OpenMP by d = 8."
+    metric_tbl = _threading_metric_table(rows_raw)
+    return svg + _details_drawer("Data table (coordinate & metric trees)", tbl + metric_tbl)
+
+
+def _threading_metric_table(rows_raw: list[dict[str, Any]]) -> str:
+    """Metric-tree multi-threaded table paired inside the threading data drawer."""
+    by_d = {r["d"]: r for r in rows_raw}
+    dims = [r["d"] for r in rows_raw]
+    cols = [{"key": f"d{d}", "label": f"d = {d}", "swatch": False} for d in dims]
+    table_rows: list[dict[str, Any]] = []
+    for k in ("covertree", "greedytree"):
+        vals = {f"d{d}": by_d[d]["MT"].get(k) for d in dims}
+        subs = {
+            f"d{d}": f"{by_d[d]['1T'][k] / by_d[d]['MT'][k]:.1f}×"
+            for d in dims
+            if k in by_d[d]["1T"] and k in by_d[d]["MT"]
+        }
+        tips = {
+            f"d{d}": f"1T: {by_d[d]['1T'][k]:.2f} ms → MT: {by_d[d]['MT'][k]:.2f} ms"
+            for d in dims
+            if k in by_d[d]["1T"] and k in by_d[d]["MT"]
+        }
+        table_rows.append(
+            {"label": _lib_label(k), "lib_key": k, "values": vals, "subs": subs, "tips": tips}
+        )
+    return render_heat_table(
+        row_header="Metric Tree",
+        columns=cols,
+        rows=table_rows,
+        orient="cols",
+        unit="ms (MT)",
+        footnote="Same n=25,000, m=2,048, k=16 workload; Rayon scales metric trees 9×–12×.",
     )
-    return takeaway + tbl + svg
 
 
 def render_layout_leaf_primary() -> str:
-    """Compact tall table + curve for KdTree layout x leaf_size at d=3."""
+    """Compact table + curve for KdTree layout x leaf_size at d=3."""
     rows_raw = _data()["layout_leaf"]
     cols = [
         {"key": "dfs", "lib_key": "kdtree", "label": "dfs"},
@@ -549,10 +493,9 @@ def render_layout_leaf_primary() -> str:
         unit="ms (query)",
         footnote="Static KdTree (n=64,000, m=2,000, d=3, k=10, 1T).",
     )
-    x_labels = [f"L={r['leaf_size']}" for r in rows_raw]
     svg = render_scaling_chart(
         "KdTree Query Latency Across leaf_size and Arena Layout (n=64k, d=3, 1T)",
-        x_labels,
+        [f"L={r['leaf_size']}" for r in rows_raw],
         [
             ("kdtree", [r["layouts"]["dfs"]["query_ms"] for r in rows_raw]),
             ("splittree", [r["layouts"]["bfs"]["query_ms"] for r in rows_raw]),
@@ -561,62 +504,64 @@ def render_layout_leaf_primary() -> str:
         x_title="Maximum leaf size",
         log_y=False,
         width=680,
-        plot_height=190,
+        plot_height=185,
         subtitle="Red = dfs · Orange = bfs · Green = vEB cache-oblivious layout",
     )
-    takeaway = render_takeaway(
-        "<code>leaf_size=16</code> sits at the query minimum in 3D: smaller leaves raise traversal "
-        "overhead while <code>leaf_size=64</code> pays longer linear leaf scans."
-    )
-    return takeaway + tbl + svg
+    return svg + _details_drawer("Data table", tbl)
 
 
 def render_memory_primary(regime_key: str) -> str:
-    """Compact tall memray table + Memory-vs-Latency scatter plot."""
+    """Compact memray table + Peak Memory vs. Query Latency scatter plot."""
     reg = _data()["memory"][regime_key]
     methods = reg["methods"]
-    ours = ("quadtree", "kdtree", "splittree", "covertree", "greedytree", "nn_descent")
-    ext = ("scipy_ckdtree", "pykdtree", "sklearn_kdtree", "sklearn_balltree", "pynndescent")
+    n_pts = float(reg["n"])
+    coord_ours = ("kdtree_borrow", "kdtree", "quadtree")
+    coord_ext = ("pykdtree", "scipy_ckdtree", "sklearn_kdtree")
+    other_ours = ("covertree", "greedytree", "splittree", "nn_descent")
+    other_ext = ("sklearn_balltree", "pynndescent")
     input_mb = next(iter(methods.values()))["input_mb"]
 
     cols = [
-        {"key": "retained_mb", "label": "Retained (MB)", "swatch": False},
-        {"key": "peak_mb", "label": "Peak (MB)", "swatch": False, "show_rel": False},
+        {"key": "peak_mb", "label": "Peak memory (MB)", "swatch": False},
         {"key": "query_ms", "label": "Query (ms)", "swatch": False, "pill": "1T"},
     ]
     table_rows: list[dict[str, Any]] = []
     ref_idx: int | None = None
     data_count = 0
 
-    for g_title, keys in (("spatial-trees (owned coords)", ours), ("External baselines", ext)):
+    for g_title, keys in (
+        ("Coordinate trees (spatial-trees)", coord_ours),
+        ("Coordinate trees (external)", coord_ext),
+        ("Metric, split, & ANN indices", (*other_ours, *other_ext)),
+    ):
         active = [k for k in keys if k in methods]
         if not active:
             continue
         table_rows.append({"group": g_title})
         for k in active:
             m = methods[k]
-            peak_x = m["peak_mb"] / max(m["retained_mb"], 1e-6)
+            peak_bpp = m["peak_mb"] * (1024.0 * 1024.0) / n_pts
             if k == "scipy_ckdtree":
                 ref_idx = data_count
             data_count += 1
-            table_rows.append(
-                {
-                    "label": _lib_label(k),
-                    "lib_key": k,
-                    "values": {
-                        "retained_mb": m["retained_mb"],
-                        "peak_mb": m["peak_mb"],
-                        "query_ms": m["query_ms"],
-                    },
-                    "tips": {
-                        "retained_mb": (
-                            f"{m['bytes_per_point']:.0f} B/pt (excludes {input_mb:.2f} MB input)"
-                        ),
-                        "peak_mb": f"{peak_x:.2f}× retained · build {m['build_ms']:.2f} ms",
-                        "query_ms": f"build {m['build_ms']:.2f} ms · query {m['query_ms']:.2f} ms",
-                    },
-                }
-            )
+            row_entry: dict[str, Any] = {
+                "label": _lib_label(k),
+                "lib_key": k,
+                "values": {
+                    "peak_mb": m["peak_mb"],
+                    "query_ms": m["query_ms"],
+                },
+                "tips": {
+                    "peak_mb": (
+                        f"{peak_bpp:.0f} B/pt peak · build {m['build_ms']:.2f} ms "
+                        f"(excludes {input_mb:.2f} MB input)"
+                    ),
+                    "query_ms": f"build {m['build_ms']:.2f} ms · query {m['query_ms']:.2f} ms",
+                },
+            }
+            if k == "kdtree_borrow":
+                row_entry["pill"] = "copy_data=False"
+            table_rows.append(row_entry)
 
     tbl = render_heat_table(
         row_header="Index",
@@ -626,57 +571,30 @@ def render_memory_primary(regime_key: str) -> str:
         ref_row_idx=ref_idx,
         ref_label="scipy.cKDTree",
         unit="MB / ms",
-        footnote=f"Raw float64 input = {input_mb:.2f} MB (pre-allocated before memray).",
+        footnote=f"Peak build heap excluding pre-allocated {input_mb:.2f} MB input array (1T).",
     )
+    scatter_keys = (*coord_ours, *coord_ext, *other_ours, *other_ext)
     scatter_pts = [
-        (k, methods[k]["retained_mb"], methods[k]["query_ms"])
-        for k in (*ours, *ext)
-        if k in methods
+        (k, methods[k]["peak_mb"], methods[k]["query_ms"]) for k in scatter_keys if k in methods
     ]
     svg = render_tradeoff_scatter(
-        f"{reg['label']} — Retained Heap vs. Query Latency (1T)",
+        f"{reg['label']} — Peak Memory vs. Query Latency (1T)",
         scatter_pts,
+        x_label="Peak build memory (MB, log scale; excludes input)",
         width=680,
-        plot_height=210,
+        plot_height=205,
     )
-    takeaway = render_takeaway(
-        "<code>spatial-trees</code> owns a permuted <code>float64</code> coordinate copy "
-        f"({input_mb:.2f} MB here) for contiguous leaf scans, while "
-        "<code>scipy</code>/<code>pykdtree</code> borrow the caller's array without copying."
-    )
-    return takeaway + tbl + svg
-
-
-def render_memory_bars(regime_key: str) -> str:
-    """Progressive-disclosure drawer: Retained vs Peak Build paired bar chart."""
-    reg = _data()["memory"][regime_key]
-    methods = reg["methods"]
-    bar_rows = [
-        (
-            k,
-            methods[k]["retained_mb"],
-            methods[k]["peak_mb"],
-            f"({methods[k]['bytes_per_point']:.0f} B/pt)",
-        )
-        for k in sorted(methods, key=lambda x: methods[x]["retained_mb"])
-    ]
-    return render_paired_bar_chart(
-        f"{reg['label']} — Retained Index (light) vs. Peak Build Allocation (solid)",
-        bar_rows,
-        pair_labels=("Retained index (MB)", "Peak build heap (MB)"),
-        unit="MB",
-        width=680,
-    )
+    return svg + _details_drawer("Data table", tbl)
 
 
 def render_approx_tab(dim: int) -> str:
-    """Compact Recall@10 vs Latency Pareto plot + operating-point summary table."""
+    """Recall@10 vs Latency Pareto plot + operating-point table for NNDescent vs pynndescent."""
     entry = next(r for r in _data()["approx_highd"] if r["d"] == dim)
     exact = entry["exact_ref"]
     series = entry["series"]
 
     curves: list[tuple[str, list[tuple[float, float, str]]]] = []
-    for key in ("nn_descent", "kdtree_eps", "greedytree_eps", "pynndescent"):
+    for key in ("nn_descent", "pynndescent", "kdtree_eps"):
         if key not in series:
             continue
         pts = [(p["query_ms"], p["recall"], p["param"]) for p in series[key]["points"]]
@@ -691,7 +609,7 @@ def render_approx_tab(dim: int) -> str:
             1.01,
         ),
         width=680,
-        plot_height=210,
+        plot_height=205,
     )
 
     cols = [
@@ -728,12 +646,11 @@ def render_approx_tab(dim: int) -> str:
         },
         {"group": "Approximate operating points"},
     ]
-    for key in ("nn_descent", "pynndescent", "kdtree_eps", "greedytree_eps"):
+    for key in ("nn_descent", "pynndescent", "kdtree_eps"):
         if key not in series:
             continue
         pts = series[key]["points"]
         b_ms = series[key]["build_ms"]
-        # Pick 2 informative operating points (balanced + high-recall) to keep table compact.
         picks = [pts[1], pts[-2]] if len(pts) >= 4 else [pts[0], pts[-1]]
         seen: set[str] = set()
         for pt in picks:
@@ -762,50 +679,64 @@ def render_approx_tab(dim: int) -> str:
         ref_row_idx=0,
         ref_label="Exact KdTree",
         unit="ms / %",
-        footnote=f"d={dim} in-distribution clusters (24 centers, σ=1.2); 1T.",
+        footnote=(
+            f"d={dim} clusters (24 centers, σ=1.2, 1T); pynndescent timed after Numba JIT warm-up."
+        ),
     )
-    takeaway = render_takeaway(
-        f"At d={dim}, <code>NNDescent</code> reaches 98.5%–99.9% recall without JIT warm-up; "
-        f"exact <code>KdTree</code> ({exact['kdtree_query_ms']:.1f} ms) stays competitive on "
-        "clusters while <code>pynndescent</code> leads query speed at ~90–96% recall."
-    )
-    return takeaway + tbl + pareto_svg
+    return pareto_svg + _details_drawer("Data table", tbl)
 
 
-def render_rust_crates_table() -> str:
-    """Compact tall table for pure-Rust crate comparison."""
+def render_rust_crates_primary() -> str:
+    """Pure-Rust crate scaling plot with build & query table + d=8 bar in a drawer."""
     rows_raw = _data()["rust_crates"]
+    by_d = {r["d"]: r for r in rows_raw}
     dims = [r["d"] for r in rows_raw]
-    cols = [{"key": f"d{d}", "label": f"d = {d}", "swatch": False} for d in dims]
-    keys = ("spatial_trees", "kiddo", "rstar")
+    crates = ("spatial_trees", "kiddo", "rstar")
+    series = [(k, [by_d[d][k]["query_ms"] for d in dims]) for k in crates]
+    scale_svg = render_scaling_chart(
+        "Pure-Rust Crates — Exact k-NN Query Latency (n=10k uniform, k=10, 1T)",
+        [f"d={d}" for d in dims],
+        series,
+        x_title="Euclidean dimension d",
+        y_unit="ms",
+        log_y=True,
+        width=680,
+        plot_height=195,
+        subtitle="Solid = spatial_trees (dyn d) · Dashed = kiddo (const D) & rstar",
+    )
+    cols = [
+        {"key": "b2", "label": "d=2 build", "swatch": False, "heat": False},
+        {"key": "q2", "label": "d=2 query", "swatch": False},
+        {"key": "q3", "label": "d=3 query", "swatch": False},
+        {"key": "b8", "label": "d=8 build", "swatch": False, "heat": False},
+        {"key": "q8", "label": "d=8 query", "swatch": False},
+    ]
     table_rows: list[dict[str, Any]] = []
-    for k in keys:
-        vals = {f"d{r['d']}": r[k]["query_ms"] for r in rows_raw}
-        tips = {f"d{r['d']}": f"build {r[k]['build_ms']:.2f} ms" for r in rows_raw}
+    for k in crates:
         pill = {"spatial_trees": "dyn d", "kiddo": "const D", "rstar": "R*-tree"}[k]
         table_rows.append(
-            {"label": _lib_label(k), "lib_key": k, "pill": pill, "values": vals, "tips": tips}
+            {
+                "label": _lib_label(k),
+                "lib_key": k,
+                "pill": pill,
+                "values": {
+                    "b2": by_d[2][k]["build_ms"],
+                    "q2": by_d[2][k]["query_ms"],
+                    "q3": by_d[3][k]["query_ms"],
+                    "b8": by_d[8][k]["build_ms"],
+                    "q8": by_d[8][k]["query_ms"],
+                },
+                "tips": {"q3": f"build {by_d[3][k]['build_ms']:.2f} ms"},
+            }
         )
-    return render_heat_table(
+    tbl = render_heat_table(
         row_header="Crate",
         columns=cols,
         rows=table_rows,
         orient="cols",
         ref_row_idx=1,
         ref_label="kiddo 5.3",
-        unit="ms (query)",
+        unit="ms (build & query)",
         footnote="n=10,000 uniform, m=512, k=10, Rust --release (1T, f64).",
     )
-
-
-def render_rust_crates_bar() -> str:
-    """Progressive-disclosure Build+Query stacked bar for Rust crates at d=8."""
-    r8 = next(r for r in _data()["rust_crates"] if r["d"] == 8)
-    bar_rows = [
-        (k, r8[k]["build_ms"], r8[k]["query_ms"]) for k in ("spatial_trees", "kiddo", "rstar")
-    ]
-    return render_stacked_bar_chart(
-        "Pure-Rust Crates at d=8 — Build + Query Breakdown (1T)",
-        bar_rows,
-        width=680,
-    )
+    return scale_svg + _details_drawer("Data table", tbl)

@@ -17,16 +17,17 @@ from ._core import (
     py_morton_encode_2d,
     py_morton_encode_3d,
 )
-from .types import BTreeStructure, Distances, Indices, Indptr, Points, as_points
-from .utility import ensure
-
-
-def _as_1d_float(data: ArrayLike, *, name: str) -> Distances:
-    arr = np.ascontiguousarray(np.asarray(data, dtype=np.float64))
-    ensure(arr.ndim == 1, f"{name} must be a 1D array, got {arr.ndim}D")
-    all_finite = bool(np.all(np.isfinite(arr)))
-    ensure(all_finite, f"{name} must contain only finite values")
-    return arr
+from .types import (
+    BTreeStructure,
+    Distances,
+    Indices,
+    Indptr,
+    Points,
+    as_box_bounds,
+    as_float_1d,
+    as_points,
+)
+from .utility import ensure, validate_finite_interval
 
 
 def _as_1d_i64(data: ArrayLike, *, name: str) -> Indices:
@@ -35,6 +36,17 @@ def _as_1d_i64(data: ArrayLike, *, name: str) -> Indices:
     nonneg = bool(np.all(arr >= 0)) if arr.size > 0 else True
     ensure(nonneg, f"{name} must contain non-negative integer identifiers")
     return arr
+
+
+def _normalize_kv_arrays(
+    keys: ArrayLike,
+    values: ArrayLike | None,
+) -> tuple[Distances, Indices | None]:
+    k_arr = as_float_1d(keys, name="keys")
+    v_arr = None if values is None else _as_1d_i64(values, name="values")
+    if v_arr is not None:
+        ensure(v_arr.shape[0] == k_arr.shape[0], "values length must match keys length")
+    return k_arr, v_arr
 
 
 class BTree:
@@ -67,10 +79,7 @@ class BTree:
             ensure(values is None, "values cannot be provided without keys")
             self._core = _BTree(None, None, order=order)
             return
-        k_arr = _as_1d_float(keys, name="keys")
-        v_arr = None if values is None else _as_1d_i64(values, name="values")
-        if v_arr is not None:
-            ensure(v_arr.shape[0] == k_arr.shape[0], "values length must match keys length")
+        k_arr, v_arr = _normalize_kv_arrays(keys, values)
         self._core = _BTree(k_arr, v_arr, order=order)
 
     def __len__(self) -> int:
@@ -144,10 +153,7 @@ class BTree:
             ensure(v >= 0, f"value must be non-negative, got {v}")
             self._core.insert(np.array([k], dtype=np.float64), np.array([v], dtype=np.int64))
             return
-        k_arr = _as_1d_float(keys, name="keys")
-        v_arr = None if values is None else _as_1d_i64(values, name="values")
-        if v_arr is not None:
-            ensure(v_arr.shape[0] == k_arr.shape[0], "values length must match keys length")
+        k_arr, v_arr = _normalize_kv_arrays(keys, values)
         self._core.insert(k_arr, v_arr)
 
     def remove(
@@ -173,10 +179,7 @@ class BTree:
                 ensure(v_int >= 0, f"value must be non-negative, got {v_int}")
                 v_arr = np.array([v_int], dtype=np.int64)
             return bool(self._core.remove(np.array([k], dtype=np.float64), v_arr)[0])
-        k_arr = _as_1d_float(keys, name="keys")
-        v_arr = None if values is None else _as_1d_i64(values, name="values")
-        if v_arr is not None:
-            ensure(v_arr.shape[0] == k_arr.shape[0], "values length must match keys length")
+        k_arr, v_arr = _normalize_kv_arrays(keys, values)
         return self._core.remove(k_arr, v_arr)
 
     def count_range(self, low: float, high: float) -> int:
@@ -191,9 +194,7 @@ class BTree:
         Returns:
             Number of stored entries inside ``[low, high]``.
         """
-        lo, hi = float(low), float(high)
-        ensure(math.isfinite(lo) and math.isfinite(hi), "range bounds must be finite")
-        ensure(lo <= hi, f"low {low} must be <= high {high}")
+        lo, hi = validate_finite_interval(low, high)
         return self._core.count_range(lo, hi)
 
     def rank(self, key: float) -> int:
@@ -262,16 +263,13 @@ class BTree:
             ``(keys, values)`` for scalar bounds, or CSR ``(indptr, keys, values)`` for 1D arrays.
         """
         if isinstance(low, (int, float, np.number)) and isinstance(high, (int, float, np.number)):
-            lo, hi = float(low), float(high)
-            ensure(math.isfinite(lo) and math.isfinite(hi), "range bounds must be finite")
-            ensure(lo <= hi, f"low {low} must be <= high {high}")
+            lo, hi = validate_finite_interval(float(low), float(high))
             _, ks, vs = self._core.range_scan(
                 np.array([lo], dtype=np.float64), np.array([hi], dtype=np.float64)
             )
             return ks, vs
-        lo_arr = _as_1d_float(low, name="low")
-        hi_arr = _as_1d_float(high, name="high")
-        ensure(lo_arr.shape[0] == hi_arr.shape[0], "low and high must have equal length")
+        lo_arr = as_float_1d(low, name="low")
+        hi_arr = as_float_1d(high, name="high", length=lo_arr.shape[0])
         ordered = bool(np.all(lo_arr <= hi_arr)) if lo_arr.size > 0 else True
         ensure(ordered, "every range must satisfy low <= high")
         return self._core.range_scan(lo_arr, hi_arr)
@@ -286,20 +284,8 @@ class BTree:
 
     def structure(self) -> BTreeStructure:
         """Export a read-only structural snapshot for inspection and visualization."""
-        (n_entries, n_nodes, order, height), arrays = self._core.structure()
-        parent, depth, key_counts, subtree_sizes, min_keys, max_keys = arrays
-        return BTreeStructure(
-            n_entries=n_entries,
-            n_nodes=n_nodes,
-            order=order,
-            height=height,
-            parent=parent,
-            depth=depth,
-            key_counts=key_counts,
-            subtree_sizes=subtree_sizes,
-            min_keys=min_keys,
-            max_keys=max_keys,
-        )
+        meta, arrays = self._core.structure()
+        return BTreeStructure(*meta, *arrays)
 
 
 def morton_encode(coords: ArrayLike) -> NDArray[np.uint64]:
@@ -416,8 +402,7 @@ class SpatialBTree:
         bounds: tuple[float, float, float, float] | None = None,
         order: int = 16,
     ) -> None:
-        pts = as_points(points, name="points")
-        ensure(pts.shape[1] == 2, f"points must have shape (n, 2), got {pts.shape}")
+        pts = as_points(points, name="points", dim=2)
         ensure(order >= 4, f"order must be at least 4, got {order}")
         if bounds is not None:
             x0, y0, x1, y1 = (float(v) for v in bounds)
@@ -482,8 +467,7 @@ class SpatialBTree:
             valid = arr.shape == (2,) and bool(np.all(np.isfinite(arr)))
             ensure(valid, "point must be a finite (2,) array")
             return int(self._core.insert(arr.reshape(1, 2))[0])
-        pts = as_points(arr, name="points")
-        ensure(pts.shape[1] == 2, f"points must have shape (m, 2), got {pts.shape}")
+        pts = as_points(arr, name="points", dim=2)
         return self._core.insert(pts)
 
     def remove(self, point_ids: int | ArrayLike) -> bool | NDArray[np.bool_]:
@@ -519,19 +503,12 @@ class SpatialBTree:
         lo_arr = np.ascontiguousarray(np.asarray(low, dtype=np.float64))
         hi_arr = np.ascontiguousarray(np.asarray(high, dtype=np.float64))
         if lo_arr.ndim == 1 and hi_arr.ndim == 1:
-            ensure(
-                lo_arr.shape == (2,) and hi_arr.shape == (2,),
-                "low and high must each have shape (2,)",
-            )
-            finite = bool(np.all(np.isfinite(lo_arr)) and np.all(np.isfinite(hi_arr)))
-            ordered = bool(lo_arr[0] <= hi_arr[0] and lo_arr[1] <= hi_arr[1])
-            ensure(finite and ordered, "box bounds must be finite with low <= high")
-            _, ids = self._core.query_box(lo_arr.reshape(1, 2), hi_arr.reshape(1, 2))
+            lo_1d, hi_1d = as_box_bounds(lo_arr, hi_arr, 2)
+            _, ids = self._core.query_box(lo_1d.reshape(1, 2), hi_1d.reshape(1, 2))
             return ids
-        lo = as_points(lo_arr, name="low")
-        hi = as_points(hi_arr, name="high")
-        shape_ok = lo.shape == hi.shape and lo.shape[1] == 2
-        ensure(shape_ok, "low and high must both have matching shape (m, 2)")
+        lo = as_points(lo_arr, name="low", dim=2)
+        hi = as_points(hi_arr, name="high", dim=2)
+        ensure(lo.shape == hi.shape, "low and high must both have matching shape (m, 2)")
         ordered = bool(np.all(lo <= hi)) if lo.shape[0] > 0 else True
         ensure(ordered, "every box must satisfy low <= high along both axes")
         return self._core.query_box(lo, hi)

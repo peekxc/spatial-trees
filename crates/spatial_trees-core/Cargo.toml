@@ -11,11 +11,13 @@ description.workspace = true
 bench = false
 
 [features]
-default = []
+default = ["ndarray"]
+ndarray = ["dep:ndarray"]
 parallel = ["dep:rayon"]
+compact-errors = []
 
 [dependencies]
-ndarray = "0.16"
+ndarray = { version = "0.16", optional = true }
 rayon = { version = "1.10", optional = true }
 
 [dev-dependencies]

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -19,9 +18,16 @@ from .types import (
     Points,
     QuadTreeStructure,
     RadiusGraph,
+    as_box_bounds,
+    as_float_1d,
     as_points,
 )
-from .utility import ensure
+from .utility import (
+    ensure,
+    validate_radius,
+)
+from .utility import validate_nonneg_finite as _validate_nonneg
+from .utility import validate_positive_finite as _validate_positive
 
 type KernelName = Literal[
     "inverse_square",
@@ -37,18 +43,6 @@ type KernelName = Literal[
 
 type ExpansionOrder = Literal[0, 2]
 """Supported Taylor expansion orders around each cell's weighted centroid."""
-
-
-def _validate_nonneg(value: float, name: str) -> float:
-    val = float(value)
-    ensure(math.isfinite(val) and val >= 0.0, f"{name} must be finite and >= 0, got {value}")
-    return val
-
-
-def _validate_positive(value: float, name: str) -> float:
-    val = float(value)
-    ensure(math.isfinite(val) and val > 0.0, f"{name} must be finite and > 0, got {value}")
-    return val
 
 
 @dataclass(frozen=True)
@@ -317,20 +311,7 @@ def _resolve_kernel(
 
 
 def _normalize_weights(weights: ArrayLike | None, n_points: int) -> Distances | None:
-    if weights is None:
-        return None
-    arr = np.ascontiguousarray(np.asarray(weights, dtype=np.float64))
-    ensure(arr.ndim == 1, f"weights must be a 1D array, got {arr.ndim}D")
-    ensure(arr.shape[0] == n_points, f"weights length {arr.shape[0]} != n_points {n_points}")
-    all_finite = bool(np.all(np.isfinite(arr)))
-    ensure(all_finite, "weights must contain only finite values")
-    return arr
-
-
-def _validate_2d_points(data: ArrayLike, *, name: str) -> Points:
-    arr = as_points(data, name=name)
-    ensure(arr.shape[1] == 2, f"{name} must have shape (n, 2), got {arr.shape}")
-    return arr
+    return None if weights is None else as_float_1d(weights, name="weights", length=n_points)
 
 
 class QuadTree:
@@ -364,7 +345,7 @@ class QuadTree:
         leaf_size: int = 8,
         max_depth: int = 32,
     ) -> None:
-        pts = _validate_2d_points(points, name="points")
+        pts = as_points(points, name="points", dim=2)
         w_arr = _normalize_weights(weights, pts.shape[0])
         ensure(leaf_size >= 1, f"leaf_size must be at least 1, got {leaf_size}")
         ensure(max_depth >= 1, f"max_depth must be at least 1, got {max_depth}")
@@ -444,13 +425,7 @@ class QuadTree:
         Returns:
             Sorted 1D ``int64`` array of matching point indices.
         """
-        lo = np.asarray(low, dtype=np.float64)
-        hi = np.asarray(high, dtype=np.float64)
-        ensure(lo.shape == (2,) and hi.shape == (2,), "low and high must each have shape (2,)")
-        finite = bool(np.all(np.isfinite(lo)) and np.all(np.isfinite(hi)))
-        ensure(finite, "box bounds must be finite")
-        ordered = bool(lo[0] <= hi[0] and lo[1] <= hi[1])
-        ensure(ordered, "low coordinates must be <= high coordinates along both axes")
+        lo, hi = as_box_bounds(low, high, 2)
         return self._core.query_box(float(lo[0]), float(lo[1]), float(hi[0]), float(hi[1]))
 
     def query_knn(self, queries: ArrayLike, k: int = 1) -> KnnResult:
@@ -464,7 +439,7 @@ class QuadTree:
             [KnnResult][spatial_trees.types.KnnResult] holding ``(m, k_eff)`` indices and distances.
         """
         ensure(k >= 0, f"k must be non-negative, got {k}")
-        q = _validate_2d_points(queries, name="queries")
+        q = as_points(queries, name="queries", dim=2)
         indices, distances = self._core.query_knn(q, k)
         return KnnResult(indices=indices, distances=distances)
 
@@ -478,10 +453,8 @@ class QuadTree:
         Returns:
             [RadiusGraph][spatial_trees.types.RadiusGraph] storing CSR neighbors and distances.
         """
-        r = float(radius)
-        rad_ok = (not math.isnan(r)) and r >= 0.0
-        ensure(rad_ok, f"radius must be non-negative and non-NaN, got {radius}")
-        q = _validate_2d_points(queries, name="queries")
+        r = validate_radius(radius)
+        q = as_points(queries, name="queries", dim=2)
         indptr, indices, data = self._core.query_radius(q, r)
         return RadiusGraph(indptr=indptr, indices=indices, data=data)
 
@@ -498,10 +471,8 @@ class QuadTree:
         Returns:
             ``(m,)`` ``int64`` array of neighbor counts per query row.
         """
-        r = float(radius)
-        rad_ok = (not math.isnan(r)) and r >= 0.0
-        ensure(rad_ok, f"radius must be non-negative and non-NaN, got {radius}")
-        q = _validate_2d_points(queries, name="queries")
+        r = validate_radius(radius)
+        q = as_points(queries, name="queries", dim=2)
         return self._core.count_radius(q, r)
 
     def barnes_hut(
@@ -553,7 +524,7 @@ class QuadTree:
             tgt = struct.points
             self_ids = np.arange(self.n_points, dtype=np.int64) if exclude_self else None
         else:
-            tgt = _validate_2d_points(targets, name="targets")
+            tgt = as_points(targets, name="targets", dim=2)
             self_ids = None
 
         cfg = (kernel_name, int(order), th, param)
@@ -601,7 +572,7 @@ class QuadTree:
         struct = self.structure()
         src_seq: Any = struct.weights if values is None else values
         ensure(len(src_seq) == self.n_points, "values length must equal n_points")
-        tgt = struct.points if targets is None else _validate_2d_points(targets, name="targets")
+        tgt = struct.points if targets is None else as_points(targets, name="targets", dim=2)
         if self.n_points == 0 or tgt.shape[0] == 0:
             return BarnesHutResult(
                 values=np.zeros((tgt.shape[0],), dtype=np.float64),
@@ -636,34 +607,7 @@ class QuadTree:
             [QuadTreeStructure][spatial_trees.types.QuadTreeStructure] snapshot of the tree.
         """
         meta, arrays = self._core.structure()
-        n_points, n_nodes, height = meta
-        (
-            children,
-            parent,
-            depth,
-            counts,
-            cell_centers,
-            cell_sides,
-            total_weight,
-            centroids,
-            points,
-            weights,
-        ) = arrays
-        return QuadTreeStructure(
-            n_points=n_points,
-            n_nodes=n_nodes,
-            height=height,
-            children=children,
-            parent=parent,
-            depth=depth,
-            counts=counts,
-            cell_centers=cell_centers,
-            cell_sides=cell_sides,
-            total_weight=total_weight,
-            centroids=centroids,
-            points=points,
-            weights=weights,
-        )
+        return QuadTreeStructure(*meta, *arrays)
 
 
 def _assign_leaf_members(struct: QuadTreeStructure) -> dict[int, list[int]]:

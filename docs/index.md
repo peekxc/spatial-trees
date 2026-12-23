@@ -12,14 +12,14 @@ hide:
     <a href="https://github.com/peekxc/spatial-trees/releases"><img src="https://img.shields.io/badge/-v0.1.0-ea580c?style=flat-square&logo=pypi&logoColor=white" alt="Version 0.1.0"></a>
     <a href="https://github.com/peekxc/spatial-trees/blob/main/pyproject.toml"><img src="https://img.shields.io/badge/-3.12--3.14-3776ab?style=flat-square&logo=python&logoColor=white" alt="Python 3.12-3.14"></a>
     <a href="https://github.com/peekxc/spatial-trees/tree/main/crates/spatial_trees-core"><img src="https://img.shields.io/badge/-spatial__trees--core-dea584?style=flat-square&logo=rust&logoColor=black" alt="Rust spatial_trees-core"></a>
-    <a href="playground/"><img src="https://img.shields.io/badge/-198.1%20KB%20gzip-654ff0?style=flat-square&logo=webassembly&logoColor=white" alt="WASM 198.1 KB gzip — open live playground"></a>
+    <a href="playground/"><img src="https://img.shields.io/badge/-22--60%20KB%20gzip%20%2F%20module-654ff0?style=flat-square&logo=webassembly&logoColor=white" alt="Modular WASM 22–60 KB gzip per submodule — open live playground"></a>
     <a href="https://github.com/peekxc/spatial-trees/blob/main/LICENSE"><img src="https://img.shields.io/badge/-Apache--2.0-16a34a?style=flat-square&logo=apache&logoColor=white" alt="Apache-2.0 License"></a>
   </p>
 </div>
 
 --8<-- "docs/_includes/attribution.html"
 
-`spatial-trees` provides exact and approximate spatial, metric, and interval trees for common problems in computational geometry—proximity search, metric minimum spanning trees, hierarchical kernel sums, and range or interval queries. A single pure-Rust core compiles to a ≤ 2 MB Python extension whose only runtime dependency is NumPy, and to a < 200 KB gzipped WebAssembly module you can try live in the [Playground](playground/).
+`spatial-trees` provides exact and approximate spatial, metric, and interval trees for common problems in computational geometry—proximity search, metric minimum spanning trees, hierarchical kernel sums, and range or interval queries. A single pure-Rust core compiles to a ~1 MB Python wheel whose only runtime dependency is NumPy, and to tree-shakable WebAssembly submodules (~22–60 KB gzipped each, or ~182 KB combined) you can try live in the [Playground](playground/).
 
 The goal of `spatial-trees` is [competitive CPU performance](benchmarks/index.md) across a unified geometric API *without* inflating your package's dependency chain by hundreds of megabytes[^1].
 
@@ -62,7 +62,7 @@ Install from source (requires a Rust toolchain and `pip` or `uv`):
 === "Parallel (Rayon)"
 
     ```bash
-    # Enable multi-threaded batch queries and Barnes-Hut via Rayon
+    # Enable multi-threaded tree builds, batch queries, dual-tree traversals, and kernel sums
     pip install . --config-settings=build-args="--features=parallel"
 
     # Or for local editable development
@@ -78,7 +78,7 @@ Install from source (requires a Rust toolchain and `pip` or `uv`):
     ```
 
 ??? info "Optional Rayon parallelism"
-    Default builds compile single-threaded with no extra Rust crates (keeping both the Python wheel and WebAssembly bundle minimal). Enabling the `parallel` Cargo feature activates [Rayon](https://docs.rs/rayon) multi-threading for batch `query_knn`, `query_radius`, `count_radius`, and hierarchical `barnes_hut` evaluations on batches of at least 256 queries. Check availability at runtime with `spatial_trees.has_parallel()`, control thread count with the `RAYON_NUM_THREADS` environment variable, or enable `features = ["parallel"]` when depending on `spatial_trees-core` from Rust. WebAssembly builds leave `parallel` disabled.
+    Default builds compile single-threaded with no extra Rust crates (keeping both the Python wheel and WebAssembly bundle minimal). Enabling the `parallel` Cargo feature activates [Rayon](https://docs.rs/rayon) multi-threading for `KdTree`/`SplitTree`/`GreedyTree` (`method="fvm"`) builds, batch `query_knn`/`query_radius`/`count_radius` (on batches of at least 256 queries), dual-tree traversals (`dual_knn`, `dual_radius_graph`, `mst`), and hierarchical kernel sums (`barnes_hut`, `dual_kernel_sum`). Check availability at runtime with `spatial_trees.has_parallel()`, control thread count with the `RAYON_NUM_THREADS` environment variable, or enable `features = ["parallel"]` when depending on `spatial_trees-core` from Rust. WebAssembly builds leave `parallel` disabled.
 
 Build an index and query NumPy arrays directly in Rust with the GIL released:
 
@@ -136,4 +136,4 @@ Build an index and query NumPy arrays directly in Rust with the GIL released:
 
 Compare every index side by side on the [Trees overview](trees/), inspect latency and `memray` footprints in [Benchmarks](benchmarks/), or experiment live in the browser [Playground](playground/).
 
-[^1]: For comparison, `scipy` (~40 MB), `scikit-learn` + `scipy` (~50 MB), `numba`/`llvmlite` (~45 MB, used by `pynndescent` and `fast-hdbscan`), and [PyTorch](https://pypi.org/project/torch/#files) (> 800 MB, used by `kernox`) each dwarf a standalone ~1.7 MB compiled wheel.
+[^1]: For comparison, `scipy` (~40 MB), `scikit-learn` + `scipy` (~50 MB), `numba`/`llvmlite` (~45 MB, used by `pynndescent` and `fast-hdbscan`), and [PyTorch](https://pypi.org/project/torch/#files) (> 800 MB, used by `kernox`) each dwarf a standalone ~1 MB compiled wheel.

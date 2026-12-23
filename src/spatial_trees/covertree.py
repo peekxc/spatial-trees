@@ -11,14 +11,14 @@ from ._core import _CoverTree
 from .metrics import MetricSpec, normalize_cover_metric
 from .types import (
     CoverTreeStructure,
-    Distances,
     Indices,
     KnnResult,
     Points,
     RadiusGraph,
     as_points,
+    as_precomputed_distances,
 )
-from .utility import ensure, infer_condensed_size
+from .utility import ensure, validate_nonneg_finite, validate_radius
 
 
 def _validate_base(base: float) -> float:
@@ -100,24 +100,12 @@ class CoverTree:
             Constructed [CoverTree][spatial_trees.covertree.CoverTree] over the finite space.
         """
         b = _validate_base(base)
-        arr = np.ascontiguousarray(np.asarray(distances, dtype=np.float64))
-        all_finite = bool(np.all(np.isfinite(arr)))
-        ensure(all_finite, "distances must contain only finite values")
-        non_neg = bool(np.all(arr >= 0.0))
-        ensure(non_neg, "distances must be non-negative")
-
-        if arr.ndim == 2:
-            ensure(
-                arr.shape[0] == arr.shape[1],
-                f"square distance matrix must have shape (n, n), got {arr.shape}",
-            )
-            core = _CoverTree.from_square(arr, base=b)
-            return cls(np.zeros((0, 1)), _core=core)
-
-        ensure(arr.ndim == 1, f"distances must be 1D condensed or 2D square, got {arr.ndim}D")
-        n = infer_condensed_size(int(arr.shape[0])) if n_points is None else n_points
-        ensure(n >= 0, f"n_points must be non-negative, got {n}")
-        core = _CoverTree.from_condensed(n, arr, base=b)
+        arr, n = as_precomputed_distances(distances, n_points=n_points)
+        core = (
+            _CoverTree.from_square(arr, base=b)
+            if n is None
+            else _CoverTree.from_condensed(n, arr, base=b)
+        )
         return cls(np.zeros((0, 1)), _core=core)
 
     def __len__(self) -> int:
@@ -212,9 +200,7 @@ class CoverTree:
         Returns:
             Sorted 1D ``int64`` array of representative point indices.
         """
-        r = float(radius)
-        ensure((not math.isnan(r)) and r >= 0.0, f"radius must be non-negative, got {radius}")
-        return self._core.net_at_radius(r)
+        return self._core.net_at_radius(validate_radius(radius))
 
     def insert(self, points: ArrayLike) -> int | Indices:
         """Insert one coordinate point ``(d,)`` or a batch ``(m, d)`` in place.
@@ -301,12 +287,8 @@ class CoverTree:
         """
         ensure(self.metric != "precomputed", "use dual_knn for precomputed cover trees")
         ensure(k >= 0, f"k must be non-negative, got {k}")
-        eps_f = float(eps)
-        ensure(math.isfinite(eps_f) and eps_f >= 0.0, f"eps must be finite and >= 0, got {eps}")
-        q = as_points(queries, name="queries")
-        ensure(q.shape[1] == self.dim, f"query dim {q.shape[1]} != tree dim {self.dim}")
-        indices: Indices
-        distances: Distances
+        eps_f = validate_nonneg_finite(eps, "eps")
+        q = as_points(queries, name="queries", dim=self.dim)
         indices, distances = self._core.query_knn(q, k, eps_f)
         return KnnResult(indices=indices, distances=distances)
 
@@ -324,11 +306,8 @@ class CoverTree:
             ``(m,)`` ``int64`` array of neighbor counts per query row.
         """
         ensure(self.metric != "precomputed", "count_radius is unsupported for precomputed trees")
-        r = float(radius)
-        rad_ok = (not math.isnan(r)) and r >= 0.0
-        ensure(rad_ok, f"radius must be non-negative and non-NaN, got {radius}")
-        q = as_points(queries, name="queries")
-        ensure(q.shape[1] == self.dim, f"query dim {q.shape[1]} != tree dim {self.dim}")
+        r = validate_radius(radius)
+        q = as_points(queries, name="queries", dim=self.dim)
         return self._core.count_radius(q, r)
 
     def query_radius(self, queries: ArrayLike, radius: float) -> RadiusGraph:
@@ -345,11 +324,8 @@ class CoverTree:
             [RadiusGraph][spatial_trees.types.RadiusGraph] storing CSR neighbors and distances.
         """
         ensure(self.metric != "precomputed", "use dual_radius_graph for precomputed cover trees")
-        r = float(radius)
-        rad_ok = (not math.isnan(r)) and r >= 0.0
-        ensure(rad_ok, f"radius must be non-negative and non-NaN, got {radius}")
-        q = as_points(queries, name="queries")
-        ensure(q.shape[1] == self.dim, f"query dim {q.shape[1]} != tree dim {self.dim}")
+        r = validate_radius(radius)
+        q = as_points(queries, name="queries", dim=self.dim)
         indptr, indices, data = self._core.query_radius(q, r)
         return RadiusGraph(indptr=indptr, indices=indices, data=data)
 
@@ -363,17 +339,4 @@ class CoverTree:
             [CoverTreeStructure][spatial_trees.types.CoverTreeStructure] snapshot of the tree.
         """
         meta, arrays = self._core.structure()
-        n_points, dim, n_nodes, base = meta
-        point_ids, parent, level, max_dist, counts, points = arrays
-        return CoverTreeStructure(
-            n_points=n_points,
-            dim=dim,
-            n_nodes=n_nodes,
-            base=base,
-            point_ids=point_ids,
-            parent=parent,
-            level=level,
-            max_dist=max_dist,
-            counts=counts,
-            points=points,
-        )
+        return CoverTreeStructure(*meta, *arrays)
