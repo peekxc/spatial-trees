@@ -27,14 +27,14 @@ from .types import (
     SplitRuleName,
     TraversalOrderName,
     TraversalStats,
+    as_float_1d,
     as_points,
     as_precomputed_distances,
+    validate_choice,
 )
-from .utility import ensure, validate_traversal
+from .utility import ensure
 
 type MstTreeKind = Literal["auto", "kdtree", "covertree", "greedytree", "splittree", "quadtree"]
-
-_VALID_TREES = frozenset({"auto", "kdtree", "covertree", "greedytree", "splittree", "quadtree"})
 
 
 def _build_mst_tree(
@@ -72,11 +72,9 @@ def _resolve_tree(
     base: float,
 ) -> tuple[SpatialTree, Points | None]:
     if isinstance(data, (KdTree, CoverTree, GreedyTree, SplitTree, QuadTree)):
-        pts = data.structure().points if data.dim == 2 else None
-        return data, pts
+        return data, data.points if data.dim == 2 else None
 
-    msg = f"unsupported tree kind {tree_kind!r}; expected one of {sorted(_VALID_TREES)}"
-    ensure(tree_kind in _VALID_TREES, msg)
+    validate_choice(tree_kind, MstTreeKind, "tree")
     arr = as_points(data, name="points")
     canonical, order = normalize_cover_metric(metric, p=p)
     built = _build_mst_tree(
@@ -108,14 +106,8 @@ def _resolve_core_distances(
         knn = dual_knn(tree, k=k_eff, traversal=traversal, pruning=pruning, exclude_self=False)
         return np.ascontiguousarray(knn.distances[:, k_eff - 1], dtype=np.float64)
 
-    cores = np.ascontiguousarray(np.asarray(core_distances, dtype=np.float64))
-    ensure(cores.ndim == 1, f"core_distances must be 1D, got {cores.ndim}D")
-    ensure(
-        cores.shape[0] == tree.n_points,
-        f"core_distances length {cores.shape[0]} does not match n_points {tree.n_points}",
-    )
-    valid = bool(np.all(np.isfinite(cores)) and np.all(cores >= 0.0))
-    ensure(valid, "core_distances must be finite and non-negative")
+    cores = as_float_1d(core_distances, name="core_distances", length=tree.n_points)
+    ensure(bool(np.all(cores >= 0.0)), "core_distances must be finite and non-negative")
     return cores
 
 
@@ -177,14 +169,12 @@ def mst(
         T^* \\in \\operatorname*{arg\\,min}_{T} \\sum_{\\{u, v\\} \\in E(T)} d(u, v).
         $$
     """
-    validate_traversal(traversal)
+    validate_choice(traversal, TraversalOrderName, "traversal")
     if isinstance(metric, MutualReachability):
         ensure(p is None, "specify p on MutualReachability(base=..., p=...), not on mst")
-        base_metric: MetricSpec = metric.base
-        base_p = metric.p
+        base_metric, base_p = metric.base, metric.p
     else:
-        base_metric = metric
-        base_p = p
+        base_metric, base_p = metric, p
 
     built, pts = _resolve_tree(
         data,
@@ -207,12 +197,7 @@ def mst(
         edges, weights, raw_stats = dual_tree_mutual_reachability_mst(built._core, cores, cfg)
     else:
         edges, weights, raw_stats = dual_tree_mst(built._core, cfg)
-    return MstResult(
-        edges=edges,
-        weights=weights,
-        stats=TraversalStats(*raw_stats),
-        points=pts,
-    )
+    return MstResult(edges, weights, TraversalStats(*raw_stats), pts)
 
 
 def prim_mst(
@@ -255,9 +240,4 @@ def prim_mst(
     canonical, order = normalize_cover_metric(metric, p=p)
     edges, weights, raw_stats = prim_coords_mst(pts, canonical, order)
     vis_pts = pts if pts.shape[1] == 2 else None
-    return MstResult(
-        edges=edges,
-        weights=weights,
-        stats=TraversalStats(*raw_stats),
-        points=vis_pts,
-    )
+    return MstResult(edges, weights, TraversalStats(*raw_stats), vis_pts)

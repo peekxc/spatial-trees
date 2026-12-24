@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import html
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -113,6 +113,9 @@ class _Transform2D:
     def xy(self, x: float, y: float) -> tuple[float, float]:
         return self.ox + (x - self.lo_x) * self.sx, self.oy - (y - self.lo_y) * self.sy
 
+    def at(self, pts: Points, idx: Any) -> tuple[float, float]:
+        return self.xy(float(pts[idx, 0]), float(pts[idx, 1]))
+
     def scatter(
         self,
         parts: list[str],
@@ -211,12 +214,9 @@ def _panel_bg(
             f'width="{w - 2.0:.1f}" height="{h - 2.0:.1f}" rx="5"/>'
             "</clipPath></defs>"
         )
-    parts.append(
-        f'<rect class="mt-panel" x="{x0:.1f}" y="{y0:.1f}" '
-        f'width="{w:.1f}" height="{h:.1f}" rx="6"/>'
-    )
+    _rect(parts, x0, y0, w, h, 'class="mt-panel" rx="6"')
     if title is not None:
-        parts.append(f'<text class="mt-sub" x="{x0 + 12:.1f}" y="{y0 + 18:.1f}">{title}</text>')
+        _text(parts, x0 + 12, y0 + 18, title, "mt-sub")
 
 
 def _svg_edge(parts: list[str], p1: tuple[float, float], p2: tuple[float, float]) -> None:
@@ -224,6 +224,58 @@ def _svg_edge(parts: list[str], p1: tuple[float, float], p2: tuple[float, float]
         f'<line class="mt-edge" x1="{p1[0]:.1f}" y1="{p1[1]:.1f}" '
         f'x2="{p2[0]:.1f}" y2="{p2[1]:.1f}"/>'
     )
+
+
+def _line(parts: list[str], x1: float, y1: float, x2: float, y2: float, style: str) -> None:
+    parts.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" {style}/>')
+
+
+def _circle(parts: list[str], cx: float, cy: float, r: float, style: str) -> None:
+    parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r:.1f}" {style}/>')
+
+
+def _rect(parts: list[str], x: float, y: float, w: float, h: float, style: str) -> None:
+    parts.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" {style}/>')
+
+
+def _text(parts: list[str], x: float, y: float, label: object, cls: str, attrs: str = "") -> None:
+    parts.append(f'<text class="{cls}" x="{x:.1f}" y="{y:.1f}"{attrs}>{label}</text>')
+
+
+def _draw_tree_edges(
+    parts: list[str],
+    coords: dict[int, tuple[float, float]],
+    nodes: Iterable[int],
+    parent_of: Callable[[int], int],
+) -> None:
+    """Draw parent-to-child edges for every node in `nodes` whose parent is also placed."""
+    for nid in nodes:
+        par = parent_of(nid)
+        if par in coords and nid in coords:
+            _svg_edge(parts, coords[par], coords[nid])
+
+
+def _draw_point_edges(
+    parts: list[str],
+    xf: _Transform2D,
+    pts: Points,
+    edges: np.ndarray,
+    style: str,
+) -> None:
+    for u, v in edges:
+        _line(parts, *xf.at(pts, u), *xf.at(pts, v), style)
+
+
+def _edges_within(edges: np.ndarray, n: int) -> np.ndarray:
+    """Keep the rows of an ``(e, 2)`` edge array whose endpoints both lie in ``0..n``."""
+    return edges[np.all((edges >= 0) & (edges < n), axis=1)]
+
+
+def _csr_edges(indptr: np.ndarray, indices: np.ndarray, per_row: int | None = None) -> np.ndarray:
+    """Return CSR ``(row, index)`` pairs in storage order, keeping at most ``per_row`` per row."""
+    rows = np.repeat(np.arange(indptr.size - 1), np.diff(indptr))
+    edges = np.column_stack((rows, indices))
+    return edges if per_row is None else edges[np.arange(rows.size) - indptr[rows] < per_row]
 
 
 def _layout_by_depth(
@@ -246,21 +298,31 @@ def _layout_by_depth(
     return coords
 
 
-def _select_visible_nodes(struct: KdTreeStructure, max_nodes: int) -> list[int]:
-    """Select up to `max_nodes` nodes in breadth-first order starting from root 0."""
-    if struct.n_nodes == 0:
-        return []
-    queue = [0]
+def _bfs_nodes(
+    children: Callable[[int], Iterable[int]],
+    max_nodes: int,
+) -> tuple[list[int], dict[int, int]]:
+    """Select up to `max_nodes` nodes in breadth-first order from root 0, with their depths."""
+    queue = [(0, 0)]
     visible: list[int] = []
+    depths: dict[int, int] = {}
     head = 0
     while head < len(queue) and len(visible) < max_nodes:
-        nid = queue[head]
+        nid, d = queue[head]
         head += 1
         visible.append(nid)
-        for child in (int(struct.left[nid]), int(struct.right[nid])):
-            if child >= 0:
-                queue.append(child)
-    return visible
+        depths[nid] = d
+        queue.extend((cid, d + 1) for cid in children(nid))
+    return visible, depths
+
+
+def _select_visible_nodes(struct: KdTreeStructure, max_nodes: int) -> list[int]:
+    """Select up to `max_nodes` nodes in breadth-first order starting from root 0."""
+
+    def _children(nid: int) -> list[int]:
+        return [c for c in (int(struct.left[nid]), int(struct.right[nid])) if c >= 0]
+
+    return _bfs_nodes(_children, max_nodes)[0]
 
 
 def _compute_tree_layout(
@@ -304,18 +366,14 @@ def _draw_hierarchy_node(
     radius: float,
 ) -> None:
     if int(struct.left[nid]) < 0:
-        parts.append(f'<circle class="mt-leaf" cx="{cx:.1f}" cy="{cy:.1f}" r="{radius:.1f}"/>')
+        _circle(parts, cx, cy, radius, 'class="mt-leaf"')
         if radius >= 9.0:
-            cnt = int(struct.counts[nid])
-            parts.append(f'<text class="mt-lbl" x="{cx:.1f}" y="{cy + 3.0:.1f}">{cnt}</text>')
+            _text(parts, cx, cy + 3.0, int(struct.counts[nid]), "mt-lbl")
         return
     sdim = int(struct.split_dim[nid])
-    parts.append(
-        f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{radius:.1f}" '
-        f'fill="{_axis_color(sdim)}" stroke="#ffffff" stroke-width="1"/>'
-    )
+    _circle(parts, cx, cy, radius, f'fill="{_axis_color(sdim)}" stroke="#ffffff" stroke-width="1"')
     if radius >= 9.0:
-        parts.append(f'<text class="mt-nlbl" x="{cx:.1f}" y="{cy + 3.0:.1f}">x{sdim}</text>')
+        _text(parts, cx, cy + 3.0, f"x{sdim}", "mt-nlbl")
 
 
 def _draw_hierarchy_panel(
@@ -326,12 +384,8 @@ def _draw_hierarchy_panel(
 ) -> None:
     _panel_bg(parts, rect)
     visible = _select_visible_nodes(struct, max_nodes)
-    vis_set = set(visible)
     coords = _compute_tree_layout(struct, visible, rect)
-    for nid in visible:
-        for child in (int(struct.left[nid]), int(struct.right[nid])):
-            if child in vis_set:
-                _svg_edge(parts, coords[nid], coords[child])
+    _draw_tree_edges(parts, coords, visible, lambda n: int(struct.parent[n]))
     radius = 10.0 if len(visible) <= 31 else 7.0
     for nid in visible:
         _draw_hierarchy_node(parts, struct, nid, *coords[nid], radius)
@@ -357,27 +411,21 @@ def _append_kd_split_line(
     xf: _Transform2D,
 ) -> None:
     cx0, cx1, cy0, cy1 = cell
-    color = _axis_color(sdim)
-    opacity = max(0.32, 0.88 - 0.09 * depth)
+    style = f'stroke="{_axis_color(sdim)}" stroke-width="1.4" '
+    style += f'stroke-opacity="{max(0.32, 0.88 - 0.09 * depth):.2f}"'
     gap_px = 2.0
     if sdim == 0:
         x_c, y_hi = xf.xy(sval, cy1)
         _, y_lo = xf.xy(sval, cy0)
         y_hi, y_lo = y_hi + gap_px, y_lo - gap_px
         if y_lo > y_hi:
-            parts.append(
-                f'<line x1="{x_c:.1f}" y1="{y_lo:.1f}" x2="{x_c:.1f}" y2="{y_hi:.1f}" '
-                f'stroke="{color}" stroke-width="1.4" stroke-opacity="{opacity:.2f}"/>'
-            )
+            _line(parts, x_c, y_lo, x_c, y_hi, style)
         return
     x_lo, y_c = xf.xy(cx0, sval)
     x_hi, _ = xf.xy(cx1, sval)
     x_lo, x_hi = x_lo + gap_px, x_hi - gap_px
     if x_hi > x_lo:
-        parts.append(
-            f'<line x1="{x_lo:.1f}" y1="{y_c:.1f}" x2="{x_hi:.1f}" y2="{y_c:.1f}" '
-            f'stroke="{color}" stroke-width="1.4" stroke-opacity="{opacity:.2f}"/>'
-        )
+        _line(parts, x_lo, y_c, x_hi, y_c, style)
 
 
 def _draw_spatial_2d_panel(
@@ -448,19 +496,12 @@ def _draw_histogram_panel(
     bar_w = max(w - 2.0 * pad_x, 10.0) / len(counts)
     for i, c in enumerate(counts):
         bh = (int(c) / max_c) * bar_area_h
-        parts.append(
-            f'<rect x="{x0 + pad_x + i * bar_w + 1.0:.1f}" y="{bot_y - bh:.1f}" '
-            f'width="{max(bar_w - 2.0, 1.0):.1f}" height="{bh:.1f}" '
-            'fill="#0984e3" fill-opacity="0.78" rx="1.5"/>'
-        )
-    parts.append(
-        f'<text class="mt-sub" x="{x0 + pad_x:.1f}" y="{y0 + h - 7:.1f}">'
-        f"{float(edges[0]):.2g}</text>"
-    )
-    parts.append(
-        f'<text class="mt-sub" x="{x0 + w - pad_x:.1f}" y="{y0 + h - 7:.1f}" '
-        f'text-anchor="end">{float(edges[-1]):.2g}</text>'
-    )
+        x = x0 + pad_x + i * bar_w + 1.0
+        bar_style = 'fill="#0984e3" fill-opacity="0.78" rx="1.5"'
+        _rect(parts, x, bot_y - bh, max(bar_w - 2.0, 1.0), bh, bar_style)
+    _text(parts, x0 + pad_x, y0 + h - 7, f"{float(edges[0]):.2g}", "mt-sub")
+    end_lbl = f"{float(edges[-1]):.2g}"
+    _text(parts, x0 + w - pad_x, y0 + h - 7, end_lbl, "mt-sub", ' text-anchor="end"')
 
 
 def _draw_mst_2d_panel(
@@ -478,12 +519,8 @@ def _draw_mst_2d_panel(
         u, v = int(result.edges[idx, 0]), int(result.edges[idx, 1])
         frac = float(result.weights[idx]) / w_scale
         stroke = "#d63031" if frac > 0.65 else "#0984e3"
-        x1, y1 = xf.xy(float(pts[u, 0]), float(pts[u, 1]))
-        x2, y2 = xf.xy(float(pts[v, 0]), float(pts[v, 1]))
-        parts.append(
-            f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
-            f'stroke="{stroke}" stroke-width="{1.2 + 1.4 * frac:.2f}" stroke-opacity="0.85"/>'
-        )
+        style = f'stroke="{stroke}" stroke-width="{1.2 + 1.4 * frac:.2f}" stroke-opacity="0.85"'
+        _line(parts, *xf.at(pts, u), *xf.at(pts, v), style)
     xf.scatter(parts, pts, max_points)
 
 
@@ -509,30 +546,20 @@ def _render_mst_svg(result: MstResult, opts: _SvgOpts) -> str:
 
 def _draw_nn_descent_edges(
     parts: list[str],
-    px: np.ndarray,
-    py: np.ndarray,
+    xf: _Transform2D,
+    pts: Points,
     struct: NNDescentStructure,
     search_csr: RadiusGraph,
     n_draw: int,
 ) -> None:
     k_draw = min(struct.k, 4)
-    for u in range(n_draw):
-        for j in range(k_draw):
-            v = int(struct.neighbor_indices[u, j])
-            if 0 <= v < n_draw:
-                parts.append(
-                    f'<line x1="{px[u]:.1f}" y1="{py[u]:.1f}" x2="{px[v]:.1f}" y2="{py[v]:.1f}" '
-                    'stroke="#0984e3" stroke-width="0.7" opacity="0.26"/>'
-                )
-    for u in range(n_draw):
-        row_s = int(search_csr.indptr[u])
-        for p_idx in range(row_s, min(int(search_csr.indptr[u + 1]), row_s + 3)):
-            v = int(search_csr.indices[p_idx])
-            if 0 <= v < n_draw:
-                parts.append(
-                    f'<line x1="{px[u]:.1f}" y1="{py[u]:.1f}" x2="{px[v]:.1f}" y2="{py[v]:.1f}" '
-                    'stroke="#d63031" stroke-width="0.95" opacity="0.45"/>'
-                )
+    rows = np.repeat(np.arange(n_draw), k_draw)
+    knn = np.column_stack((rows, struct.neighbor_indices[:n_draw, :k_draw].ravel()))
+    knn_style = 'stroke="#0984e3" stroke-width="0.7" opacity="0.26"'
+    _draw_point_edges(parts, xf, pts, _edges_within(knn, n_draw), knn_style)
+    search = _csr_edges(search_csr.indptr, search_csr.indices, per_row=3)
+    search_style = 'stroke="#d63031" stroke-width="0.95" opacity="0.45"'
+    _draw_point_edges(parts, xf, pts, _edges_within(search, n_draw), search_style)
 
 
 def _draw_nn_descent_2d_panel(
@@ -547,12 +574,9 @@ def _draw_nn_descent_2d_panel(
         return
     _panel_bg(parts, rect)
     xf = _Transform2D.from_points(rect, pts, isotropic=True)
-    px = xf.ox + (pts[:, 0] - xf.lo_x) * xf.sx
-    py = xf.oy - (pts[:, 1] - xf.lo_y) * xf.sy
     n_draw = min(pts.shape[0], max_points)
-    _draw_nn_descent_edges(parts, px, py, struct, search_csr, n_draw)
-    for u in range(n_draw):
-        parts.append(f'<circle class="mt-pt" cx="{px[u]:.1f}" cy="{py[u]:.1f}" r="2.2"/>')
+    _draw_nn_descent_edges(parts, xf, pts, struct, search_csr, n_draw)
+    xf.scatter(parts, pts[:n_draw], n_draw, r=2.2)
 
 
 def _render_nn_descent_svg(index: NNDescent, opts: _SvgOpts) -> str:
@@ -591,25 +615,10 @@ def _draw_radius_2d_panel(
 ) -> None:
     _panel_bg(parts, rect)
     xf = _Transform2D.from_points(rect, pts)
-    drawn = 0
-    max_edges = max_points * 4
-    for i in range(graph.num_rows):
-        if drawn >= max_edges:
-            break
-        row_idx, _ = graph.row(i)
-        x1, y1 = xf.xy(float(pts[i, 0]), float(pts[i, 1]))
-        for nbr in row_idx:
-            j = int(nbr)
-            if j <= i:
-                continue
-            x2, y2 = xf.xy(float(pts[j, 0]), float(pts[j, 1]))
-            parts.append(
-                f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
-                'stroke="#0984e3" stroke-width="0.9" stroke-opacity="0.35"/>'
-            )
-            drawn += 1
-            if drawn >= max_edges:
-                break
+    edges = _csr_edges(graph.indptr, graph.indices)
+    edges = edges[edges[:, 1] > edges[:, 0]][: max_points * 4]
+    style = 'stroke="#0984e3" stroke-width="0.9" stroke-opacity="0.35"'
+    _draw_point_edges(parts, xf, pts, edges, style)
     xf.scatter(parts, pts, max_points)
 
 
@@ -642,23 +651,6 @@ def _cover_children_map(struct: CoverTreeStructure) -> list[list[int]]:
         if pid >= 0:
             children[pid].append(nid)
     return children
-
-
-def _select_cover_visible(
-    children: list[list[int]],
-    max_nodes: int,
-) -> tuple[list[int], dict[int, int]]:
-    queue = [(0, 0)]
-    visible: list[int] = []
-    depths: dict[int, int] = {}
-    head = 0
-    while head < len(queue) and len(visible) < max_nodes:
-        nid, d = queue[head]
-        head += 1
-        visible.append(nid)
-        depths[nid] = d
-        queue.extend((cid, d + 1) for cid in children[nid])
-    return visible, depths
 
 
 def _cover_level_coords(
@@ -700,29 +692,21 @@ def _draw_cover_hierarchy_panel(
 ) -> None:
     _panel_bg(parts, rect)
     x0, _, w, _ = rect
-    visible, _ = _select_cover_visible(children, max_nodes)
-    vis_set = set(visible)
+    visible, _ = _bfs_nodes(children.__getitem__, max_nodes)
     coords, level_ys = _cover_level_coords(struct, visible, children, rect)
     for lvl, ly in level_ys:
-        parts.append(
-            f'<line x1="{x0 + 30.0:.1f}" y1="{ly:.1f}" x2="{x0 + w - 8.0:.1f}" y2="{ly:.1f}" '
-            'stroke="#e2e8f0" stroke-width="0.8" stroke-dasharray="2,3"/>'
-        )
-        parts.append(f'<text class="mt-sub" x="{x0 + 6.0:.1f}" y="{ly + 3.0:.1f}">i={lvl}</text>')
-    for nid in visible:
-        for cid in children[nid]:
-            if cid in vis_set:
-                _svg_edge(parts, coords[nid], coords[cid])
+        dash = 'stroke="#e2e8f0" stroke-width="0.8" stroke-dasharray="2,3"'
+        _line(parts, x0 + 30.0, ly, x0 + w - 8.0, ly, dash)
+        _text(parts, x0 + 6.0, ly + 3.0, f"i={lvl}", "mt-sub")
+    _draw_tree_edges(parts, coords, visible, lambda n: int(struct.parent[n]))
     radius = 8.5 if len(visible) <= 31 else 6.0
     for nid in visible:
         cx, cy = coords[nid]
         lvl = int(struct.level[nid])
-        parts.append(
-            f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{radius:.1f}" '
-            f'fill="{_axis_color(abs(lvl))}" stroke="#ffffff" stroke-width="1"/>'
-        )
+        style = f'fill="{_axis_color(abs(lvl))}" stroke="#ffffff" stroke-width="1"'
+        _circle(parts, cx, cy, radius, style)
         if radius >= 8.0:
-            parts.append(f'<text class="mt-nlbl" x="{cx:.1f}" y="{cy + 3.0:.1f}">{lvl}</text>')
+            _text(parts, cx, cy + 3.0, lvl, "mt-nlbl")
 
 
 def _draw_cover_2d_panel(
@@ -736,30 +720,19 @@ def _draw_cover_2d_panel(
     _panel_bg(parts, rect, clip_id=clip_id)
     pts = struct.points
     xf = _Transform2D.from_points(rect, pts, pad=22.0, isotropic=True)
-    visible, depths = _select_cover_visible(children, opts.max_nodes)
+    visible, depths = _bfs_nodes(children.__getitem__, opts.max_nodes)
+    pos = {nid: xf.at(pts, int(struct.point_ids[nid])) for nid in visible}
 
     parts.append(f'<g clip-path="url(#{clip_id})">')
     for nid in visible:
         md = float(struct.max_dist[nid])
         if md <= 0.0 or depths[nid] > 3:
             continue
-        pid = int(struct.point_ids[nid])
-        cx, cy = xf.xy(float(pts[pid, 0]), float(pts[pid, 1]))
         color = _axis_color(abs(int(struct.level[nid])))
-        parts.append(
-            f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{md * xf.sx:.1f}" '
-            f'fill="{color}" fill-opacity="0.06" stroke="{color}" '
-            f'stroke-width="1.1" stroke-opacity="0.58" stroke-dasharray="3,2"/>'
-        )
-    for nid in visible[1:]:
-        par = int(struct.parent[nid])
-        if par >= 0:
-            u, v = int(struct.point_ids[par]), int(struct.point_ids[nid])
-            _svg_edge(
-                parts,
-                xf.xy(float(pts[u, 0]), float(pts[u, 1])),
-                xf.xy(float(pts[v, 0]), float(pts[v, 1])),
-            )
+        style = f'fill="{color}" fill-opacity="0.06" stroke="{color}" '
+        style += 'stroke-width="1.1" stroke-opacity="0.58" stroke-dasharray="3,2"'
+        _circle(parts, *pos[nid], md * xf.sx, style)
+    _draw_tree_edges(parts, pos, visible[1:], lambda n: int(struct.parent[n]))
     xf.scatter(parts, pts, opts.max_points)
     parts.append("</g>")
 
@@ -799,10 +772,8 @@ def _draw_quad_cells_panel(
         rx, ry = xf.xy(cx - 0.5 * s, cy + 0.5 * s)
         rw = max(s * xf.sx, 1.0)
         opacity = max(0.22, 0.72 - 0.08 * int(struct.depth[nid]))
-        parts.append(
-            f'<rect x="{rx:.1f}" y="{ry:.1f}" width="{rw:.1f}" height="{rw:.1f}" '
-            f'fill="none" stroke="#0984e3" stroke-width="1.0" stroke-opacity="{opacity:.2f}"/>'
-        )
+        style = f'fill="none" stroke="#0984e3" stroke-width="1.0" stroke-opacity="{opacity:.2f}"'
+        _rect(parts, rx, ry, rw, rw, style)
 
     # Highlight weighted centroids for internal nodes in top 3 levels.
     weight_scale = abs(float(struct.total_weight[0])) or 1.0
@@ -811,10 +782,8 @@ def _draw_quad_cells_panel(
             continue
         mx, my = xf.xy(float(struct.centroids[nid, 0]), float(struct.centroids[nid, 1]))
         mr = 2.5 + 3.5 * float(np.sqrt(abs(float(struct.total_weight[nid])) / weight_scale))
-        parts.append(
-            f'<circle cx="{mx:.1f}" cy="{my:.1f}" r="{mr:.1f}" '
-            'fill="#d63031" fill-opacity="0.30" stroke="#d63031" stroke-width="0.9"/>'
-        )
+        style = 'fill="#d63031" fill-opacity="0.30" stroke="#d63031" stroke-width="0.9"'
+        _circle(parts, mx, my, mr, style)
     pt_r = 2.4 if struct.points.shape[0] <= 200 else 1.6
     xf.scatter(parts, struct.points, opts.max_points, r=pt_r)
 
@@ -832,19 +801,6 @@ def _render_quadtree_svg(tree: QuadTree, opts: _SvgOpts) -> str:
     return _close_svg(parts)
 
 
-def _draw_segment_tree_edges(
-    parts: list[str],
-    coords: dict[int, tuple[float, float]],
-    max_nodes: int,
-) -> None:
-    for nid in range(1, max_nodes):
-        if nid not in coords:
-            continue
-        for cid in (2 * nid, 2 * nid + 1):
-            if cid in coords:
-                _svg_edge(parts, coords[nid], coords[cid])
-
-
 def _draw_segment_node_box(
     parts: list[str],
     nid: int,
@@ -859,24 +815,17 @@ def _draw_segment_node_box(
     is_leaf_row: bool,
 ) -> None:
     fill = "#cbd5e1" if not active else ("#00b894" if is_leaf_row else "#0984e3")
-    parts.append(
-        f'<rect x="{cx - 0.5 * bw:.1f}" y="{cy - 0.5 * bh:.1f}" width="{bw:.1f}" '
-        f'height="{bh:.1f}" rx="4" fill="#ffffff" stroke="{fill}" stroke-width="1.3"/>'
-    )
+    style = f'rx="4" fill="#ffffff" stroke="{fill}" stroke-width="1.3"'
+    _rect(parts, cx - 0.5 * bw, cy - 0.5 * bh, bw, bh, style)
     if not (active and np.isfinite(val)):
         return
     lbl = f"{val:.3g}"
     if bw >= 52.0:
-        parts.append(
-            f'<text class="mt-sub" x="{cx:.1f}" y="{cy - 2.5:.1f}" '
-            f'text-anchor="middle" style="font-size:8px">#{nid} [{lo_i},{hi_i})</text>'
-        )
-        parts.append(
-            f'<text class="mt-lbl" x="{cx:.1f}" y="{cy + 9.0:.1f}" '
-            f'style="font-weight:600">{lbl}</text>'
-        )
+        span_attrs = ' text-anchor="middle" style="font-size:8px"'
+        _text(parts, cx, cy - 2.5, f"#{nid} [{lo_i},{hi_i})", "mt-sub", span_attrs)
+        _text(parts, cx, cy + 9.0, lbl, "mt-lbl", ' style="font-weight:600"')
     else:
-        parts.append(f'<text class="mt-lbl" x="{cx:.1f}" y="{cy + 3.0:.1f}">{lbl}</text>')
+        _text(parts, cx, cy + 3.0, lbl, "mt-lbl")
 
 
 def _draw_segment_heap_panel(
@@ -899,7 +848,7 @@ def _draw_segment_heap_panel(
         for lvl in range(max_levels)
         for j in range(1 << lvl)
     }
-    _draw_segment_tree_edges(parts, coords, 1 << max_levels)
+    _draw_tree_edges(parts, coords, range(2, 1 << max_levels), lambda n: n >> 1)
 
     bh = 26.0 if max_levels <= 4 else 20.0
     for lvl in range(max_levels):
@@ -940,19 +889,14 @@ def _draw_value_bars_panel(
     bot_y = y0 + h - 16.0
     area_h = max(bot_y - (y0 + 28.0), 10.0)
     zero_y = bot_y - ((0.0 - lo) / span) * area_h
-    parts.append(
-        f'<line x1="{x0 + pad_x:.1f}" y1="{zero_y:.1f}" x2="{x0 + w - pad_x:.1f}" '
-        f'y2="{zero_y:.1f}" stroke="#94a3b8" stroke-width="0.9"/>'
-    )
+    _line(parts, x0 + pad_x, zero_y, x0 + w - pad_x, zero_y, 'stroke="#94a3b8" stroke-width="0.9"')
     bar_w = max((w - 2.0 * pad_x) / len(shown), 1.5)
     for i, v in enumerate(shown):
         vy = bot_y - ((float(v) - lo) / span) * area_h
         color = "#0984e3" if float(v) >= 0.0 else "#d63031"
-        parts.append(
-            f'<rect x="{x0 + pad_x + i * bar_w + 0.8:.1f}" y="{min(vy, zero_y):.1f}" '
-            f'width="{max(bar_w - 1.6, 1.0):.1f}" height="{max(abs(zero_y - vy), 1.2):.1f}" '
-            f'fill="{color}" fill-opacity="0.78" rx="1"/>'
-        )
+        x, bar_h = x0 + pad_x + i * bar_w + 0.8, max(abs(zero_y - vy), 1.2)
+        style = f'fill="{color}" fill-opacity="0.78" rx="1"'
+        _rect(parts, x, min(vy, zero_y), max(bar_w - 1.6, 1.0), bar_h, style)
 
 
 def _collect_canonical_nodes(
@@ -1008,93 +952,60 @@ def _draw_elementary_axis(
     parts: list[str],
     endpoints: np.ndarray,
     values: np.ndarray,
+    to_x: Callable[[float], float],
     x0: float,
     w: float,
     pad_x: float,
     top_y: float,
     axis_y: float,
-    lo: float,
-    span: float,
 ) -> None:
-    usable_w = max(w - 2.0 * pad_x, 20.0)
-
-    def to_x(v: float) -> float:
-        return x0 + pad_x + ((float(v) - lo) / span) * usable_w
-
     show_all = endpoints.size <= 10
     for i, ep in enumerate(endpoints):
         px = to_x(ep)
-        parts.append(
-            f'<line x1="{px:.1f}" y1="{top_y:.1f}" x2="{px:.1f}" y2="{axis_y + 4:.1f}" '
-            'stroke="#94a3b8" stroke-width="0.9" stroke-dasharray="2.5,2.5" opacity="0.7"/>'
-        )
+        grid = 'stroke="#94a3b8" stroke-width="0.9" stroke-dasharray="2.5,2.5" opacity="0.7"'
+        _line(parts, px, top_y, px, axis_y + 4, grid)
         if show_all or i in (0, endpoints.size - 1):
-            parts.append(
-                f'<text class="mt-lbl" x="{px:.1f}" y="{axis_y + 16:.1f}" '
-                f'style="font-size:8.5px">{float(ep):.3g}</text>'
-            )
-    parts.append(
-        f'<line x1="{x0 + pad_x - 6:.1f}" y1="{axis_y:.1f}" '
-        f'x2="{x0 + w - pad_x + 6:.1f}" y2="{axis_y:.1f}" stroke="#64748b" stroke-width="1.2"/>'
-    )
+            _text(parts, px, axis_y + 16, f"{float(ep):.3g}", "mt-lbl", ' style="font-size:8.5px"')
+    axis_style = 'stroke="#64748b" stroke-width="1.2"'
+    _line(parts, x0 + pad_x - 6, axis_y, x0 + w - pad_x + 6, axis_y, axis_style)
+    gap_style = 'stroke="#00b894" stroke-width="4.2" stroke-linecap="butt" opacity="0.85"'
     for i in range(endpoints.size - 1):
         if float(values[2 * i + 1]) > 0.0:
-            parts.append(
-                f'<line x1="{to_x(endpoints[i]):.1f}" y1="{axis_y:.1f}" '
-                f'x2="{to_x(endpoints[i + 1]):.1f}" y2="{axis_y:.1f}" '
-                'stroke="#00b894" stroke-width="4.2" stroke-linecap="butt" opacity="0.85"/>'
-            )
+            _line(parts, to_x(endpoints[i]), axis_y, to_x(endpoints[i + 1]), axis_y, gap_style)
     for i, ep in enumerate(endpoints):
         if float(values[2 * i]) > 0.0:
-            parts.append(
-                f'<circle cx="{to_x(ep):.1f}" cy="{axis_y:.1f}" r="3.2" '
-                'fill="#00b894" stroke="var(--mt-bg,#ffffff)" stroke-width="1"/>'
-            )
+            dot = 'fill="#00b894" stroke="var(--mt-bg,#ffffff)" stroke-width="1"'
+            _circle(parts, to_x(ep), axis_y, 3.2, dot)
 
 
 def _draw_elementary_interval_lanes(
     parts: list[str],
     intervals: np.ndarray | None,
-    x0: float,
-    w: float,
-    pad_x: float,
+    to_x: Callable[[float], float],
+    x_max: float,
     top_y: float,
     axis_y: float,
-    lo: float,
-    span: float,
 ) -> None:
     if intervals is None or intervals.size == 0:
         return
-    usable_w = max(w - 2.0 * pad_x, 20.0)
     shown = min(int(intervals.shape[0]), 10)
     lane_h = max((axis_y - top_y - 12.0) / max(shown, 1), 12.0)
     for idx in range(shown):
-        ax = x0 + pad_x + ((float(intervals[idx, 0]) - lo) / span) * usable_w
-        bx = x0 + pad_x + ((float(intervals[idx, 1]) - lo) / span) * usable_w
+        ax, bx = to_x(intervals[idx, 0]), to_x(intervals[idx, 1])
         iy = top_y + 10.0 + idx * lane_h
         col = _axis_color(idx)
+        lbl_attrs = f' style="font-size:8.5px;fill:{col};font-weight:600"'
         if abs(bx - ax) < 1.5:
-            parts.append(
-                f'<circle cx="{ax:.1f}" cy="{iy:.1f}" r="5.5" fill="none" '
-                f'stroke="{col}" stroke-width="1.6"/>'
-            )
-            parts.append(f'<circle cx="{ax:.1f}" cy="{iy:.1f}" r="2.8" fill="{col}"/>')
-            lbl_x = min(ax + 15.0, x0 + w - 16.0)
-            parts.append(
-                f'<text class="mt-lbl" x="{lbl_x:.1f}" y="{iy + 3.0:.1f}" '
-                f'style="font-size:8.5px;fill:{col};font-weight:600">I{idx}</text>'
-            )
+            _circle(parts, ax, iy, 5.5, f'fill="none" stroke="{col}" stroke-width="1.6"')
+            _circle(parts, ax, iy, 2.8, f'fill="{col}"')
+            _text(parts, min(ax + 15.0, x_max), iy + 3.0, f"I{idx}", "mt-lbl", lbl_attrs)
         else:
-            parts.append(
-                f'<line x1="{ax:.1f}" y1="{iy:.1f}" x2="{bx:.1f}" y2="{iy:.1f}" '
-                f'stroke="{col}" stroke-width="3.2" stroke-linecap="round"/>'
+            _line(
+                parts, ax, iy, bx, iy, f'stroke="{col}" stroke-width="3.2" stroke-linecap="round"'
             )
-            parts.append(f'<circle cx="{ax:.1f}" cy="{iy:.1f}" r="3.0" fill="{col}"/>')
-            parts.append(f'<circle cx="{bx:.1f}" cy="{iy:.1f}" r="3.0" fill="{col}"/>')
-            parts.append(
-                f'<text class="mt-lbl" x="{0.5 * (ax + bx):.1f}" y="{iy - 5.0:.1f}" '
-                f'style="font-size:8.5px;fill:{col};font-weight:600">I{idx}</text>'
-            )
+            _circle(parts, ax, iy, 3.0, f'fill="{col}"')
+            _circle(parts, bx, iy, 3.0, f'fill="{col}"')
+            _text(parts, 0.5 * (ax + bx), iy - 5.0, f"I{idx}", "mt-lbl", lbl_attrs)
 
 
 def _draw_elementary_intervals_panel(
@@ -1110,8 +1021,13 @@ def _draw_elementary_intervals_panel(
     lo, hi = float(endpoints[0]), float(endpoints[-1])
     span = hi - lo if hi > lo else 1.0
     pad_x, top_y, axis_y = 18.0, y0 + 28.0, y0 + h - 26.0
-    _draw_elementary_axis(parts, endpoints, struct.values, x0, w, pad_x, top_y, axis_y, lo, span)
-    _draw_elementary_interval_lanes(parts, struct.intervals, x0, w, pad_x, top_y, axis_y, lo, span)
+    usable_w = max(w - 2.0 * pad_x, 20.0)
+
+    def to_x(v: float) -> float:
+        return x0 + pad_x + ((float(v) - lo) / span) * usable_w
+
+    _draw_elementary_axis(parts, endpoints, struct.values, to_x, x0, w, pad_x, top_y, axis_y)
+    _draw_elementary_interval_lanes(parts, struct.intervals, to_x, x0 + w - 16.0, top_y, axis_y)
 
 
 def _draw_elementary_node(
@@ -1125,27 +1041,19 @@ def _draw_elementary_node(
     is_leaf: bool,
 ) -> None:
     stroke = _axis_color(owners[0]) if owners else ("#334155" if is_leaf else "#94a3b8")
-    parts.append(
-        f'<rect x="{cx - 0.5 * bw:.1f}" y="{cy - 0.5 * bh:.1f}" width="{bw:.1f}" '
-        f'height="{bh:.1f}" rx="4" fill="var(--mt-bg,#ffffff)" stroke="{stroke}" '
-        f'stroke-width="{1.7 if owners else 1.1:.1f}"/>'
-    )
+    style = f'rx="4" fill="var(--mt-bg,#ffffff)" stroke="{stroke}" '
+    style += f'stroke-width="{1.7 if owners else 1.1:.1f}"'
+    _rect(parts, cx - 0.5 * bw, cy - 0.5 * bh, bw, bh, style)
     if bw >= 22.0:
-        parts.append(
-            f'<text class="mt-lbl" x="{cx:.1f}" y="{cy + (1.5 if owners else 3.0):.1f}" '
-            f'style="font-size:8px;font-weight:{"600" if owners else "400"}">'
-            f"{html.escape(label)}</text>"
-        )
+        attrs = f' style="font-size:8px;font-weight:{"600" if owners else "400"}"'
+        _text(parts, cx, cy + (1.5 if owners else 3.0), html.escape(label), "mt-lbl", attrs)
     if not owners:
         return
     shown = owners[:4]
     start_x = cx - 0.5 * (len(shown) - 1) * 6.5
     dy = cy + 0.5 * bh - 3.2
     for k, iid in enumerate(shown):
-        parts.append(
-            f'<circle cx="{start_x + k * 6.5:.1f}" cy="{dy:.1f}" r="2.2" '
-            f'fill="{_axis_color(iid)}"/>'
-        )
+        _circle(parts, start_x + k * 6.5, dy, 2.2, f'fill="{_axis_color(iid)}"')
 
 
 def _draw_elementary_tree_panel(
@@ -1179,7 +1087,7 @@ def _draw_elementary_tree_panel(
             coords[nid] = (x0 + pad_x + ((lo_i + hi_i) / (2.0 * n)) * span_x, cy)
             spans[nid] = (lo_i, hi_i)
 
-    _draw_segment_tree_edges(parts, coords, 1 << max_levels)
+    _draw_tree_edges(parts, coords, range(2, 1 << max_levels), lambda n: n >> 1)
     owners_map = _elementary_canonical_owners(
         endpoints, struct.intervals, struct.values, struct.cap
     )
@@ -1279,15 +1187,10 @@ def _draw_interval_tracks(
             continue
         sx = ox + (split - lo) * scale
         color = _axis_color(nid)
-        parts.append(
-            f'<line x1="{sx:.1f}" y1="{y0 + pad_top - 4.0:.1f}" x2="{sx:.1f}" '
-            f'y2="{y0 + h - pad_bot:.1f}" stroke="{color}" stroke-width="1.2" '
-            'stroke-opacity="0.65" stroke-dasharray="4,2"/>'
-        )
-        parts.append(
-            f'<text class="mt-sub" x="{sx:.1f}" y="{y0 + 13.0:.1f}" '
-            f'text-anchor="middle" style="fill:{color};font-size:8.5px">x={split:.2g}</text>'
-        )
+        dash = f'stroke="{color}" stroke-width="1.2" stroke-opacity="0.65" stroke-dasharray="4,2"'
+        _line(parts, sx, y0 + pad_top - 4.0, sx, y0 + h - pad_bot, dash)
+        attrs = f' text-anchor="middle" style="fill:{color};font-size:8.5px"'
+        _text(parts, sx, y0 + 13.0, f"x={split:.2g}", "mt-sub", attrs)
 
     shown = min(struct.n_intervals, max_items)
     track_h = max((h - pad_top - pad_bot) / max(shown, 1), 3.0)
@@ -1296,18 +1199,12 @@ def _draw_interval_tracks(
         x2 = max(ox + (float(struct.intervals[idx, 1]) - lo) * scale, x1 + 3.0)
         ym = y0 + pad_top + (idx + 0.5) * track_h
         color = _axis_color(owners.get(idx, idx))
-        parts.append(
-            f'<line x1="{x1:.1f}" y1="{ym:.1f}" x2="{x2:.1f}" y2="{ym:.1f}" '
-            f'stroke="{color}" stroke-width="2.6" stroke-linecap="round"/>'
-        )
-        parts.append(f'<circle cx="{x1:.1f}" cy="{ym:.1f}" r="2.2" fill="{color}"/>')
-        parts.append(f'<circle cx="{x2:.1f}" cy="{ym:.1f}" r="2.2" fill="{color}"/>')
+        _line(parts, x1, ym, x2, ym, f'stroke="{color}" stroke-width="2.6" stroke-linecap="round"')
+        _circle(parts, x1, ym, 2.2, f'fill="{color}"')
+        _circle(parts, x2, ym, 2.2, f'fill="{color}"')
 
     axis_y = y0 + h - pad_bot + 10.0
-    parts.append(
-        f'<line x1="{ox:.1f}" y1="{axis_y:.1f}" x2="{x0 + w - pad_x:.1f}" '
-        f'y2="{axis_y:.1f}" stroke="#64748b" stroke-width="1"/>'
-    )
+    _line(parts, ox, axis_y, x0 + w - pad_x, axis_y, 'stroke="#64748b" stroke-width="1"')
     if struct.points.size > 0:
         for pt in struct.points[:: max(1, struct.points.size // 200)]:
             px = ox + (float(pt) - lo) * scale
@@ -1322,22 +1219,14 @@ def _draw_interval_split_tree(
     _panel_bg(parts, rect)
     shown = min(len(nodes), 15)
     coords = _layout_by_depth([nodes[nid][2] for nid in range(shown)], rect, pad_x=24.0, pad_y=26.0)
-    for nid in range(1, shown):
-        par = nodes[nid][1]
-        if par in coords:
-            _svg_edge(parts, coords[par], coords[nid])
+    _draw_tree_edges(parts, coords, range(shown), lambda n: nodes[n][1])
     for nid, (cx, cy) in coords.items():
         split, _par, _d, cnt, _side = nodes[nid]
         pw, ph = 54.0, 22.0
-        parts.append(
-            f'<rect x="{cx - 0.5 * pw:.1f}" y="{cy - 0.5 * ph:.1f}" width="{pw:.1f}" '
-            f'height="{ph:.1f}" rx="5" fill="#ffffff" stroke="{_axis_color(nid)}" '
-            'stroke-width="1.3"/>'
-        )
-        parts.append(
-            f'<text class="mt-lbl" x="{cx:.1f}" y="{cy + 3.0:.1f}" '
-            f'style="font-size:8.5px;font-weight:600">x={split:.2g} ({cnt})</text>'
-        )
+        style = f'rx="5" fill="#ffffff" stroke="{_axis_color(nid)}" stroke-width="1.3"'
+        _rect(parts, cx - 0.5 * pw, cy - 0.5 * ph, pw, ph, style)
+        attrs = ' style="font-size:8.5px;font-weight:600"'
+        _text(parts, cx, cy + 3.0, f"x={split:.2g} ({cnt})", "mt-lbl", attrs)
 
 
 def _render_interval_tree_svg(tree: IntervalTree, opts: _SvgOpts) -> str:
@@ -1366,22 +1255,14 @@ def _draw_btree_hierarchy_panel(
     _panel_bg(parts, rect)
     shown = min(struct.n_nodes, max_nodes)
     coords = _layout_by_depth([int(struct.depth[nid]) for nid in range(shown)], rect)
-    for nid in range(1, shown):
-        pid = int(struct.parent[nid])
-        if pid in coords:
-            _svg_edge(parts, coords[pid], coords[nid])
+    _draw_tree_edges(parts, coords, range(shown), lambda n: int(struct.parent[n]))
     pw, ph = (26.0, 16.0) if shown <= 24 else (16.0, 11.0)
     for nid, (cx, cy) in coords.items():
-        parts.append(
-            f'<rect x="{cx - 0.5 * pw:.1f}" y="{cy - 0.5 * ph:.1f}" width="{pw:.1f}" '
-            f'height="{ph:.1f}" rx="4" fill="{_axis_color(int(struct.depth[nid]))}" '
-            'stroke="#ffffff" stroke-width="1"/>'
-        )
+        fill = _axis_color(int(struct.depth[nid]))
+        style = f'rx="4" fill="{fill}" stroke="#ffffff" stroke-width="1"'
+        _rect(parts, cx - 0.5 * pw, cy - 0.5 * ph, pw, ph, style)
         if pw >= 24.0:
-            parts.append(
-                f'<text class="mt-nlbl" x="{cx:.1f}" y="{cy + 3.0:.1f}">'
-                f"{int(struct.key_counts[nid])}</text>"
-            )
+            _text(parts, cx, cy + 3.0, int(struct.key_counts[nid]), "mt-nlbl")
 
 
 def _render_btree_svg(tree: BTree, opts: _SvgOpts) -> str:
@@ -1416,35 +1297,23 @@ def _draw_greedy_2d_panel(
     r_cov = float(struct.insertion_radii[k]) if k < struct.n_points else 0.0
 
     parts.append(f'<g clip-path="url(#{clip_id})">')
+    centers = [xf.at(pts, int(struct.permutation[rank])) for rank in range(k)]
+    cover_style = 'fill="#0984e3" fill-opacity="0.06" stroke="#0984e3" '
+    cover_style += 'stroke-width="0.8" stroke-opacity="0.30" stroke-dasharray="3,2"'
+    pack_style = 'fill="#d63031" fill-opacity="0.11" stroke="#d63031" '
+    pack_style += 'stroke-width="1.25" stroke-opacity="0.85"'
     # Draw covering disks of radius r_k (light tint) and disjoint packing balls of radius r_{k-1}/2.
-    for rank in range(k):
-        pid = int(struct.permutation[rank])
-        cx, cy = xf.xy(float(pts[pid, 0]), float(pts[pid, 1]))
+    for cx, cy in centers:
         if r_cov > 0.0:
-            parts.append(
-                f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r_cov * xf.sx:.1f}" '
-                'fill="#0984e3" fill-opacity="0.06" stroke="#0984e3" '
-                'stroke-width="0.8" stroke-opacity="0.30" stroke-dasharray="3,2"/>'
-            )
+            _circle(parts, cx, cy, r_cov * xf.sx, cover_style)
         if r_pack > 0.0:
-            parts.append(
-                f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r_pack * xf.sx:.1f}" '
-                'fill="#d63031" fill-opacity="0.11" stroke="#d63031" '
-                'stroke-width="1.25" stroke-opacity="0.85"/>'
-            )
+            _circle(parts, cx, cy, r_pack * xf.sx, pack_style)
     xf.scatter(parts, pts, max_points, r=2.0)
-    for rank in range(k):
-        pid = int(struct.permutation[rank])
-        px, py = xf.xy(float(pts[pid, 0]), float(pts[pid, 1]))
-        parts.append(
-            f'<circle cx="{px:.1f}" cy="{py:.1f}" r="4.0" fill="#d63031" '
-            'stroke="#ffffff" stroke-width="1.0"/>'
-        )
+    for px, py in centers:
+        _circle(parts, px, py, 4.0, 'fill="#d63031" stroke="#ffffff" stroke-width="1.0"')
     parts.append("</g>")
-    parts.append(
-        f'<text class="mt-sub" x="{rect[0] + 10.0:.1f}" y="{rect[1] + 15.0:.1f}">'
-        f"P_{k}: packing r/2={r_pack:.2f} (red), covering r={r_cov:.2f}</text>"
-    )
+    label = f"P_{k}: packing r/2={r_pack:.2f} (red), covering r={r_cov:.2f}"
+    _text(parts, rect[0] + 10.0, rect[1] + 15.0, label, "mt-sub")
     return k
 
 
@@ -1482,11 +1351,8 @@ def _draw_split_2d_panel(
         if bx1 - bx0 < 1.0 and by1 - by0 < 1.0:
             continue
         opacity = max(0.2, 0.72 - 0.08 * int(struct.depth[nid]))
-        parts.append(
-            f'<rect x="{bx0:.1f}" y="{by0:.1f}" width="{max(bx1 - bx0, 1.0):.1f}" '
-            f'height="{max(by1 - by0, 1.0):.1f}" fill="none" stroke="#94a3b8" '
-            f'stroke-width="0.9" stroke-opacity="{opacity:.2f}"/>'
-        )
+        box = f'fill="none" stroke="#94a3b8" stroke-width="0.9" stroke-opacity="{opacity:.2f}"'
+        _rect(parts, bx0, by0, max(bx1 - bx0, 1.0), max(by1 - by0, 1.0), box)
         sd = int(struct.split_dim[nid])
         if sd >= 0:
             sv = float(struct.split_val[nid])
@@ -1497,11 +1363,8 @@ def _draw_split_2d_panel(
             else:
                 _, sy = xf.xy(0.0, sv)
                 x1, y1, x2, y2 = bx0, sy, bx1, sy
-            parts.append(
-                f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
-                f'stroke="{col}" stroke-width="1.4" stroke-dasharray="3 2" '
-                f'stroke-opacity="{opacity:.2f}"/>'
-            )
+            style = f'stroke="{col}" stroke-width="1.4" stroke-dasharray="3 2" '
+            _line(parts, x1, y1, x2, y2, style + f'stroke-opacity="{opacity:.2f}"')
     xf.scatter(parts, struct.points, opts.max_points, r=2.4)
 
 
@@ -1545,15 +1408,10 @@ def _draw_wspd_highlight(
         rad = float(np.max(np.linalg.norm(sub - c, axis=1)))
         cx, cy = xf.xy(float(c[0]), float(c[1]))
         centers.append((cx, cy))
-        parts.append(
-            f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{max(rad * xf.sx, 5.0):.1f}" '
-            f'fill="{col}" fill-opacity="0.14" stroke="{col}" stroke-width="1.6"/>'
-        )
-    parts.append(
-        f'<line x1="{centers[0][0]:.1f}" y1="{centers[0][1]:.1f}" '
-        f'x2="{centers[1][0]:.1f}" y2="{centers[1][1]:.1f}" '
-        'stroke="#0f172a" stroke-width="1.6" stroke-dasharray="4 3"/>'
-    )
+        style = f'fill="{col}" fill-opacity="0.14" stroke="{col}" stroke-width="1.6"'
+        _circle(parts, cx, cy, max(rad * xf.sx, 5.0), style)
+    dash = 'stroke="#0f172a" stroke-width="1.6" stroke-dasharray="4 3"'
+    _line(parts, *centers[0], *centers[1], dash)
 
 
 def _render_wspd_svg(wspd: Wspd, opts: _SvgOpts) -> str:
@@ -1567,13 +1425,8 @@ def _render_wspd_svg(wspd: Wspd, opts: _SvgOpts) -> str:
     xf = _Transform2D.from_points(body, pts, pad=22.0, isotropic=True)
     edges, _ = wspd.representative_edges()
     edge_step = max(1, edges.shape[0] // 220) if edges.shape[0] > 220 else 1
-    for u, v in edges[::edge_step]:
-        x1, y1 = xf.xy(float(pts[u, 0]), float(pts[u, 1]))
-        x2, y2 = xf.xy(float(pts[v, 0]), float(pts[v, 1]))
-        parts.append(
-            f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
-            'stroke="#94a3b8" stroke-width="0.9" stroke-opacity="0.45"/>'
-        )
+    style = 'stroke="#94a3b8" stroke-width="0.9" stroke-opacity="0.45"'
+    _draw_point_edges(parts, xf, pts, edges[::edge_step], style)
     _draw_wspd_highlight(parts, wspd, pts, xf)
     xf.scatter(parts, pts, opts.max_points, r=2.4)
     return _close_svg(parts)
@@ -1669,16 +1522,8 @@ def register_ipython_display() -> bool:
         ``True`` if formatters were registered with an active shell, ``False`` otherwise.
     """
     ipython = sys.modules.get("IPython")
-    if ipython is None:
-        return False
-    get_ipython = getattr(ipython, "get_ipython", None)
-    if get_ipython is None:
-        return False
-    shell = get_ipython()
-    if shell is None:
-        return False
-    formatter = getattr(shell, "display_formatter", None)
-    formatters = getattr(formatter, "formatters", None)
+    shell = getattr(ipython, "get_ipython", lambda: None)()
+    formatters = getattr(getattr(shell, "display_formatter", None), "formatters", None)
     html_fmt = formatters.get("text/html") if isinstance(formatters, dict) else None
     if html_fmt is None:
         return False

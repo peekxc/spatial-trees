@@ -15,7 +15,7 @@ from ._core import (
 from .covertree import CoverTree
 from .greedy_tree import GreedyTree
 from .kdtree import KdTree
-from .quadtree import KernelSpec, QuadTree, _normalize_weights, _resolve_kernel
+from .quadtree import KernelSpec, QuadTree, _resolve_kernel
 from .split_tree import SplitTree
 from .types import (
     DualKernelResult,
@@ -23,8 +23,10 @@ from .types import (
     RadiusGraph,
     TraversalOrderName,
     TraversalStats,
+    as_float_1d,
+    validate_choice,
 )
-from .utility import ensure, validate_nonneg_finite, validate_radius, validate_traversal
+from .utility import ensure, validate_nonneg_finite, validate_radius
 
 type SpatialTree = KdTree | CoverTree | GreedyTree | SplitTree | QuadTree
 type LocalOrder = Literal[0, 1]
@@ -90,17 +92,13 @@ def dual_knn(
     """
     ensure(k >= 0, f"k must be non-negative, got {k}")
     eps_f = validate_nonneg_finite(eps, "eps")
-    validate_traversal(traversal)
+    validate_choice(traversal, TraversalOrderName, "traversal")
     target = query_tree if ref_tree is None else ref_tree
     _validate_tree_pair(query_tree, target)
 
     cfg = (traversal, pruning, eps_f, exclude_self)
     indices, distances, raw_stats = dual_tree_knn(query_tree._core, target._core, k, cfg)
-    return KnnResult(
-        indices=indices,
-        distances=distances,
-        stats=TraversalStats(*raw_stats),
-    )
+    return KnnResult(indices, distances, TraversalStats(*raw_stats))
 
 
 def dual_radius_graph(
@@ -130,20 +128,14 @@ def dual_radius_graph(
         [RadiusGraph][spatial_trees.types.RadiusGraph] with populated traversal diagnostics.
     """
     r = validate_radius(radius)
-    validate_traversal(traversal)
+    validate_choice(traversal, TraversalOrderName, "traversal")
     target = query_tree if ref_tree is None else ref_tree
     _validate_tree_pair(query_tree, target)
 
     cfg = (traversal, pruning, 0.0, exclude_self)
     indptr, indices, data, raw_stats = dual_tree_radius(query_tree._core, target._core, r, cfg)
-    pts = query_tree.structure().points if ref_tree is None and query_tree.dim == 2 else None
-    return RadiusGraph(
-        indptr=indptr,
-        indices=indices,
-        data=data,
-        stats=TraversalStats(*raw_stats),
-        points=pts,
-    )
+    pts = query_tree.points if ref_tree is None and query_tree.dim == 2 else None
+    return RadiusGraph(indptr, indices, data, TraversalStats(*raw_stats), pts)
 
 
 def dual_kernel_sum(
@@ -203,25 +195,19 @@ def dual_kernel_sum(
     target = query_tree if ref_tree is None else ref_tree
     ensure(isinstance(target, QuadTree), "ref_tree must be a QuadTree")
     th = validate_nonneg_finite(theta, "theta")
-    ensure(order in (0, 1), f"order must be 0 or 1, got {order!r}")
+    validate_choice(order, LocalOrder, "order")
     ensure(m2p_threshold >= 0, f"m2p_threshold must be non-negative, got {m2p_threshold}")
-    validate_traversal(traversal)
+    validate_choice(traversal, TraversalOrderName, "traversal")
     kernel_name, is_vec, param = _resolve_kernel(kernel, eps, bandwidth)
 
-    src = target.weights if weights is None else _normalize_weights(weights, target.n_points)
-    assert src is not None
+    n = target.n_points
+    src = target.weights if weights is None else as_float_1d(weights, name="weights", length=n)
     skip_self = (ref_tree is None) if exclude_self is None else exclude_self
     k_cfg = (kernel_name, int(order), th, param)
     t_cfg = (traversal, pruning, skip_self, m2p_threshold)
 
-    if is_vec:
-        vals, raw = dual_quadtree_kernel_sum_vector(
-            query_tree._core, target._core, src, k_cfg, t_cfg
-        )
-    else:
-        vals, raw = dual_quadtree_kernel_sum_scalar(
-            query_tree._core, target._core, src, k_cfg, t_cfg
-        )
+    evaluate = dual_quadtree_kernel_sum_vector if is_vec else dual_quadtree_kernel_sum_scalar
+    vals, raw = evaluate(query_tree._core, target._core, src, k_cfg, t_cfg)
     p2p_n, m2l_n, m2p_n, raw_trav = raw
     return DualKernelResult(
         values=vals,

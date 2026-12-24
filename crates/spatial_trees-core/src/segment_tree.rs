@@ -9,7 +9,7 @@
 //!   $O(\log m + k)$ time.
 
 use crate::inspect::{IntervalTreeStructure, SegmentTreeStructure};
-use crate::types::{TreeError, err_msg};
+use crate::types::{TreeError, ensure_finite, ensure_finite_values, err_msg};
 
 /// Associative monoid for [`MonoidSegmentTree`].
 pub trait Monoid: Clone {
@@ -543,11 +543,7 @@ impl SegmentTree {
 
     /// Builds a discrete unit-grid segment tree in $O(n)$ time from finite scalar values.
     pub fn build(values: &[f64], op: SegmentOp) -> Result<Self, TreeError> {
-        if values.iter().any(|v| !v.is_finite()) {
-            return Err(TreeError::NonFiniteValue(
-                "values must be finite".to_string(),
-            ));
-        }
+        ensure_finite_values!(values, "values must be finite");
         let widths = vec![1.0_f64; values.len()];
         Ok(Self::from_leaves(values, widths, Vec::new(), op))
     }
@@ -558,11 +554,7 @@ impl SegmentTree {
     /// $[e_0, e_{m-1}]$ into $2m - 1$ alternating closed singletons $[e_i, e_i]$ (width $0$)
     /// and open gaps $(e_i, e_{i+1})$ (width $e_{i+1} - e_i$), all initialized to `0.0`.
     pub fn from_endpoints(endpoints: &[f64], op: SegmentOp) -> Result<Self, TreeError> {
-        if endpoints.iter().any(|v| !v.is_finite()) {
-            return Err(TreeError::NonFiniteValue(
-                "endpoints must be finite".to_string(),
-            ));
-        }
+        ensure_finite_values!(endpoints, "endpoints must be finite");
         let mut eps: Vec<f64> = endpoints.iter().map(|&v| norm_zero(v)).collect();
         eps.sort_by(f64::total_cmp);
         eps.dedup();
@@ -597,27 +589,13 @@ impl SegmentTree {
                     intervals.len()
                 )));
             }
-            if w.iter().any(|v| !v.is_finite()) {
-                return Err(TreeError::NonFiniteValue(
-                    "weights must be finite".to_string(),
-                ));
-            }
+            ensure_finite_values!(w, "weights must be finite");
         }
         let mut eps = Vec::with_capacity(intervals.len() * 2);
         for &[lo, hi] in intervals {
-            if !lo.is_finite() || !hi.is_finite() {
-                return Err(TreeError::NonFiniteValue(
-                    "interval endpoints must be finite".to_string(),
-                ));
-            }
-            if lo > hi {
-                return Err(TreeError::InvalidParameter(err_msg!(
-                    "interval lower bound exceeds upper bound",
-                    "interval lower bound {lo} exceeds upper bound {hi}"
-                )));
-            }
-            eps.push(norm_zero(lo));
-            eps.push(norm_zero(hi));
+            let (lo, hi) = ordered_bounds(lo, hi, "interval endpoints must be finite", "interval")?;
+            eps.push(lo);
+            eps.push(hi);
         }
         let mut tree = Self::from_endpoints(&eps, op)?;
         for (idx, &[lo, hi]) in intervals.iter().enumerate() {
@@ -706,19 +684,7 @@ impl SegmentTree {
                 "coordinate interval operations require a tree built with from_endpoints or from_intervals".to_string(),
             ));
         }
-        if !lo.is_finite() || !hi.is_finite() {
-            return Err(TreeError::NonFiniteValue(
-                "interval endpoints must be finite".to_string(),
-            ));
-        }
-        let lo = norm_zero(lo);
-        let hi = norm_zero(hi);
-        if lo > hi {
-            return Err(TreeError::InvalidParameter(err_msg!(
-                "interval lower bound exceeds upper bound",
-                "interval lower bound {lo} exceeds upper bound {hi}"
-            )));
-        }
+        let (lo, hi) = ordered_bounds(lo, hi, "interval endpoints must be finite", "interval")?;
         let i = self
             .endpoints
             .binary_search_by(|e| e.total_cmp(&lo))
@@ -760,19 +726,7 @@ impl SegmentTree {
                     .to_string(),
             ));
         }
-        if !lo.is_finite() || !hi.is_finite() {
-            return Err(TreeError::NonFiniteValue(
-                "query bounds must be finite".to_string(),
-            ));
-        }
-        let lo = norm_zero(lo);
-        let hi = norm_zero(hi);
-        if lo > hi {
-            return Err(TreeError::InvalidParameter(err_msg!(
-                "query lower bound exceeds upper bound",
-                "query lower bound {lo} exceeds upper bound {hi}"
-            )));
-        }
+        let (lo, hi) = ordered_bounds(lo, hi, "query bounds must be finite", "query")?;
         if lo == hi && boundary != IntervalBoundary::Closed {
             return Ok(WindowLeaves::EMPTY);
         }
@@ -976,21 +930,13 @@ impl SegmentTree {
 
     /// Adds `delta` to every elementary leaf in `[start, end)` in $O(\log N)$ time.
     pub fn range_add(&mut self, start: usize, end: usize, delta: f64) -> Result<(), TreeError> {
-        if !delta.is_finite() {
-            return Err(TreeError::NonFiniteValue(
-                "values must be finite".to_string(),
-            ));
-        }
+        ensure_finite!(delta, "values must be finite");
         self.apply_range(start, end, LazyTag::Add(delta))
     }
 
     /// Assigns `value` to every elementary leaf in `[start, end)` in $O(\log N)$ time.
     pub fn range_assign(&mut self, start: usize, end: usize, value: f64) -> Result<(), TreeError> {
-        if !value.is_finite() {
-            return Err(TreeError::NonFiniteValue(
-                "values must be finite".to_string(),
-            ));
-        }
+        ensure_finite!(value, "values must be finite");
         self.apply_range(start, end, LazyTag::Assign(value))
     }
 
@@ -1002,11 +948,7 @@ impl SegmentTree {
         delta: f64,
         boundary: IntervalBoundary,
     ) -> Result<(), TreeError> {
-        if !delta.is_finite() {
-            return Err(TreeError::NonFiniteValue(
-                "values must be finite".to_string(),
-            ));
-        }
+        ensure_finite!(delta, "values must be finite");
         let (l, r) = self.exact_interval_leaves(lo, hi, boundary)?;
         self.apply_range(l, r, LazyTag::Add(delta))
     }
@@ -1019,11 +961,7 @@ impl SegmentTree {
         value: f64,
         boundary: IntervalBoundary,
     ) -> Result<(), TreeError> {
-        if !value.is_finite() {
-            return Err(TreeError::NonFiniteValue(
-                "values must be finite".to_string(),
-            ));
-        }
+        ensure_finite!(value, "values must be finite");
         let (l, r) = self.exact_interval_leaves(lo, hi, boundary)?;
         self.apply_range(l, r, LazyTag::Assign(value))
     }
@@ -1071,11 +1009,7 @@ impl SegmentTree {
         boundary: IntervalBoundary,
         weight: f64,
     ) -> Result<u32, TreeError> {
-        if !weight.is_finite() {
-            return Err(TreeError::NonFiniteValue(
-                "weight must be finite".to_string(),
-            ));
-        }
+        ensure_finite!(weight, "weight must be finite");
         let (leaf_l, leaf_r) = self.exact_interval_leaves(lo, hi, boundary)?;
         let heap_len = 2 * self.cap;
         let reg = self.registry.get_or_insert_with(IntervalRegistry::default);
@@ -1151,11 +1085,7 @@ impl SegmentTree {
     /// Walks the root-to-leaf path $\mathcal{P}(x)$ in the canonical segment tree; every
     /// matching interval appears at most once (zero duplicates).
     pub fn stab(&self, x: f64) -> Result<Vec<u32>, TreeError> {
-        if !x.is_finite() {
-            return Err(TreeError::NonFiniteValue(
-                "probe coordinate must be finite".to_string(),
-            ));
-        }
+        ensure_finite!(x, "probe coordinate must be finite");
         let Some(reg) = self.registry.as_ref() else {
             return Ok(Vec::new());
         };
@@ -1174,11 +1104,7 @@ impl SegmentTree {
 
     /// Evaluates the scalar value (or weighted stabbing multiplicity) at coordinate `x` in $O(\log m)$ time.
     pub fn value_at(&mut self, x: f64) -> Result<f64, TreeError> {
-        if !x.is_finite() {
-            return Err(TreeError::NonFiniteValue(
-                "probe coordinate must be finite".to_string(),
-            ));
-        }
+        ensure_finite!(x, "probe coordinate must be finite");
         let Some(leaf) = self.coord_to_leaf(x) else {
             return Ok(0.0);
         };
@@ -1190,11 +1116,7 @@ impl SegmentTree {
     /// Uses Bentley's exact integer cover counters when intervals are registered; otherwise
     /// returns the non-negative scalar value at `x` (`0.0` outside the endpoint domain).
     pub fn stab_count(&mut self, x: f64) -> Result<f64, TreeError> {
-        if !x.is_finite() {
-            return Err(TreeError::NonFiniteValue(
-                "probe coordinate must be finite".to_string(),
-            ));
-        }
+        ensure_finite!(x, "probe coordinate must be finite");
         let Some(leaf) = self.coord_to_leaf(x) else {
             return Ok(0.0);
         };
@@ -1343,11 +1265,7 @@ impl SegmentTree {
     ///
     /// Requires all leaf values to be non-negative.
     pub fn prefix_lower_bound(&mut self, target: f64) -> Result<Option<usize>, TreeError> {
-        if !target.is_finite() {
-            return Err(TreeError::NonFiniteValue(
-                "target must be finite".to_string(),
-            ));
-        }
+        ensure_finite!(target, "target must be finite");
         if self.n == 0 {
             return Ok(None);
         }
@@ -1466,11 +1384,7 @@ impl RangeAggregate<SegmentValue> for SegmentTree {
                 self.n
             )));
         }
-        if !value.is_finite() {
-            return Err(TreeError::NonFiniteValue(
-                "values must be finite".to_string(),
-            ));
-        }
+        ensure_finite!(value, "values must be finite");
         let p = index + self.cap;
         self.push_path(p);
         self.nodes[p] = AggNode::leaf(index, value, self.widths[index]);
@@ -1505,11 +1419,7 @@ fn prepare_rect_sweep(
     let mut ys = Vec::with_capacity(rectangles.len() * 2);
     let mut events: Vec<RectSweepEvent> = Vec::with_capacity(rectangles.len() * 2);
     for (idx, &[x0, y0, x1, y1]) in rectangles.iter().enumerate() {
-        if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
-            return Err(TreeError::NonFiniteValue(
-                "rectangle coordinates must be finite".to_string(),
-            ));
-        }
+        ensure_finite_values!(&[x0, y0, x1, y1], "rectangle coordinates must be finite");
         if x0 > x1 || y0 > y1 {
             return Err(TreeError::InvalidParameter(err_msg!(
                 "invalid rectangle bounds",
@@ -1645,32 +1555,38 @@ fn norm_zero(x: f64) -> f64 {
     if x == 0.0 { 0.0 } else { x }
 }
 
+/// Validates a finite interval `[lo, hi]` with `lo <= hi` and returns it with `-0.0`
+/// normalized to `0.0`; `kind` names the interval in error messages.
+#[cfg_attr(feature = "compact-errors", allow(unused_variables))]
+fn ordered_bounds(
+    lo: f64,
+    hi: f64,
+    finite_msg: &'static str,
+    kind: &str,
+) -> Result<(f64, f64), TreeError> {
+    ensure_finite_values!(&[lo, hi], finite_msg);
+    let (lo, hi) = (norm_zero(lo), norm_zero(hi));
+    if lo > hi {
+        return Err(TreeError::InvalidParameter(err_msg!(
+            "lower bound exceeds upper bound",
+            "{kind} lower bound {lo} exceeds upper bound {hi}"
+        )));
+    }
+    Ok((lo, hi))
+}
+
 impl IntervalTree {
     /// Builds an $O(m)$-space centered interval tree over closed intervals `[low, high]`
     /// and optional 1D point coordinates.
     pub fn build(intervals: &[[f64; 2]], points: Option<&[f64]>) -> Result<Self, TreeError> {
         let mut norm_intervals = Vec::with_capacity(intervals.len());
         for &[lo, hi] in intervals {
-            if !lo.is_finite() || !hi.is_finite() {
-                return Err(TreeError::NonFiniteValue(
-                    "values must be finite".to_string(),
-                ));
-            }
-            if lo > hi {
-                return Err(TreeError::InvalidParameter(err_msg!(
-                    "interval lower bound exceeds upper bound",
-                    "interval lower bound {lo} exceeds upper bound {hi}"
-                )));
-            }
-            norm_intervals.push([norm_zero(lo), norm_zero(hi)]);
+            let (lo, hi) = ordered_bounds(lo, hi, "values must be finite", "interval")?;
+            norm_intervals.push([lo, hi]);
         }
         let pts_vec: Vec<f64> = match points {
             Some(p) => {
-                if p.iter().any(|v| !v.is_finite()) {
-                    return Err(TreeError::NonFiniteValue(
-                        "values must be finite".to_string(),
-                    ));
-                }
+                ensure_finite_values!(p, "values must be finite");
                 p.iter().map(|&v| norm_zero(v)).collect()
             }
             None => Vec::new(),
@@ -1725,19 +1641,7 @@ impl IntervalTree {
 
     /// Returns sorted original indices of attached 1D points falling inside `[low, high]`.
     pub fn query_points(&self, low: f64, high: f64) -> Result<Vec<u32>, TreeError> {
-        if !low.is_finite() || !high.is_finite() {
-            return Err(TreeError::NonFiniteValue(
-                "values must be finite".to_string(),
-            ));
-        }
-        if low > high {
-            return Err(TreeError::InvalidParameter(err_msg!(
-                "query lower bound exceeds upper bound",
-                "query lower bound {low} exceeds upper bound {high}"
-            )));
-        }
-        let lo = norm_zero(low);
-        let hi = norm_zero(high);
+        let (lo, hi) = ordered_bounds(low, high, "values must be finite", "query")?;
         let start = self.sorted_points.partition_point(|&(x, _)| x < lo);
         let end = self.sorted_points.partition_point(|&(x, _)| x <= hi);
         let mut out: Vec<u32> = self.sorted_points[start..end]
@@ -1945,20 +1849,10 @@ impl IntervalIndex for IntervalTree {
     }
 
     fn query_overlap(&self, low: f64, high: f64) -> Result<Vec<u32>, TreeError> {
-        if !low.is_finite() || !high.is_finite() {
-            return Err(TreeError::NonFiniteValue(
-                "values must be finite".to_string(),
-            ));
-        }
-        if low > high {
-            return Err(TreeError::InvalidParameter(err_msg!(
-                "query lower bound exceeds upper bound",
-                "query lower bound {low} exceeds upper bound {high}"
-            )));
-        }
+        let (lo, hi) = ordered_bounds(low, high, "values must be finite", "query")?;
         let mut hits = Vec::new();
         if !self.nodes.is_empty() {
-            self.overlap_dfs(0, norm_zero(low), norm_zero(high), &mut hits);
+            self.overlap_dfs(0, lo, hi, &mut hits);
         }
         hits.sort_unstable();
         Ok(hits)

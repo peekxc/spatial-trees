@@ -21,11 +21,9 @@ from .types import (
     SegmentTreeStructure,
     as_float_1d,
     as_points,
+    validate_choice,
 )
 from .utility import ensure, validate_finite_interval
-
-_VALID_OPS = frozenset({"sum", "min", "max", "argmin", "argmax"})
-_VALID_CLOSED = frozenset({"both", "left", "right", "neither"})
 
 
 def _normalize_slice(slc: slice, length: int) -> tuple[int, int]:
@@ -36,18 +34,13 @@ def _normalize_slice(slc: slice, length: int) -> tuple[int, int]:
 
 def _as_intervals_2d(data: ArrayLike, *, name: str = "intervals") -> Points:
     ivs = as_points(data, name=name, dim=2)
-    ordered = bool(np.all(ivs[:, 0] <= ivs[:, 1])) if ivs.shape[0] > 0 else True
-    ensure(ordered, "each interval must satisfy low <= high")
+    ensure(bool(np.all(ivs[:, 0] <= ivs[:, 1])), "each interval must satisfy low <= high")
     return ivs
 
 
 def _as_rectangles_2d(data: ArrayLike) -> Points:
     rects = as_points(data, name="rectangles", dim=4)
-    ordered = (
-        bool(np.all(rects[:, 0] <= rects[:, 2]) and np.all(rects[:, 1] <= rects[:, 3]))
-        if rects.shape[0] > 0
-        else True
-    )
+    ordered = bool(np.all(rects[:, 0] <= rects[:, 2]) and np.all(rects[:, 1] <= rects[:, 3]))
     ensure(ordered, "each rectangle must satisfy x0 <= x1 and y0 <= y1")
     return rects
 
@@ -68,11 +61,6 @@ def _normalize_probe(x: float | ArrayLike, *, name: str = "x") -> tuple[Distance
         ensure(math.isfinite(val), f"probe {name} must be finite, got {x}")
         return np.array([val], dtype=np.float64), True
     return as_float_1d(x, name=name), False
-
-
-def _validate_closed(closed: str) -> None:
-    msg = f"closed must be 'both', 'left', 'right', or 'neither', got {closed!r}"
-    ensure(closed in _VALID_CLOSED, msg)
 
 
 class SegmentTree:
@@ -101,12 +89,8 @@ class SegmentTree:
         values: ArrayLike,
         *,
         op: SegmentOpName = "sum",
-        _core: _SegmentTree | None = None,
     ) -> None:
-        if _core is not None:
-            self._core = _core
-            return
-        ensure(op in _VALID_OPS, f"unsupported SegmentTree op {op!r}")
+        validate_choice(op, SegmentOpName, "op")
         arr = as_float_1d(values, name="values")
         self._core = _SegmentTree(arr, op=op)
 
@@ -131,10 +115,11 @@ class SegmentTree:
         Returns:
             Initialized [SegmentTree][spatial_trees.segment_tree.SegmentTree] over $E$.
         """
-        ensure(op in _VALID_OPS, f"unsupported SegmentTree op {op!r}")
+        validate_choice(op, SegmentOpName, "op")
         eps = as_float_1d(endpoints, name="endpoints")
-        core = _SegmentTree.from_endpoints(eps, op=op)
-        return cls(np.empty(0, dtype=np.float64), _core=core)
+        inst = cls.__new__(cls)
+        inst._core = _SegmentTree.from_endpoints(eps, op=op)
+        return inst
 
     @classmethod
     def from_intervals(
@@ -161,14 +146,15 @@ class SegmentTree:
         Returns:
             Populated [SegmentTree][spatial_trees.segment_tree.SegmentTree].
         """
-        ensure(op in _VALID_OPS, f"unsupported SegmentTree op {op!r}")
-        _validate_closed(closed)
+        validate_choice(op, SegmentOpName, "op")
+        validate_choice(closed, BoundaryName, "closed")
         ivs = _as_intervals_2d(intervals)
         w_arr = (
             None if weights is None else as_float_1d(weights, name="weights", length=ivs.shape[0])
         )
-        core = _SegmentTree.from_intervals(ivs, closed=closed, weights=w_arr, op=op)
-        return cls(np.empty(0, dtype=np.float64), _core=core)
+        inst = cls.__new__(cls)
+        inst._core = _SegmentTree.from_intervals(ivs, closed=closed, weights=w_arr, op=op)
+        return inst
 
     def __len__(self) -> int:
         """Return the number of elementary leaves (``n`` or ``2m - 1``)."""
@@ -207,11 +193,11 @@ class SegmentTree:
         """Query a single element ``seg[i]`` or half-open range aggregate ``seg[l:r]``."""
         if isinstance(key, slice):
             start, stop = _normalize_slice(key, len(self))
-            vals, _ = self._core.query(np.array([[start, stop]], dtype=np.int64))
-            return float(vals[0])
-        idx = key + len(self) if key < 0 else key
-        ensure(0 <= idx < len(self), f"index {key} out of range", exc=IndexError)
-        vals, _ = self._core.query(np.array([[idx, idx + 1]], dtype=np.int64))
+        else:
+            start = key + len(self) if key < 0 else key
+            ensure(0 <= start < len(self), f"index {key} out of range", exc=IndexError)
+            stop = start + 1
+        vals, _ = self._core.query(np.array([[start, stop]], dtype=np.int64))
         return float(vals[0])
 
     def __setitem__(self, key: int | slice, value: float) -> None:
@@ -324,7 +310,7 @@ class SegmentTree:
         Returns:
             Aggregated scalar float over the coordinate window.
         """
-        _validate_closed(closed)
+        validate_choice(closed, BoundaryName, "closed")
         val, _ = self._core.query_coord(float(low), float(high), closed=closed)
         return float(val)
 
@@ -344,7 +330,7 @@ class SegmentTree:
             delta: Finite additive offset.
             closed: Boundary inclusion convention.
         """
-        _validate_closed(closed)
+        validate_choice(closed, BoundaryName, "closed")
         d = float(delta)
         ensure(math.isfinite(d), f"delta must be finite, got {delta}")
         self._core.range_add_coord(float(low), float(high), d, closed=closed)
@@ -365,7 +351,7 @@ class SegmentTree:
             value: Finite replacement scalar value.
             closed: Boundary inclusion convention.
         """
-        _validate_closed(closed)
+        validate_choice(closed, BoundaryName, "closed")
         val = float(value)
         ensure(math.isfinite(val), f"value must be finite, got {value}")
         self._core.range_assign_coord(float(low), float(high), val, closed=closed)
@@ -389,7 +375,7 @@ class SegmentTree:
         Returns:
             Zero-based integer interval identifier usable with ``remove``.
         """
-        _validate_closed(closed)
+        validate_choice(closed, BoundaryName, "closed")
         w = float(weight)
         ensure(math.isfinite(w), f"weight must be finite, got {weight}")
         return self._core.insert_interval(float(low), float(high), closed=closed, weight=w)
@@ -460,9 +446,7 @@ class SegmentTree:
         Returns:
             Non-negative total covered length.
         """
-        lo = None if low is None else float(low)
-        hi = None if high is None else float(high)
-        return float(self._core.measure(lo, hi))
+        return float(self._core.measure(low, high))
 
     def n_components(self) -> int:
         """Return the number of disjoint maximal connected components in the covered union."""
@@ -474,9 +458,7 @@ class SegmentTree:
         high: float | None = None,
     ) -> tuple[float, float | None]:
         """Return ``(max_value, representative_coord)`` over the domain or ``[low, high]``."""
-        lo = None if low is None else float(low)
-        hi = None if high is None else float(high)
-        return self._core.max_depth(lo, hi)
+        return self._core.max_depth(low, high)
 
     def find_first_ge(self, start: int, end: int, threshold: float) -> int | None:
         """Find the smallest leaf index in ``[start, end)`` with value $\\ge \\text{threshold}$.

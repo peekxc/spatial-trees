@@ -19,17 +19,15 @@ from .types import (
     RadiusGraph,
     as_points,
     as_precomputed_distances,
+    knn_search,
+    radius_search,
+    validate_choice,
 )
-from .utility import ensure, validate_layout, validate_nonneg_finite, validate_radius
-
-_VALID_METHODS = frozenset({"auto", "gonzalez", "clarkson", "fvm"})
+from .utility import ensure, validate_radius
 
 
 def _validate_build_opts(method: str, approx: float) -> float:
-    ensure(
-        method in _VALID_METHODS,
-        f"method must be 'auto', 'gonzalez', 'clarkson', or 'fvm', got {method!r}",
-    )
+    validate_choice(method, GreedyMethodName, "method")
     a = float(approx)
     ensure(math.isfinite(a) and a >= 1.0, f"approx must be finite and >= 1.0, got {approx}")
     return a
@@ -77,7 +75,7 @@ class GreedyTree:
     ) -> None:
         pts = as_points(points, name="points")
         metric_name, order = normalize_cover_metric(metric, p=p)
-        validate_layout(layout)
+        validate_choice(layout, LayoutName, "layout")
         approx_f = _validate_build_opts(method, approx)
         if pts.shape[0] > 0:
             ensure(0 <= start < pts.shape[0], f"start index {start} out of range")
@@ -115,7 +113,7 @@ class GreedyTree:
         Returns:
             Constructed [GreedyTree][spatial_trees.greedy_tree.GreedyTree] over the finite metric.
         """
-        validate_layout(layout)
+        validate_choice(layout, LayoutName, "layout")
         approx_f = _validate_build_opts(method, approx)
         arr, n = as_precomputed_distances(distances, n_points=n_points)
         n_total = arr.shape[0] if n is None else n
@@ -205,7 +203,7 @@ class GreedyTree:
         Returns:
             This greedy tree instance for chaining.
         """
-        validate_layout(layout)
+        validate_choice(layout, LayoutName, "layout")
         self._core.compact(layout)
         return self
 
@@ -243,12 +241,8 @@ class GreedyTree:
         Returns:
             [KnnResult][spatial_trees.types.KnnResult] with neighbor indices and distances.
         """
-        ensure(k >= 0, f"k must be non-negative, got {k}")
-        eps_f = validate_nonneg_finite(eps, "eps")
         ensure(self.metric != "precomputed", "use dual_knn on precomputed GreedyTree instances")
-        q = as_points(queries, name="queries", dim=self.dim)
-        indices, distances = self._core.query_knn(q, k, eps_f)
-        return KnnResult(indices=indices, distances=distances)
+        return knn_search(self._core.query_knn, queries, k, self.dim, eps)
 
     def query_radius(self, queries: ArrayLike, radius: float) -> RadiusGraph:
         """Find all reference points within closed metric radius ``radius`` of each query.
@@ -260,11 +254,8 @@ class GreedyTree:
         Returns:
             [RadiusGraph][spatial_trees.types.RadiusGraph] storing sorted CSR neighbors.
         """
-        r = validate_radius(radius)
         ensure(self.metric != "precomputed", "use dual_radius_graph on precomputed GreedyTree")
-        q = as_points(queries, name="queries", dim=self.dim)
-        indptr, indices, data = self._core.query_radius(q, r)
-        return RadiusGraph(indptr=indptr, indices=indices, data=data)
+        return RadiusGraph(*radius_search(self._core.query_radius, queries, radius, self.dim))
 
     def count_radius(self, queries: ArrayLike, radius: float) -> Indices:
         """Count reference points within closed metric radius ``radius`` per query.
@@ -279,10 +270,8 @@ class GreedyTree:
         Returns:
             ``(m,)`` ``int64`` array of neighbor counts per query row.
         """
-        r = validate_radius(radius)
         ensure(self.metric != "precomputed", "count_radius is unsupported on precomputed trees")
-        q = as_points(queries, name="queries", dim=self.dim)
-        return self._core.count_radius(q, r)
+        return radius_search(self._core.count_radius, queries, radius, self.dim)
 
     def verify_invariants(self) -> None:
         """Verify greedy monotonicity, predecessor distances, hereditary centers, and ball cover."""

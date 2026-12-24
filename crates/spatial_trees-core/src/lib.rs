@@ -43,11 +43,11 @@ pub use dual_tree::{
     evaluate_dual_kernel_sum, evaluate_dual_kernel_sum_dfs, prim_mst_flat, prim_mst_precomputed,
     traverse_dual, traverse_dual_dfs,
 };
+#[cfg(feature = "ndarray")]
+pub use greedy_tree::compute_greedy_permutation_with_options;
 pub use greedy_tree::{
     GreedyBuildOptions, GreedyMethod, GreedyMetric, GreedyNode, GreedyPermutation, GreedyTree,
 };
-#[cfg(feature = "ndarray")]
-pub use greedy_tree::{compute_greedy_permutation, compute_greedy_permutation_with_options};
 pub use inspect::{
     BTreeStructure, CoverTreeStructure, GreedyTreeStructure, IntervalTreeStructure,
     KdTreeStructure, QuadTreeStructure, SegmentTreeStructure, SplitTreeStructure,
@@ -55,7 +55,7 @@ pub use inspect::{
 pub use kdtree::{KdNode, KdTree, SplitRule};
 pub use metrics::{
     Angular, Canberra, Chebyshev, Euclidean, GeneralMetric, Hamming, Haversine, Hellinger, Jaccard,
-    JensenShannon, LpMetric, Manhattan, Metric, Minkowski, MutualReachability, Precomputed,
+    JensenShannon, LpMetric, Manhattan, Metric, Minkowski, Precomputed,
 };
 pub use nn_descent::{NNDescent, NNDescentConfig, NNDescentStats, NNDescentStructure};
 pub use parallel::has_parallel;
@@ -222,11 +222,6 @@ mod tests {
         assert_eq!(pre.distance_ids(0, 2), 2.5);
         assert_eq!(pre.distance_ids(2, 0), 2.5);
         assert_eq!(pre.distance_ids(1, 1), 0.0);
-
-        let mr = MutualReachability::new(Euclidean, vec![0.5, 2.0, 1.0]).expect("valid");
-        assert_eq!(mr.combine(0, 1, 1.2), 2.0);
-        assert_eq!(mr.combine(0, 2, 3.0), 3.0);
-        assert_eq!(mr.combine(1, 1, 0.0), 0.0);
     }
 
     #[test]

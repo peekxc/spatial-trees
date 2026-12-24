@@ -22,7 +22,7 @@ use crate::parallel::{build_csr_with_scratch, fill_knn_with_scratch, map_with_sc
 use crate::tree::MetricTree;
 use crate::types::{
     CsrGraph, Distance, FlatMatrix, KnnResult, NULL_NODE, NodeId, PointId, TreeError,
-    ensure_all_finite, ensure_u32_capacity, err_msg,
+    ensure_all_finite, ensure_eps, ensure_radius, ensure_u32_capacity, err_msg,
 };
 
 /// Metric specification supported by [`CoverTree`].
@@ -108,7 +108,7 @@ impl CoverTree {
         base: f64,
     ) -> Result<Self, TreeError> {
         let (n_points, dim) = points.dim();
-        let coords = collect_rows(points)?;
+        let coords = crate::types::collect_rows(points)?;
         Self::build_validated(coords, n_points, dim, metric, base)
     }
 
@@ -131,18 +131,13 @@ impl CoverTree {
         base: f64,
     ) -> Result<Self, TreeError> {
         validate_base(base)?;
-        if matches!(metric, CoverMetric::Precomputed(_)) {
-            return Err(TreeError::UnsupportedMetric(
-                "use CoverTree::from_precomputed for precomputed distance matrices".to_string(),
-            ));
-        }
-        if dim == 0 {
-            return Err(TreeError::InvalidParameter(
-                "points must have at least 1 dimension".to_string(),
-            ));
-        }
-        ensure_u32_capacity(n_points)?;
-        metric.validate_points(&coords, dim)?;
+        metric.validate_build(
+            &coords,
+            n_points,
+            dim,
+            TreeError::UnsupportedMetric,
+            "use CoverTree::from_precomputed for precomputed distance matrices",
+        )?;
 
         let prepared = PreparedCoords::build(&metric, &coords, n_points, dim);
         let mut tree = Self {
@@ -303,12 +298,7 @@ impl CoverTree {
     /// Returns sorted caller point IDs forming an exact covering net at radius `radius`
     /// such that every indexed point lies within distance $\le \text{radius}$ of the returned net.
     pub fn net_at_radius(&self, radius: Distance) -> Result<Vec<PointId>, TreeError> {
-        if radius.is_nan() || radius < 0.0 {
-            return Err(TreeError::InvalidParameter(err_msg!(
-                "radius must be non-negative and non-NaN",
-                "radius must be non-negative and non-NaN, got {radius}"
-            )));
-        }
+        ensure_radius!(radius);
         if self.arena.is_empty() {
             return Ok(Vec::new());
         }
@@ -338,13 +328,6 @@ impl CoverTree {
         }
         out.sort_unstable();
         Ok(out)
-    }
-
-    /// Returns the compacted arena nodes slice.
-    #[inline]
-    #[must_use]
-    pub fn arena_nodes(&self) -> &[CoverNode] {
-        &self.arena
     }
 
     /// Evaluates the exact distance between two indexed point IDs in `self`.
@@ -407,7 +390,7 @@ impl CoverTree {
     #[cfg(feature = "ndarray")]
     pub fn insert(&mut self, points: ArrayView2<'_, f64>) -> Result<Vec<PointId>, TreeError> {
         let (m, q_dim) = points.dim();
-        let new_coords = collect_rows(points)?;
+        let new_coords = crate::types::collect_rows(points)?;
         self.insert_slice(&new_coords, m, q_dim)
     }
 
@@ -424,18 +407,12 @@ impl CoverTree {
         m: usize,
         q_dim: usize,
     ) -> Result<Vec<PointId>, TreeError> {
-        if matches!(self.metric, CoverMetric::Precomputed(_)) {
-            return Err(TreeError::UnsupportedMetric(
-                "dynamic insert is not supported for Precomputed cover trees".to_string(),
-            ));
-        }
-        if q_dim != self.dim {
-            return Err(TreeError::DimensionMismatch {
-                expected: self.dim,
-                actual: q_dim,
-            });
-        }
-        self.metric.validate_points(new_coords, q_dim)?;
+        self.metric.validate_queries(
+            new_coords,
+            q_dim,
+            self.dim,
+            "dynamic insert is not supported for Precomputed cover trees",
+        )?;
         ensure_u32_capacity(self.n_points + m)?;
         if m == 0 {
             return Ok(Vec::new());
@@ -540,15 +517,6 @@ impl CoverTree {
         self.prepared.remove_point(idx);
         self.n_points -= 1;
 
-        if self.n_points == 0 {
-            self.logical = None;
-            self.n_logical_nodes = 0;
-            self.arena.clear();
-            self.children_arena.clear();
-            self.order.clear();
-            return Ok(());
-        }
-
         if let Some((owner_idx, dup_pos)) = self.find_duplicate_owner(point_id) {
             self.logical_mut()[owner_idx].duplicates.remove(dup_pos);
             self.shift_point_ids_after_removal(point_id);
@@ -569,7 +537,8 @@ impl CoverTree {
                 self.shift_point_ids_after_removal(point_id);
                 return Ok(());
             }
-            self.rebuild_logical_only();
+            self.rebuild_bulk();
+            self.ensure_logical();
             return Ok(());
         }
 
@@ -757,40 +726,6 @@ impl CoverTree {
         self.query_knn_approx_slice(queries.as_slice(), num_queries, q_dim, k, eps)
     }
 
-    fn validate_coord_queries(
-        &self,
-        q_coords: &[f64],
-        q_dim: usize,
-        op_err: &str,
-    ) -> Result<(), TreeError> {
-        if matches!(self.metric, CoverMetric::Precomputed(_)) {
-            return Err(TreeError::UnsupportedMetric(op_err.to_string()));
-        }
-        if q_dim != self.dim {
-            return Err(TreeError::DimensionMismatch {
-                expected: self.dim,
-                actual: q_dim,
-            });
-        }
-        self.metric.validate_points(q_coords, q_dim)
-    }
-
-    fn validate_radius_queries(
-        &self,
-        q_coords: &[f64],
-        q_dim: usize,
-        radius: Distance,
-        op_err: &str,
-    ) -> Result<(), TreeError> {
-        if radius.is_nan() || radius < 0.0 {
-            return Err(TreeError::InvalidParameter(err_msg!(
-                "radius must be non-negative and non-NaN",
-                "radius must be non-negative and non-NaN, got {radius}"
-            )));
-        }
-        self.validate_coord_queries(q_coords, q_dim, op_err)
-    }
-
     fn query_knn_approx_slice(
         &self,
         q_coords: &[f64],
@@ -799,15 +734,11 @@ impl CoverTree {
         k: usize,
         eps: Distance,
     ) -> Result<KnnResult, TreeError> {
-        if !eps.is_finite() || eps < 0.0 {
-            return Err(TreeError::InvalidParameter(err_msg!(
-                "eps must be finite and >= 0",
-                "eps must be finite and >= 0, got {eps}"
-            )));
-        }
-        self.validate_coord_queries(
+        ensure_eps!(eps);
+        self.metric.validate_queries(
             q_coords,
             q_dim,
+            self.dim,
             "coordinate query_knn is not available for Precomputed trees; use dual_knn",
         )?;
         let k_eff = k.min(self.n_points);
@@ -873,10 +804,11 @@ impl CoverTree {
         q_dim: usize,
         radius: Distance,
     ) -> Result<Vec<usize>, TreeError> {
-        self.validate_radius_queries(
+        ensure_radius!(radius);
+        self.metric.validate_queries(
             q_coords,
             q_dim,
-            radius,
+            self.dim,
             "coordinate count_radius is not available for Precomputed trees",
         )?;
         if num_queries == 0 || self.n_points == 0 {
@@ -930,10 +862,11 @@ impl CoverTree {
         q_dim: usize,
         radius: Distance,
     ) -> Result<CsrGraph, TreeError> {
-        self.validate_radius_queries(
+        ensure_radius!(radius);
+        self.metric.validate_queries(
             q_coords,
             q_dim,
-            radius,
+            self.dim,
             "coordinate query_radius is not available for Precomputed trees; use dual_radius",
         )?;
         if num_queries == 0 || self.n_points == 0 {
@@ -1116,11 +1049,6 @@ impl CoverTree {
         self.compact_from_flat(&graph);
         drop(graph);
         self.recompute_arena_max_dists();
-    }
-
-    fn rebuild_logical_only(&mut self) {
-        self.rebuild_bulk();
-        self.ensure_logical();
     }
 
     fn build_flat_subtree(
@@ -2114,11 +2042,6 @@ fn validate_base(base: f64) -> Result<(), TreeError> {
         )));
     }
     Ok(())
-}
-
-#[cfg(feature = "ndarray")]
-fn collect_rows(view: ArrayView2<'_, f64>) -> Result<Vec<f64>, TreeError> {
-    Ok(crate::types::borrow_array_view(view)?.into_owned())
 }
 
 #[cfg(test)]

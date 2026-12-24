@@ -5,7 +5,7 @@ use std::collections::{BinaryHeap, VecDeque};
 
 use crate::dual_tree::{DualTreeRule, TraversalConfig, TraversalOrder, TraversalStats};
 use crate::tree::MetricTree;
-use crate::types::{Distance, NULL_NODE, NodeId};
+use crate::types::{Distance, NULL_NODE, NodeId, impl_total_ord};
 
 /// Executes a dual-tree traversal over `(q_tree, r_tree)` using `rule` and `config`.
 pub fn traverse_dual<Q, R, Rule>(
@@ -37,10 +37,7 @@ where
     Rule: DualTreeRule,
 {
     if q_start == NULL_NODE || r_start == NULL_NODE {
-        return TraversalStats {
-            rounds: 1,
-            ..TraversalStats::default()
-        };
+        return TraversalStats::one_round();
     }
     let mut ctx = DualCtx::new(q_tree, r_tree, rule, config.pruning);
     match config.order {
@@ -68,7 +65,10 @@ where
 }
 
 /// Executes a depth-first dual-tree traversal starting from subtree pair `(q_start, r_start)`.
-pub fn traverse_dual_dfs_from<Q, R, Rule>(
+///
+/// Kept as a separate (private) function: folding it into [`traverse_dual_dfs`] changes LLVM
+/// inlining under `opt-level = "z"` and grows the `kernels` WASM bundle by ~0.4 KB gzip.
+fn traverse_dual_dfs_from<Q, R, Rule>(
     q_tree: &Q,
     r_tree: &R,
     q_start: NodeId,
@@ -82,10 +82,7 @@ where
     Rule: DualTreeRule,
 {
     if q_start == NULL_NODE || r_start == NULL_NODE {
-        return TraversalStats {
-            rounds: 1,
-            ..TraversalStats::default()
-        };
+        return TraversalStats::one_round();
     }
     let mut ctx = DualCtx::new(q_tree, r_tree, rule, pruning);
     ctx.run_dfs(q_start, r_start);
@@ -164,10 +161,7 @@ impl<'a, Q: MetricTree, R: MetricTree, Rule: DualTreeRule> DualCtx<'a, Q, R, Rul
             r_tree,
             rule,
             pruning,
-            stats: TraversalStats {
-                rounds: 1,
-                ..TraversalStats::default()
-            },
+            stats: TraversalStats::one_round(),
             children_buf: Vec::with_capacity(8),
             r_children_buf: Vec::with_capacity(8),
             scored_buf: Vec::with_capacity(8),
@@ -347,28 +341,8 @@ struct MinQueueItem {
     r_node: NodeId,
 }
 
-impl PartialEq for MinQueueItem {
-    fn eq(&self, other: &Self) -> bool {
-        self.score.to_bits() == other.score.to_bits()
-            && self.q_node == other.q_node
-            && self.r_node == other.r_node
-    }
-}
-
-impl Eq for MinQueueItem {}
-
-impl PartialOrd for MinQueueItem {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for MinQueueItem {
-    fn cmp(&self, other: &Self) -> Ordering {
-        other
-            .score
-            .total_cmp(&self.score)
-            .then_with(|| other.q_node.cmp(&self.q_node))
-            .then_with(|| other.r_node.cmp(&self.r_node))
-    }
-}
+impl_total_ord!(MinQueueItem, |a, b| b
+    .score
+    .total_cmp(&a.score)
+    .then_with(|| b.q_node.cmp(&a.q_node))
+    .then_with(|| b.r_node.cmp(&a.r_node)));

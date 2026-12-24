@@ -13,7 +13,7 @@ use std::cmp::Ordering;
 use std::collections::VecDeque;
 
 use crate::inspect::BTreeStructure;
-use crate::types::{NULL_NODE, NodeId, TreeError};
+use crate::types::{NULL_NODE, NodeId, TreeError, ensure_finite_values};
 
 /// Trait for ordered 1D indexes supporting order statistics and range scans.
 pub trait OrderedIndex<K> {
@@ -1228,13 +1228,7 @@ impl SpatialBTree {
         bounds: Option<([f64; 2], [f64; 2])>,
         order: usize,
     ) -> Result<Self, TreeError> {
-        for &[x, y] in points {
-            if !x.is_finite() || !y.is_finite() {
-                return Err(TreeError::NonFiniteValue(
-                    "coordinates must be finite".to_string(),
-                ));
-            }
-        }
+        ensure_finite_values!(points.as_flattened(), "coordinates must be finite");
         let (bmin, bmax) = match bounds {
             Some((lo, hi)) => {
                 if !lo[0].is_finite()
@@ -1316,13 +1310,7 @@ impl SpatialBTree {
 
     /// Atomically validates and inserts one or more planar points, returning assigned IDs.
     pub fn insert(&mut self, points: &[[f64; 2]]) -> Result<Vec<u32>, TreeError> {
-        for &[x, y] in points {
-            if !x.is_finite() || !y.is_finite() {
-                return Err(TreeError::NonFiniteValue(
-                    "coordinates must be finite".to_string(),
-                ));
-            }
-        }
+        ensure_finite_values!(points.as_flattened(), "coordinates must be finite");
         let mut ids = Vec::with_capacity(points.len());
         for &pt in points {
             let id = self.coords.len() as u32;
@@ -1377,15 +1365,10 @@ impl SpatialBTree {
     }
 
     fn query_box_one(&self, low: [f64; 2], high: [f64; 2]) -> Result<Vec<u32>, TreeError> {
-        if !low[0].is_finite()
-            || !low[1].is_finite()
-            || !high[0].is_finite()
-            || !high[1].is_finite()
-        {
-            return Err(TreeError::NonFiniteValue(
-                "coordinates must be finite".to_string(),
-            ));
-        }
+        ensure_finite_values!(
+            &[low[0], low[1], high[0], high[1]],
+            "coordinates must be finite",
+        );
         if low[0] > high[0] || low[1] > high[1] {
             return Err(TreeError::InvalidParameter(
                 "box lower corner exceeds upper corner".to_string(),

@@ -5,7 +5,7 @@ use std::collections::BinaryHeap;
 use crate::dual_tree::{DualTreeRule, TraversalConfig, TraversalStats, traverse_dual};
 use crate::knn_sink::{MaxNeighbor, SMALL_K_MAX};
 use crate::tree::MetricTree;
-use crate::types::{Distance, KnnResult, NULL_NODE, NodeId, PointId, TreeError};
+use crate::types::{Distance, KnnResult, NULL_NODE, NodeId, PointId, TreeError, ensure_dim};
 
 /// Scale-invariant floating-point safety margin on the $B_2(N_q)$ triangle-inequality bound.
 const B2_TOL: f64 = 1.0 + 1e-12;
@@ -22,12 +22,7 @@ pub fn dual_tree_knn<T: MetricTree>(
     config: TraversalConfig,
 ) -> Result<(KnnResult, TraversalStats), TreeError> {
     config.validate()?;
-    if q_tree.dim() != r_tree.dim() {
-        return Err(TreeError::DimensionMismatch {
-            expected: r_tree.dim(),
-            actual: q_tree.dim(),
-        });
-    }
+    ensure_dim!(r_tree.dim(), q_tree.dim());
     let m = q_tree.num_points();
     let n = r_tree.num_points();
     let max_avail = if config.exclude_self {
@@ -37,13 +32,7 @@ pub fn dual_tree_knn<T: MetricTree>(
     };
     let k_eff = k.min(max_avail);
     if m == 0 || k_eff == 0 {
-        return Ok((
-            KnnResult::empty(m, k_eff),
-            TraversalStats {
-                rounds: 1,
-                ..TraversalStats::default()
-            },
-        ));
+        return Ok((KnnResult::empty(m, k_eff), TraversalStats::one_round()));
     }
 
     #[cfg(feature = "parallel")]
@@ -135,16 +124,12 @@ fn dual_tree_knn_parallel<T: MetricTree>(
 
     let mut indices = vec![0 as PointId; m * k_eff];
     let mut distances = vec![0.0_f64; m * k_eff];
-    let mut total_stats = TraversalStats {
-        rounds: 1,
-        ..TraversalStats::default()
-    };
+    let mut total_stats = TraversalStats::default();
     for (q_sub, buffers, stats) in chunk_results {
         buffers.scatter_into(q_tree.point_slice(q_sub), &mut indices, &mut distances);
-        total_stats.base_cases += stats.base_cases;
-        total_stats.node_scores += stats.node_scores;
-        total_stats.prunes += stats.prunes;
+        total_stats.accumulate(stats);
     }
+    total_stats.rounds = 1;
 
     Some((
         KnnResult {

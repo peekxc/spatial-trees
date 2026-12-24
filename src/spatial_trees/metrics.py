@@ -153,12 +153,7 @@ def normalize_lp_metric(
         ensure(p is None, f"parameter p is only valid for minkowski metric, not {canonical!r}")
         return canonical, None
 
-    order = 2.0 if p is None else float(p)
-    valid = (not math.isnan(order)) and order >= 1.0
-    ensure(valid, f"Minkowski order p must satisfy p >= 1.0, got {order}")
-    if math.isinf(order):
-        return "chebyshev", None
-    return "minkowski", order
+    return normalize_lp_metric(Minkowski(2.0 if p is None else float(p)))
 
 
 _NON_LP_ALIASES: dict[str, str] = {
@@ -174,10 +169,7 @@ _NON_LP_ALIASES: dict[str, str] = {
     "hellinger": "hellinger",
 }
 
-_COVER_ALIASES: dict[str, str] = {
-    **_LP_ALIASES,
-    **_NON_LP_ALIASES,
-}
+_COVER_ALIASES: dict[str, str] = {**_LP_ALIASES, **_NON_LP_ALIASES}
 
 
 def normalize_cover_metric(

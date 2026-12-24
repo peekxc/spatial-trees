@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import numpy as np
 from numpy.typing import ArrayLike
 
 from ._core import NNDescent as _CoreNNDescent
@@ -12,20 +11,29 @@ from .types import (
     NNDescentStats,
     NNDescentStructure,
     RadiusGraph,
+    as_point_batch,
     as_points,
     as_precomputed_distances,
+    knn_search,
 )
 from .utility import ensure, validate_nonneg_finite
 
+type _NNConfig = tuple[
+    int, int | None, int | None, int | None, int | None, float, float, float, int
+]
 
-def _validate_nn_params(
-    *,
+
+def _nn_config(
     n_neighbors: int,
+    n_trees: int | None,
+    leaf_size: int | None,
+    max_candidates: int | None,
+    max_iters: int | None,
     delta: float,
     pruning_degree_multiplier: float,
     diversify_prob: float,
     seed: int,
-) -> None:
+) -> _NNConfig:
     ensure(n_neighbors >= 1, f"n_neighbors must be at least 1, got {n_neighbors}")
     ensure(0.0 <= delta <= 1.0, f"delta must lie in [0, 1], got {delta}")
     ensure(
@@ -37,6 +45,17 @@ def _validate_nn_params(
         f"diversify_prob must lie in [0, 1], got {diversify_prob}",
     )
     ensure(seed >= 0, f"seed must be non-negative, got {seed}")
+    return (
+        n_neighbors,
+        n_trees,
+        leaf_size,
+        max_candidates,
+        max_iters,
+        delta,
+        pruning_degree_multiplier,
+        diversify_prob,
+        seed,
+    )
 
 
 class NNDescent:
@@ -90,16 +109,7 @@ class NNDescent:
         diversify_prob: float = 1.0,
         seed: int = 42,
     ) -> None:
-        _validate_nn_params(
-            n_neighbors=n_neighbors,
-            delta=delta,
-            pruning_degree_multiplier=pruning_degree_multiplier,
-            diversify_prob=diversify_prob,
-            seed=seed,
-        )
-        pts = as_points(points, name="points")
-        canonical, order = normalize_cover_metric(metric, p=p)
-        cfg = (
+        cfg = _nn_config(
             n_neighbors,
             n_trees,
             leaf_size,
@@ -110,13 +120,9 @@ class NNDescent:
             diversify_prob,
             seed,
         )
+        pts = as_points(points, name="points")
+        canonical, order = normalize_cover_metric(metric, p=p)
         self._core = _CoreNNDescent(pts, cfg, metric=canonical, p=order)
-
-    @classmethod
-    def _from_core(cls, core: _CoreNNDescent) -> NNDescent:
-        obj = cls.__new__(cls)
-        obj._core = core
-        return obj
 
     @classmethod
     def from_precomputed(
@@ -148,15 +154,7 @@ class NNDescent:
         Returns:
             Initialized [NNDescent][spatial_trees.nn_descent.NNDescent] instance.
         """
-        _validate_nn_params(
-            n_neighbors=n_neighbors,
-            delta=delta,
-            pruning_degree_multiplier=pruning_degree_multiplier,
-            diversify_prob=diversify_prob,
-            seed=seed,
-        )
-        arr, n = as_precomputed_distances(distances, n_points=n_points)
-        cfg = (
+        cfg = _nn_config(
             n_neighbors,
             0,
             None,
@@ -167,12 +165,14 @@ class NNDescent:
             diversify_prob,
             seed,
         )
-        core = (
+        arr, n = as_precomputed_distances(distances, n_points=n_points)
+        inst = cls.__new__(cls)
+        inst._core = (
             _CoreNNDescent.from_precomputed_square(arr, cfg)
             if n is None
             else _CoreNNDescent.from_precomputed_condensed(n, arr, cfg)
         )
-        return cls._from_core(core)
+        return inst
 
     def __len__(self) -> int:
         return self._core.n_points
@@ -208,8 +208,7 @@ class NNDescent:
         Returns:
             [KnnResult][spatial_trees.types.KnnResult] of shape ``(n, k_eff)``.
         """
-        indices, distances = self._core.neighbor_graph()
-        return KnnResult(indices=indices, distances=distances)
+        return KnnResult(*self._core.neighbor_graph())
 
     def search_graph(self) -> RadiusGraph:
         """Return the diversified, reverse-augmented directed search graph in CSR format.
@@ -217,8 +216,7 @@ class NNDescent:
         Returns:
             [RadiusGraph][spatial_trees.types.RadiusGraph] storing CSR topology.
         """
-        indptr, indices, data = self._core.search_graph()
-        return RadiusGraph(indptr=indptr, indices=indices, data=data)
+        return RadiusGraph(*self._core.search_graph())
 
     def query_knn(
         self,
@@ -238,14 +236,9 @@ class NNDescent:
         Returns:
             [KnnResult][spatial_trees.types.KnnResult] of shape ``(m, min(k, n))``.
         """
-        ensure(k >= 0, f"k must be non-negative, got {k}")
         eps_f = validate_nonneg_finite(epsilon, "epsilon")
-        q_arr = np.asarray(queries, dtype=np.float64)
-        if q_arr.ndim == 1:
-            q_arr = q_arr.reshape(1, -1)
-        q_pts = as_points(q_arr, name="queries", dim=self.dim)
-        indices, distances = self._core.query_knn(q_pts, k, eps_f)
-        return KnnResult(indices=indices, distances=distances)
+        q_pts, _ = as_point_batch(queries, dim=self.dim, name="queries")
+        return knn_search(self._core.query_knn, q_pts, k, self.dim, eps_f)
 
     def structure(self) -> NNDescentStructure:
         """Export a read-only structural snapshot for inspection and visualization."""

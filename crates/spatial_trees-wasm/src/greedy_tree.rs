@@ -1,6 +1,6 @@
 //! WebAssembly bindings for [`spatial_trees_core::GreedyTree`].
 
-use spatial_trees_core::{GreedyTree as CoreGreedyTree, TreeLayout};
+use spatial_trees_core::{GreedyTree as CoreGreedyTree, MetricTree, TreeLayout};
 use wasm_bindgen::prelude::*;
 
 use crate::common::{

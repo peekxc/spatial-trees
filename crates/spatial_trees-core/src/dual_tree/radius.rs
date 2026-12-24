@@ -2,7 +2,7 @@
 
 use crate::dual_tree::{DualTreeRule, TraversalConfig, TraversalStats, traverse_dual};
 use crate::tree::MetricTree;
-use crate::types::{CsrGraph, Distance, NodeId, PointId, TreeError, err_msg};
+use crate::types::{CsrGraph, Distance, NodeId, PointId, TreeError, ensure_dim, ensure_radius};
 
 /// Fixed block size for chunked edge accumulation (prevents 2x `Vec` doubling overshoot while
 /// keeping allocation count $O(\text{nnz} / 4096)$).
@@ -19,27 +19,11 @@ pub fn dual_tree_radius<T: MetricTree>(
     config: TraversalConfig,
 ) -> Result<(CsrGraph, TraversalStats), TreeError> {
     config.validate()?;
-    if q_tree.dim() != r_tree.dim() {
-        return Err(TreeError::DimensionMismatch {
-            expected: r_tree.dim(),
-            actual: q_tree.dim(),
-        });
-    }
-    if radius.is_nan() || radius < 0.0 {
-        return Err(TreeError::InvalidParameter(err_msg!(
-            "radius must be non-negative and non-NaN",
-            "radius must be non-negative and non-NaN, got {radius}"
-        )));
-    }
+    ensure_dim!(r_tree.dim(), q_tree.dim());
+    ensure_radius!(radius);
     let m = q_tree.num_points();
     if m == 0 || r_tree.num_points() == 0 {
-        return Ok((
-            CsrGraph::empty(m),
-            TraversalStats {
-                rounds: 1,
-                ..TraversalStats::default()
-            },
-        ));
+        return Ok((CsrGraph::empty(m), TraversalStats::one_round()));
     }
 
     #[cfg(feature = "parallel")]
@@ -128,19 +112,15 @@ fn dual_tree_radius_parallel<T: MetricTree>(
 
     let mut global_counts = vec![0u32; m];
     let mut total_nnz = 0usize;
-    let mut total_stats = TraversalStats {
-        rounds: 1,
-        ..TraversalStats::default()
-    };
+    let mut total_stats = TraversalStats::default();
     for (q_sub, counts, _, stats) in &chunk_results {
         for (&pid, &c) in q_tree.point_slice(*q_sub).iter().zip(counts.iter()) {
             global_counts[pid as usize] = c;
             total_nnz += c as usize;
         }
-        total_stats.base_cases += stats.base_cases;
-        total_stats.node_scores += stats.node_scores;
-        total_stats.prunes += stats.prunes;
+        total_stats.accumulate(*stats);
     }
+    total_stats.rounds = 1;
 
     let mut indptr = Vec::with_capacity(m + 1);
     let mut running = 0usize;

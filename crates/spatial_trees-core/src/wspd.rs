@@ -10,7 +10,6 @@
 //! exact and $(1 + \varepsilon)$-approximate all-nearest neighbors, $(1 - \varepsilon)$-approximate
 //! diameter, and both $(1 + \varepsilon)$-approximate and exact (bichromatic closest pair) MSTs.
 
-use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
 use crate::covertree::CoverTree;
@@ -20,7 +19,9 @@ use crate::greedy_tree::GreedyTree;
 use crate::metrics::Metric;
 use crate::split_tree::SplitTree;
 use crate::tree::MetricTree;
-use crate::types::{Distance, KnnResult, NULL_NODE, NodeId, PointId, TreeError, err_msg};
+use crate::types::{
+    Distance, KnnResult, NULL_NODE, NodeId, PointId, TreeError, err_msg, impl_total_ord,
+};
 
 /// Spatial or metric tree supporting Well-Separated Pair Decompositions.
 ///
@@ -1002,33 +1003,12 @@ impl PairHeapItem {
     }
 }
 
-impl PartialEq for PairHeapItem {
-    fn eq(&self, other: &Self) -> bool {
-        self.dist.to_bits() == other.dist.to_bits()
-            && self.is_point_pair == other.is_point_pair
-            && self.a == other.a
-            && self.b == other.b
-    }
-}
-
-impl Eq for PairHeapItem {}
-
-impl PartialOrd for PairHeapItem {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for PairHeapItem {
-    fn cmp(&self, other: &Self) -> Ordering {
-        // Reversed so BinaryHeap pops smallest distance first; on ties pop resolved point pairs
-        // after unexpanded node pairs (or before if identical distance? Wait: popping node pairs
-        // with equal lower bound first ensures no equal-distance pair with smaller IDs is skipped).
-        other
-            .dist
-            .total_cmp(&self.dist)
-            .then_with(|| other.is_point_pair.cmp(&self.is_point_pair))
-            .then_with(|| other.a.cmp(&self.a))
-            .then_with(|| other.b.cmp(&self.b))
-    }
-}
+// Reversed so BinaryHeap pops smallest distance first; on ties pop resolved point pairs
+// after unexpanded node pairs (or before if identical distance? Wait: popping node pairs
+// with equal lower bound first ensures no equal-distance pair with smaller IDs is skipped).
+impl_total_ord!(PairHeapItem, |a, b| b
+    .dist
+    .total_cmp(&a.dist)
+    .then_with(|| b.is_point_pair.cmp(&a.is_point_pair))
+    .then_with(|| b.a.cmp(&a.a))
+    .then_with(|| b.b.cmp(&a.b)));

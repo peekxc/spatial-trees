@@ -15,6 +15,7 @@ from spatial_trees import (
     prim_mst,
     to_svg,
 )
+from tests._oracles import assert_radius_rows, knn_oracle, pairwise
 
 
 def test_split_tree_queries_and_enclosing_radius_match_oracles() -> None:
@@ -22,7 +23,7 @@ def test_split_tree_queries_and_enclosing_radius_match_oracles() -> None:
     for dim in (1, 2, 3, 5):
         refs = rng.uniform(-8.0, 8.0, size=(90, dim))
         queries = rng.uniform(-8.0, 8.0, size=(20, dim))
-        for metric, ord_p in (("euclidean", 2.0), ("manhattan", 1.0), ("chebyshev", np.inf)):
+        for metric in ("euclidean", "manhattan", "chebyshev"):
             st = SplitTree(refs, metric=metric)
             st.verify_invariants()
             assert len(st) == 90
@@ -41,10 +42,8 @@ def test_split_tree_queries_and_enclosing_radius_match_oracles() -> None:
             for nid in range(st.n_nodes):
                 assert st.enclosing_radius(nid) == pytest.approx(float(snap.radii[nid]), abs=1e-12)
 
-            diff = queries[:, None, :] - refs[None, :, :]
-            dmat = np.linalg.norm(diff, ord=ord_p, axis=2)
-            exp_idx = np.argsort(dmat, axis=1, kind="stable")[:, :5]
-            exp_dist = np.take_along_axis(dmat, exp_idx, axis=1)
+            dmat = pairwise(queries, refs, metric)
+            exp_idx, exp_dist = knn_oracle(dmat, 5)
 
             knn = st.query_knn(queries, k=5)
             assert np.array_equal(knn.indices, exp_idx)
@@ -53,13 +52,8 @@ def test_split_tree_queries_and_enclosing_radius_match_oracles() -> None:
             radius = 2.5 if dim == 1 else 7.0
             rad = st.query_radius(queries, radius=radius)
             counts = st.count_radius(queries, radius=radius)
-            for qi in range(queries.shape[0]):
-                got_i, got_d = rad.row(qi)
-                e_i = np.flatnonzero(dmat[qi] <= radius)
-                e_i = e_i[np.lexsort((e_i, dmat[qi, e_i]))]
-                assert np.array_equal(got_i, e_i)
-                assert np.allclose(got_d, dmat[qi, e_i], atol=1e-11)
-                assert int(counts[qi]) == len(e_i)
+            assert_radius_rows(rad, dmat, radius, atol=1e-11)
+            assert np.array_equal(counts, np.sum(dmat <= radius, axis=1))
 
             # Box query exactness.
             lo = np.full(dim, -3.0)

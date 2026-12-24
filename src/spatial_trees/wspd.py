@@ -25,15 +25,13 @@ from .types import (
     TraversalStats,
     WspdMstMethod,
     as_points,
+    validate_choice,
 )
-from .utility import ensure
+from .utility import ensure, validate_positive_finite
 
 type WspdSourceTree = SplitTree | GreedyTree | CoverTree
 type WspdTreeKind = Literal["splittree", "greedytree", "covertree"]
 type WspdInput = Wspd | WspdSourceTree | ArrayLike
-
-_VALID_TREE_KINDS = frozenset({"splittree", "greedytree", "covertree"})
-_VALID_MST_METHODS = frozenset({"approx", "bcp"})
 
 
 def _build_source_tree(
@@ -46,7 +44,7 @@ def _build_source_tree(
 ) -> WspdSourceTree:
     if isinstance(data, (SplitTree, GreedyTree, CoverTree)):
         return data
-    ensure(tree in _VALID_TREE_KINDS, f"unsupported tree kind {tree!r}")
+    validate_choice(tree, WspdTreeKind, "tree")
     pts = as_points(data, name="points")
     if tree == "greedytree":
         return GreedyTree(pts, metric=metric, p=p)
@@ -97,8 +95,7 @@ class Wspd:
         tree: WspdTreeKind = "splittree",
         base: float = 1.3,
     ) -> None:
-        s_val = float(s)
-        ensure(math.isfinite(s_val) and s_val > 0.0, f"separation s must be finite > 0, got {s}")
+        s_val = validate_positive_finite(s, "separation s")
         src_tree = _build_source_tree(data, metric=metric, p=p, tree=tree, base=base)
         self._tree: WspdSourceTree = src_tree
         self._core = _Wspd(src_tree._core, s_val)
@@ -204,8 +201,7 @@ class Wspd:
         Returns:
             [KnnResult][spatial_trees.types.KnnResult] of shape ``(n, 1)``.
         """
-        indices, distances = self._core.all_nearest_neighbors(approx)
-        return KnnResult(indices=indices, distances=distances)
+        return KnnResult(*self._core.all_nearest_neighbors(approx))
 
     def mst(self, *, method: WspdMstMethod = "approx") -> MstResult:
         """Extract a minimum spanning tree from this WSPD (requires $s > 2$).
@@ -218,19 +214,12 @@ class Wspd:
         Returns:
             [MstResult][spatial_trees.types.MstResult] containing tree edges and weights.
         """
-        ensure(method in _VALID_MST_METHODS, f"method must be 'approx' or 'bcp', got {method!r}")
+        validate_choice(method, WspdMstMethod, "method")
         edges, weights, raw_stats = self._core.mst(method)
-        return MstResult(
-            edges=edges,
-            weights=weights,
-            stats=TraversalStats(*raw_stats),
-            points=self._planar_points(),
-        )
+        return MstResult(edges, weights, TraversalStats(*raw_stats), self._planar_points())
 
     def _planar_points(self) -> Points | None:
-        if self._tree.dim == 2:
-            return self._tree.points
-        return None
+        return self._tree.points if self._tree.dim == 2 else None
 
 
 def _ensure_wspd(
@@ -387,8 +376,7 @@ def approx_mst(
     Returns:
         [MstResult][spatial_trees.types.MstResult] with certified total weight.
     """
-    e_val = float(eps)
-    ensure(math.isfinite(e_val) and e_val > 0.0, f"eps must be finite > 0, got {eps}")
+    e_val = validate_positive_finite(eps, "eps")
     req_s = max(4.0 / e_val, 2.05)
     w = _ensure_wspd(data, min_s=req_s, metric=metric, p=p, tree=tree, base=base)
     return w.mst(method="approx")

@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 #[cfg(feature = "ndarray")]
 use ndarray::ArrayView2;
 
-use crate::bounds::{AabbView, point_interval_min_gap};
+use crate::bounds::{AabbView, box_root_uncontained, point_interval_min_gap, validate_box};
 use crate::inspect::SplitTreeStructure;
 use crate::knn_sink::TopKSink;
 use crate::metrics::{LpMetric, Metric, euclid_dist_sq_unrolled};
@@ -22,7 +22,8 @@ use crate::parallel::{build_csr_with_scratch, fill_knn_with_scratch, map_with_sc
 use crate::tree::MetricTree;
 use crate::types::{
     CsrGraph, Distance, FlatMatrix, KnnResult, NULL_NODE, NodeId, PointId, TreeError,
-    ensure_all_finite, ensure_u32_capacity, err_msg,
+    ensure_all_finite, ensure_eps, ensure_radius, ensure_u32_capacity, flat_rows,
+    inverse_permutation,
 };
 use crate::veb::{TreeLayout, compact_binary_arena};
 
@@ -324,10 +325,7 @@ impl<M: Metric> SplitTree<M> {
                     .distance(&aabb_mins[base..base + d], &aabb_maxs[base..base + d]);
         }
 
-        let mut inv_order = vec![0u32; self.n_points];
-        for (pos, &pid) in self.order.iter().enumerate() {
-            inv_order[pid as usize] = pos as PointId;
-        }
+        let inv_order = inverse_permutation(&self.order);
 
         SplitGeomAux {
             aabb_mins,
@@ -658,9 +656,8 @@ impl<M: Metric> SplitTree<M> {
         k: usize,
         eps: Distance,
     ) -> Result<KnnResult, TreeError> {
-        let (num_queries, q_dim) = queries.dim();
-        let q_coords = crate::types::borrow_array_view(queries)?;
-        self.query_knn_approx_slice(&q_coords, num_queries, q_dim, k, eps)
+        let (q_coords, num_queries) = crate::types::query_rows(queries, self.dim)?;
+        self.query_knn_approx_slice(&q_coords, num_queries, k, eps)
     }
 
     /// Exact or $(1 + \varepsilon)$-approximate single-tree $k$-NN over a [`FlatMatrix`].
@@ -670,9 +667,8 @@ impl<M: Metric> SplitTree<M> {
         k: usize,
         eps: Distance,
     ) -> Result<KnnResult, TreeError> {
-        let (num_queries, q_dim) = queries.dim();
-        ensure_all_finite(queries.as_slice(), "points")?;
-        self.query_knn_approx_slice(queries.as_slice(), num_queries, q_dim, k, eps)
+        let (q_coords, num_queries) = flat_rows(queries, self.dim)?;
+        self.query_knn_approx_slice(q_coords, num_queries, k, eps)
     }
 
     #[inline(always)]
@@ -721,22 +717,10 @@ impl<M: Metric> SplitTree<M> {
         &self,
         q_coords: &[f64],
         num_queries: usize,
-        q_dim: usize,
         k: usize,
         eps: Distance,
     ) -> Result<KnnResult, TreeError> {
-        if !eps.is_finite() || eps < 0.0 {
-            return Err(TreeError::InvalidParameter(err_msg!(
-                "eps must be finite and non-negative",
-                "eps must be finite and non-negative, got {eps}"
-            )));
-        }
-        if q_dim != self.dim {
-            return Err(TreeError::DimensionMismatch {
-                expected: self.dim,
-                actual: q_dim,
-            });
-        }
+        ensure_eps!(eps);
         let k_eff = k.min(self.n_points);
         if num_queries == 0 || k_eff == 0 {
             return Ok(KnnResult::empty(num_queries, k_eff));
@@ -890,9 +874,8 @@ impl<M: Metric> SplitTree<M> {
         queries: ArrayView2<'_, f64>,
         radius: Distance,
     ) -> Result<CsrGraph, TreeError> {
-        let (num_queries, q_dim) = queries.dim();
-        let q_coords = crate::types::borrow_array_view(queries)?;
-        self.query_radius_slice(&q_coords, num_queries, q_dim, radius)
+        let (q_coords, num_queries) = crate::types::query_rows(queries, self.dim)?;
+        self.query_radius_slice(&q_coords, num_queries, radius)
     }
 
     /// Finds all reference points within closed metric ball `radius` over a [`FlatMatrix`].
@@ -901,30 +884,17 @@ impl<M: Metric> SplitTree<M> {
         queries: FlatMatrix<'_>,
         radius: Distance,
     ) -> Result<CsrGraph, TreeError> {
-        let (num_queries, q_dim) = queries.dim();
-        ensure_all_finite(queries.as_slice(), "points")?;
-        self.query_radius_slice(queries.as_slice(), num_queries, q_dim, radius)
+        let (q_coords, num_queries) = flat_rows(queries, self.dim)?;
+        self.query_radius_slice(q_coords, num_queries, radius)
     }
 
     fn query_radius_slice(
         &self,
         q_coords: &[f64],
         num_queries: usize,
-        q_dim: usize,
         radius: Distance,
     ) -> Result<CsrGraph, TreeError> {
-        if radius.is_nan() || radius < 0.0 {
-            return Err(TreeError::InvalidParameter(err_msg!(
-                "radius must be non-negative and non-NaN",
-                "radius must be non-negative and non-NaN, got {radius}"
-            )));
-        }
-        if q_dim != self.dim {
-            return Err(TreeError::DimensionMismatch {
-                expected: self.dim,
-                actual: q_dim,
-            });
-        }
+        ensure_radius!(radius);
         if self.nodes.is_empty() || num_queries == 0 {
             return Ok(CsrGraph::empty(num_queries));
         }
@@ -1033,9 +1003,8 @@ impl<M: Metric> SplitTree<M> {
         queries: ArrayView2<'_, f64>,
         radius: Distance,
     ) -> Result<Vec<usize>, TreeError> {
-        let (num_queries, q_dim) = queries.dim();
-        let q_coords = crate::types::borrow_array_view(queries)?;
-        self.count_radius_slice(&q_coords, num_queries, q_dim, radius)
+        let (q_coords, num_queries) = crate::types::query_rows(queries, self.dim)?;
+        self.count_radius_slice(&q_coords, num_queries, radius)
     }
 
     /// Counts reference points within closed metric ball `radius` over a [`FlatMatrix`].
@@ -1044,30 +1013,17 @@ impl<M: Metric> SplitTree<M> {
         queries: FlatMatrix<'_>,
         radius: Distance,
     ) -> Result<Vec<usize>, TreeError> {
-        let (num_queries, q_dim) = queries.dim();
-        ensure_all_finite(queries.as_slice(), "points")?;
-        self.count_radius_slice(queries.as_slice(), num_queries, q_dim, radius)
+        let (q_coords, num_queries) = flat_rows(queries, self.dim)?;
+        self.count_radius_slice(q_coords, num_queries, radius)
     }
 
     fn count_radius_slice(
         &self,
         q_coords: &[f64],
         num_queries: usize,
-        q_dim: usize,
         radius: Distance,
     ) -> Result<Vec<usize>, TreeError> {
-        if radius.is_nan() || radius < 0.0 {
-            return Err(TreeError::InvalidParameter(err_msg!(
-                "radius must be non-negative and non-NaN",
-                "radius must be non-negative and non-NaN, got {radius}"
-            )));
-        }
-        if q_dim != self.dim {
-            return Err(TreeError::DimensionMismatch {
-                expected: self.dim,
-                actual: q_dim,
-            });
-        }
+        ensure_radius!(radius);
         if self.nodes.is_empty() || num_queries == 0 {
             return Ok(vec![0; num_queries]);
         }
@@ -1248,39 +1204,17 @@ impl<M: Metric> SplitTree<M> {
     /// Returns sorted caller indices of all points inside the closed box `[low, high]`
     /// using $O(1)$-per-node incremental box tracking without allocating per-node AABBs.
     pub fn query_box(&self, low: &[f64], high: &[f64]) -> Result<Vec<PointId>, TreeError> {
-        if low.len() != self.dim || high.len() != self.dim {
-            return Err(TreeError::DimensionMismatch {
-                expected: self.dim,
-                actual: low.len().max(high.len()),
-            });
-        }
-        ensure_all_finite(low, "low")?;
-        ensure_all_finite(high, "high")?;
-        for d in 0..self.dim {
-            if low[d] > high[d] {
-                return Err(TreeError::InvalidParameter(err_msg!(
-                    "box lower bound exceeds upper bound",
-                    "low[{d}] ({}) must be <= high[{d}] ({})",
-                    low[d],
-                    high[d]
-                )));
-            }
-        }
+        validate_box(low, high, self.dim)?;
         if self.nodes.is_empty() {
             return Ok(Vec::new());
         }
         let d = self.dim;
+        let Some(n_uncontained) = box_root_uncontained(&self.root_min, &self.root_max, low, high)
+        else {
+            return Ok(Vec::new());
+        };
         let mut bmin = self.root_min.clone();
         let mut bmax = self.root_max.clone();
-        let mut n_uncontained = 0usize;
-        for j in 0..d {
-            if bmax[j] < low[j] || bmin[j] > high[j] {
-                return Ok(Vec::new());
-            }
-            if bmin[j] < low[j] || bmax[j] > high[j] {
-                n_uncontained += 1;
-            }
-        }
 
         let mut hits = Vec::new();
         let mut stack = Vec::with_capacity((self.height as usize * 3 + 16).min(1024));

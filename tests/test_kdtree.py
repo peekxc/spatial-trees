@@ -10,21 +10,9 @@ import numpy as np
 import pytest
 
 from spatial_trees import KdTree, Minkowski, dual_knn, mst
-from spatial_trees.metrics import MetricSpec, normalize_lp_metric
-from spatial_trees.types import Points, SplitRuleName
-
-
-def _pairwise_distances(refs: Points, queries: Points, metric: MetricSpec) -> Points:
-    diff = np.abs(queries[:, None, :] - refs[None, :, :])
-    name, p = normalize_lp_metric(metric)
-    if name == "euclidean":
-        return np.sqrt(np.sum(diff * diff, axis=2))
-    if name == "manhattan":
-        return np.sum(diff, axis=2)
-    if name == "chebyshev":
-        return np.max(diff, axis=2)
-    order = 2.0 if p is None else p
-    return np.power(np.sum(np.power(diff, order), axis=2), 1.0 / order)
+from spatial_trees.metrics import MetricSpec
+from spatial_trees.types import SplitRuleName
+from tests._oracles import assert_radius_rows, knn_oracle, pairwise
 
 
 def test_kdtree_matches_brute_force_oracle() -> None:
@@ -44,10 +32,9 @@ def test_kdtree_matches_brute_force_oracle() -> None:
         queries = rng.uniform(-10.0, 10.0, size=(25, dim))
         radius = 2.5 if dim == 1 else 7.5
         for metric in metrics:
-            dmat = _pairwise_distances(refs, queries, metric)
+            dmat = pairwise(queries, refs, metric)
             k = 6
-            oracle_idx = np.argsort(dmat, axis=1, kind="stable")[:, :k]
-            oracle_dist = np.take_along_axis(dmat, oracle_idx, axis=1)
+            oracle_idx, oracle_dist = knn_oracle(dmat, k)
 
             for rule, leaf_size in itertools.product(split_rules, leaf_sizes):
                 tree = KdTree(refs, metric=metric, leaf_size=leaf_size, split_rule=rule)
@@ -59,15 +46,7 @@ def test_kdtree_matches_brute_force_oracle() -> None:
 
                 graph = tree.query_radius(queries, radius=radius)
                 assert graph.num_rows == 25
-                for qi in range(25):
-                    row_idx, row_dist = graph.row(qi)
-                    mask = dmat[qi] <= radius
-                    exp_idx = np.flatnonzero(mask)
-                    order = np.lexsort((exp_idx, dmat[qi, exp_idx]))
-                    exp_idx = exp_idx[order]
-                    exp_dist = dmat[qi, exp_idx]
-                    assert np.array_equal(row_idx, exp_idx)
-                    assert np.allclose(row_dist, exp_dist, atol=1e-11, rtol=0.0)
+                assert_radius_rows(graph, dmat, radius, atol=1e-11)
 
 
 def test_kdtree_degenerate_and_boundary_inputs() -> None:
@@ -102,8 +81,8 @@ def test_kdtree_degenerate_and_boundary_inputs() -> None:
     t = np.linspace(-5.0, 5.0, 30)
     collinear = np.column_stack([t, -2.0 * t])
     col_tree = KdTree(collinear, leaf_size=3)
-    dmat = _pairwise_distances(collinear, queries, "euclidean")
-    exp_idx = np.argsort(dmat, axis=1, kind="stable")[:, :4]
+    dmat = pairwise(queries, collinear)
+    exp_idx, _ = knn_oracle(dmat, 4)
     got = col_tree.query_knn(queries, k=4)
     assert np.array_equal(got.indices, exp_idx)
 

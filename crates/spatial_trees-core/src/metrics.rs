@@ -3,7 +3,9 @@
 use crate::bounds::{
     AabbView, interval_max_gap, interval_min_gap, point_interval_max_gap, point_interval_min_gap,
 };
-use crate::types::{Distance, PointId, TreeError, ensure_all_finite, err_msg};
+use crate::types::{
+    Distance, PointId, TreeError, ensure_all_finite, ensure_dim, ensure_u32_capacity, err_msg,
+};
 
 /// Exact metric on $\mathbb{R}^d$ with optional monotone raw-distance fast paths and AABB bounds.
 ///
@@ -33,6 +35,8 @@ pub trait Metric: Clone + Send + Sync {
     }
 
     /// Returns `true` when axis-aligned hyper-rectangle bounds are exact for this metric.
+    ///
+    /// Metrics returning `true` must also implement [`Metric::advance_aabb_raw`].
     #[inline]
     fn supports_aabb(&self) -> bool {
         false
@@ -41,6 +45,10 @@ pub trait Metric: Clone + Send + Sync {
     /// Returns the exact updated raw lower bound when a single coordinate gap
     /// increases from `old_gap` to `new_gap` (`new_gap >= old_gap >= 0.0`), or `None`
     /// if this metric does not support $O(1)$ incremental AABB updates.
+    ///
+    /// AABB-capable metrics ([`Metric::supports_aabb`] returning `true`) must implement this
+    /// method and return `Some`; AABB trees then use it for all single-tree pruning, and a `None`
+    /// result only falls back to the unchanged (still sound) lower bound.
     #[inline]
     fn advance_aabb_raw(
         &self,
@@ -148,11 +156,7 @@ impl Metric for Euclidean {
 
     #[inline]
     fn raw_from_distance(&self, dist: Distance) -> Distance {
-        if dist.is_infinite() {
-            f64::INFINITY
-        } else {
-            dist * dist
-        }
+        dist * dist
     }
 
     #[inline]
@@ -449,13 +453,6 @@ impl Minkowski {
         }
         Ok(Self { p, inv_p: 1.0 / p })
     }
-
-    /// Returns the Minkowski exponent $p$.
-    #[inline]
-    #[must_use]
-    pub fn p(&self) -> f64 {
-        self.p
-    }
 }
 
 impl Metric for Minkowski {
@@ -479,11 +476,7 @@ impl Metric for Minkowski {
 
     #[inline]
     fn raw_from_distance(&self, dist: Distance) -> Distance {
-        if dist.is_infinite() {
-            f64::INFINITY
-        } else {
-            dist.powf(self.p)
-        }
+        dist.powf(self.p)
     }
 
     #[inline]
@@ -932,9 +925,13 @@ impl GeneralMetric {
     /// Parses a coordinate-space metric name and optional Minkowski exponent `p`.
     pub fn from_spec(name: &str, p: Option<f64>) -> Result<Self, TreeError> {
         match name {
-            "euclidean" | "l2" => Ok(Self::Euclidean),
-            "manhattan" | "cityblock" | "l1" => Ok(Self::Manhattan),
-            "chebyshev" | "linf" | "max" => Ok(Self::Chebyshev),
+            "euclidean" | "l2" | "manhattan" | "cityblock" | "l1" | "chebyshev" | "linf"
+            | "max" | "minkowski" | "lp" => Ok(match LpMetric::from_spec(name, p)? {
+                LpMetric::Euclidean => Self::Euclidean,
+                LpMetric::Manhattan => Self::Manhattan,
+                LpMetric::Chebyshev => Self::Chebyshev,
+                LpMetric::Minkowski(m) => Self::Minkowski(m),
+            }),
             "cosine" | "angular" => Ok(Self::Cosine),
             "hamming" => Ok(Self::Hamming),
             "canberra" => Ok(Self::Canberra),
@@ -942,18 +939,6 @@ impl GeneralMetric {
             "jaccard" | "ruzicka" => Ok(Self::Jaccard),
             "jensen_shannon" | "jsd" => Ok(Self::JensenShannon),
             "hellinger" => Ok(Self::Hellinger),
-            "minkowski" | "lp" => {
-                let order = p.unwrap_or(2.0);
-                if order == f64::INFINITY {
-                    Ok(Self::Chebyshev)
-                } else if (order - 1.0).abs() == 0.0 {
-                    Ok(Self::Manhattan)
-                } else if (order - 2.0).abs() == 0.0 {
-                    Ok(Self::Euclidean)
-                } else {
-                    Ok(Self::Minkowski(Minkowski::new(order)?))
-                }
-            }
             other => Err(TreeError::UnsupportedMetric(format!(
                 "unsupported metric '{other}'"
             ))),
@@ -976,6 +961,44 @@ impl GeneralMetric {
             }
             _ => Ok(()),
         }
+    }
+
+    /// Validates `n` coordinate rows of dimension `dim` for building a coordinate index,
+    /// rejecting precomputed metrics with `err(msg)`.
+    pub(crate) fn validate_build(
+        &self,
+        coords: &[f64],
+        n: usize,
+        dim: usize,
+        err: fn(String) -> TreeError,
+        msg: &str,
+    ) -> Result<(), TreeError> {
+        if matches!(self, Self::Precomputed(_)) {
+            return Err(err(msg.to_string()));
+        }
+        if dim == 0 {
+            return Err(TreeError::InvalidParameter(
+                "points must have at least 1 dimension".to_string(),
+            ));
+        }
+        ensure_u32_capacity(n)?;
+        self.validate_points(coords, dim)
+    }
+
+    /// Validates coordinate queries of dimension `q_dim` against an index of dimension `dim`,
+    /// rejecting precomputed metrics with [`TreeError::UnsupportedMetric`]`(op_err)`.
+    pub(crate) fn validate_queries(
+        &self,
+        coords: &[f64],
+        q_dim: usize,
+        dim: usize,
+        op_err: &str,
+    ) -> Result<(), TreeError> {
+        if matches!(self, Self::Precomputed(_)) {
+            return Err(TreeError::UnsupportedMetric(op_err.to_string()));
+        }
+        ensure_dim!(dim, q_dim);
+        self.validate_points(coords, q_dim)
     }
 
     /// Returns the canonical human-readable name of this metric.
@@ -1108,55 +1131,6 @@ impl Precomputed {
         let (lo, hi) = if a < b { (a, b) } else { (b, a) };
         let idx = lo * self.n - (lo * (lo + 1)) / 2 + (hi - lo - 1);
         self.condensed[idx]
-    }
-}
-
-/// Mutual-reachability distance wrapper $d_{\text{mreach}, k}(x, y) = \max\{\text{core}(x), \text{core}(y), d(x, y)\}$.
-#[derive(Debug, Clone, PartialEq)]
-pub struct MutualReachability<M> {
-    inner: M,
-    core_distances: Vec<Distance>,
-}
-
-impl<M> MutualReachability<M> {
-    /// Wraps `inner` with validated non-negative finite per-point core distances.
-    pub fn new(inner: M, core_distances: Vec<Distance>) -> Result<Self, TreeError> {
-        ensure_all_finite(&core_distances, "core distances")?;
-        if core_distances.iter().any(|&c| c < 0.0) {
-            return Err(TreeError::InvalidParameter(
-                "core distances must be non-negative".to_string(),
-            ));
-        }
-        Ok(Self {
-            inner,
-            core_distances,
-        })
-    }
-
-    /// Returns a reference to the underlying base metric.
-    #[inline]
-    #[must_use]
-    pub fn inner(&self) -> &M {
-        &self.inner
-    }
-
-    /// Returns the slice of per-point core distances.
-    #[inline]
-    #[must_use]
-    pub fn core_distances(&self) -> &[Distance] {
-        &self.core_distances
-    }
-
-    /// Evaluates the mutual-reachability distance between point IDs `i` and `j` given base distance `base_dist`.
-    #[inline]
-    #[must_use]
-    pub fn combine(&self, i: PointId, j: PointId, base_dist: Distance) -> Distance {
-        if i == j {
-            return 0.0;
-        }
-        self.core_distances[i as usize]
-            .max(self.core_distances[j as usize])
-            .max(base_dist)
     }
 }
 

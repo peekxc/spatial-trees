@@ -16,6 +16,7 @@ from spatial_trees import (
     prim_mst,
 )
 from spatial_trees.types import LayoutName
+from tests._oracles import assert_radius_rows, knn_oracle, pairwise
 
 
 def test_greedy_permutation_and_tree_match_oracles() -> None:
@@ -30,9 +31,8 @@ def test_greedy_permutation_and_tree_match_oracles() -> None:
     # Monotone non-increasing radii and packing property on prefix net.
     assert bool(np.all(np.diff(perm.radii[1:]) <= 1e-10))
 
-    dmat = np.linalg.norm(queries[:, None, :] - refs[None, :, :], axis=2)
-    exp_idx = np.argsort(dmat, axis=1, kind="stable")[:, :5]
-    exp_dist = np.take_along_axis(dmat, exp_idx, axis=1)
+    dmat = pairwise(queries, refs)
+    exp_idx, exp_dist = knn_oracle(dmat, 5)
 
     gt = GreedyTree(refs, metric="euclidean", start=0)
     gt.verify_invariants()
@@ -50,13 +50,7 @@ def test_greedy_permutation_and_tree_match_oracles() -> None:
         assert bool(np.all(approx.distances <= exp_dist * 1.5 + 1e-10))
 
         rad = gt.query_radius(queries, radius=5.0)
-        for qi in range(queries.shape[0]):
-            got_i, got_d = rad.row(qi)
-            exp_i = np.flatnonzero(dmat[qi] <= 5.0)
-            ord_i = np.lexsort((exp_i, dmat[qi, exp_i]))
-            exp_i = exp_i[ord_i]
-            assert np.array_equal(got_i, exp_i)
-            assert np.allclose(got_d, dmat[qi, exp_i], atol=1e-11)
+        assert_radius_rows(rad, dmat, 5.0, atol=1e-11)
 
     # Prefix r-net & radius-threshold net.
     net12 = gt.prefix_net(12)

@@ -16,8 +16,10 @@ from .types import (
     SplitTreeStructure,
     as_box_bounds,
     as_points,
+    knn_search,
+    radius_search,
+    validate_choice,
 )
-from .utility import ensure, validate_layout, validate_nonneg_finite, validate_radius
 
 
 class SplitTree:
@@ -54,7 +56,7 @@ class SplitTree:
     ) -> None:
         pts = as_points(points, name="points")
         canonical, order = normalize_lp_metric(metric, p=p)
-        validate_layout(layout)
+        validate_choice(layout, LayoutName, "layout")
         self._core = _SplitTree(pts, metric=canonical, p=order)
         if layout != "dfs":
             self._core.compact(layout)
@@ -140,7 +142,7 @@ class SplitTree:
         Returns:
             This split tree instance for chaining.
         """
-        validate_layout(layout)
+        validate_choice(layout, LayoutName, "layout")
         self._core.compact(layout)
         return self
 
@@ -159,11 +161,7 @@ class SplitTree:
         Returns:
             [KnnResult][spatial_trees.types.KnnResult] with ``(m, k_eff)`` indices and distances.
         """
-        ensure(k >= 0, f"k must be non-negative, got {k}")
-        eps_f = validate_nonneg_finite(eps, "eps")
-        q = as_points(queries, name="queries", dim=self.dim)
-        indices, distances = self._core.query_knn(q, k, eps_f)
-        return KnnResult(indices=indices, distances=distances)
+        return knn_search(self._core.query_knn, queries, k, self.dim, eps)
 
     def query_radius(self, queries: ArrayLike, radius: float) -> RadiusGraph:
         """Find all reference points within closed metric ball ``radius`` per query.
@@ -175,10 +173,7 @@ class SplitTree:
         Returns:
             [RadiusGraph][spatial_trees.types.RadiusGraph] storing CSR neighbors and distances.
         """
-        r = validate_radius(radius)
-        q = as_points(queries, name="queries", dim=self.dim)
-        indptr, indices, data = self._core.query_radius(q, r)
-        return RadiusGraph(indptr=indptr, indices=indices, data=data)
+        return RadiusGraph(*radius_search(self._core.query_radius, queries, radius, self.dim))
 
     def count_radius(self, queries: ArrayLike, radius: float) -> Indices:
         """Count reference points within closed metric ball ``radius`` per query.
@@ -190,9 +185,7 @@ class SplitTree:
         Returns:
             ``(m,)`` ``int64`` neighbor counts per query row.
         """
-        r = validate_radius(radius)
-        q = as_points(queries, name="queries", dim=self.dim)
-        return self._core.count_radius(q, r)
+        return radius_search(self._core.count_radius, queries, radius, self.dim)
 
     def query_box(self, low: ArrayLike, high: ArrayLike) -> Indices:
         """Return sorted indices of all points inside the closed box ``[low, high]``.

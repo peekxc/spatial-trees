@@ -13,7 +13,8 @@ use crate::parallel::{build_csr_with_scratch, fill_knn_with_scratch, map_with_sc
 use crate::tree::MetricTree;
 use crate::types::{
     CsrGraph, Distance, FlatMatrix, KnnResult, NULL_NODE, NodeId, PointId, TreeError,
-    ensure_all_finite, ensure_u32_capacity, err_msg,
+    ensure_all_finite, ensure_dim, ensure_radius, ensure_u32_capacity, flat_rows,
+    inverse_permutation,
 };
 
 /// Two-dimensional axis-aligned bounding box supporting `|` union and point inclusion.
@@ -259,12 +260,7 @@ impl QuadTree {
         max_depth: u32,
     ) -> Result<Self, TreeError> {
         let (n_points, dim) = points.dim();
-        if dim != 2 {
-            return Err(TreeError::DimensionMismatch {
-                expected: 2,
-                actual: dim,
-            });
-        }
+        ensure_dim!(2, dim);
         let raw_coords = crate::types::borrow_array_view(points)?;
         Self::build_validated(&raw_coords, n_points, weights, leaf_size, max_depth)
     }
@@ -277,12 +273,7 @@ impl QuadTree {
         max_depth: u32,
     ) -> Result<Self, TreeError> {
         let (n_points, dim) = points.dim();
-        if dim != 2 {
-            return Err(TreeError::DimensionMismatch {
-                expected: 2,
-                actual: dim,
-            });
-        }
+        ensure_dim!(2, dim);
         ensure_all_finite(points.as_slice(), "points")?;
         Self::build_validated(points.as_slice(), n_points, weights, leaf_size, max_depth)
     }
@@ -378,10 +369,7 @@ impl QuadTree {
         let n_nodes = self.nodes.len();
         let mut parent = vec![NULL_NODE; n_nodes];
         let mut furthest_descendant_dist = vec![0.0_f64; n_nodes];
-        let mut inv_order = vec![0 as PointId; self.n_points];
-        for (pos, &pid) in self.order.iter().enumerate() {
-            inv_order[pid as usize] = pos as PointId;
-        }
+        let inv_order = inverse_permutation(&self.order);
         if n_nodes == 0 {
             return QuadDualAux {
                 parent,
@@ -466,13 +454,6 @@ impl QuadTree {
         &self.coords
     }
 
-    /// Returns the optional tree-ordered point weights slice (`None` when all weights are `1.0`).
-    #[inline]
-    #[must_use]
-    pub fn tree_weights(&self) -> Option<&[f64]> {
-        self.weights.as_deref()
-    }
-
     /// Returns the tree-position -> caller-point-ID permutation slice.
     #[inline]
     #[must_use]
@@ -534,14 +515,7 @@ impl QuadTree {
         queries: ArrayView2<'_, f64>,
         radius: Distance,
     ) -> Result<Vec<usize>, TreeError> {
-        let (m, q_dim) = queries.dim();
-        if q_dim != 2 {
-            return Err(TreeError::DimensionMismatch {
-                expected: 2,
-                actual: q_dim,
-            });
-        }
-        let q_coords = crate::types::borrow_array_view(queries)?;
+        let (q_coords, m) = crate::types::query_rows(queries, 2)?;
         self.count_radius_slice(&q_coords, m, radius)
     }
 
@@ -551,15 +525,8 @@ impl QuadTree {
         queries: FlatMatrix<'_>,
         radius: Distance,
     ) -> Result<Vec<usize>, TreeError> {
-        let (m, q_dim) = queries.dim();
-        if q_dim != 2 {
-            return Err(TreeError::DimensionMismatch {
-                expected: 2,
-                actual: q_dim,
-            });
-        }
-        ensure_all_finite(queries.as_slice(), "queries")?;
-        self.count_radius_slice(queries.as_slice(), m, radius)
+        let (q_coords, m) = flat_rows(queries, 2)?;
+        self.count_radius_slice(q_coords, m, radius)
     }
 
     fn count_radius_slice(
@@ -568,12 +535,7 @@ impl QuadTree {
         m: usize,
         radius: Distance,
     ) -> Result<Vec<usize>, TreeError> {
-        if radius.is_nan() || radius < 0.0 {
-            return Err(TreeError::InvalidParameter(err_msg!(
-                "radius must be non-negative and non-NaN",
-                "radius must be non-negative and non-NaN, got {radius}"
-            )));
-        }
+        ensure_radius!(radius);
         if m == 0 || self.n_points == 0 {
             return Ok(vec![0; m]);
         }
@@ -668,14 +630,7 @@ impl QuadTree {
         queries: ArrayView2<'_, f64>,
         k: usize,
     ) -> Result<KnnResult, TreeError> {
-        let (m, q_dim) = queries.dim();
-        if q_dim != 2 {
-            return Err(TreeError::DimensionMismatch {
-                expected: 2,
-                actual: q_dim,
-            });
-        }
-        let q_coords = crate::types::borrow_array_view(queries)?;
+        let (q_coords, m) = crate::types::query_rows(queries, 2)?;
         self.query_knn_slice(&q_coords, m, k)
     }
 
@@ -685,15 +640,8 @@ impl QuadTree {
         queries: FlatMatrix<'_>,
         k: usize,
     ) -> Result<KnnResult, TreeError> {
-        let (m, q_dim) = queries.dim();
-        if q_dim != 2 {
-            return Err(TreeError::DimensionMismatch {
-                expected: 2,
-                actual: q_dim,
-            });
-        }
-        ensure_all_finite(queries.as_slice(), "queries")?;
-        self.query_knn_slice(queries.as_slice(), m, k)
+        let (q_coords, m) = flat_rows(queries, 2)?;
+        self.query_knn_slice(q_coords, m, k)
     }
 
     fn query_knn_slice(
@@ -738,14 +686,7 @@ impl QuadTree {
         queries: ArrayView2<'_, f64>,
         radius: Distance,
     ) -> Result<CsrGraph, TreeError> {
-        let (m, q_dim) = queries.dim();
-        if q_dim != 2 {
-            return Err(TreeError::DimensionMismatch {
-                expected: 2,
-                actual: q_dim,
-            });
-        }
-        let q_coords = crate::types::borrow_array_view(queries)?;
+        let (q_coords, m) = crate::types::query_rows(queries, 2)?;
         self.query_radius_slice(&q_coords, m, radius)
     }
 
@@ -755,15 +696,8 @@ impl QuadTree {
         queries: FlatMatrix<'_>,
         radius: Distance,
     ) -> Result<CsrGraph, TreeError> {
-        let (m, q_dim) = queries.dim();
-        if q_dim != 2 {
-            return Err(TreeError::DimensionMismatch {
-                expected: 2,
-                actual: q_dim,
-            });
-        }
-        ensure_all_finite(queries.as_slice(), "queries")?;
-        self.query_radius_slice(queries.as_slice(), m, radius)
+        let (q_coords, m) = flat_rows(queries, 2)?;
+        self.query_radius_slice(q_coords, m, radius)
     }
 
     fn query_radius_slice(
@@ -772,12 +706,7 @@ impl QuadTree {
         m: usize,
         radius: Distance,
     ) -> Result<CsrGraph, TreeError> {
-        if radius.is_nan() || radius < 0.0 {
-            return Err(TreeError::InvalidParameter(err_msg!(
-                "radius must be non-negative and non-NaN",
-                "radius must be non-negative and non-NaN, got {radius}"
-            )));
-        }
+        ensure_radius!(radius);
         if m == 0 || self.n_points == 0 {
             return Ok(CsrGraph::empty(m));
         }

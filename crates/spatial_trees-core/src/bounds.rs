@@ -1,6 +1,6 @@
 //! Axis-aligned hyper-rectangle (`Aabb`) and metric ball (`Ball`) geometric bounds.
 
-use crate::types::Distance;
+use crate::types::{Distance, TreeError, ensure_all_finite, ensure_dim, err_msg};
 
 /// Tight axis-aligned hyper-rectangle stored as borrowed coordinate slices.
 ///
@@ -225,4 +225,44 @@ pub(crate) fn interval_min_gap(a_lo: f64, a_hi: f64, b_lo: f64, b_hi: f64) -> f6
 #[must_use]
 pub(crate) fn interval_max_gap(a_lo: f64, a_hi: f64, b_lo: f64, b_hi: f64) -> f64 {
     (a_hi - b_lo).abs().max((b_hi - a_lo).abs())
+}
+
+/// Validates a closed query box `[low, high]` of dimension `dim`: matching lengths, finite
+/// coordinates, and `low[j] <= high[j]` on every axis.
+pub(crate) fn validate_box(low: &[f64], high: &[f64], dim: usize) -> Result<(), TreeError> {
+    ensure_dim!(dim, low.len());
+    ensure_dim!(dim, high.len());
+    ensure_all_finite(low, "low")?;
+    ensure_all_finite(high, "high")?;
+    for j in 0..dim {
+        if low[j] > high[j] {
+            return Err(TreeError::InvalidParameter(err_msg!(
+                "box lower bound exceeds upper bound",
+                "box lower bound low[{j}]={} exceeds high[{j}]={}",
+                low[j],
+                high[j]
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Returns `None` when the root box `[root_min, root_max]` is disjoint from the query box
+/// `[low, high]`, or else the number of axes on which the root box is not yet contained.
+pub(crate) fn box_root_uncontained(
+    root_min: &[f64],
+    root_max: &[f64],
+    low: &[f64],
+    high: &[f64],
+) -> Option<usize> {
+    let mut uncontained = 0usize;
+    for j in 0..low.len() {
+        if root_max[j] < low[j] || root_min[j] > high[j] {
+            return None;
+        }
+        if root_min[j] < low[j] || root_max[j] > high[j] {
+            uncontained += 1;
+        }
+    }
+    Some(uncontained)
 }

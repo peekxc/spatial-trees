@@ -3,8 +3,8 @@
 use numpy::{PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
 use spatial_trees_core::{
-    GreedyBuildOptions, GreedyMethod, GreedyMetric, GreedyTree, Precomputed, TreeLayout,
-    compute_greedy_permutation_with_options,
+    GreedyBuildOptions, GreedyMethod, GreedyMetric, GreedyTree, MetricTree, Precomputed,
+    TreeLayout, compute_greedy_permutation_with_options,
 };
 
 use crate::convert::{

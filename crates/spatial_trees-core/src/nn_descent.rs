@@ -9,12 +9,13 @@
 //! `wasm32-unknown-unknown` compatibility. When the `parallel` Cargo feature is enabled,
 //! local-join evaluations and batch out-of-sample queries execute in parallel via Rayon.
 
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
 
 #[cfg(feature = "ndarray")]
 use ndarray::ArrayView2;
 
+use crate::knn_sink::MaxNeighbor;
 use crate::metrics::{
     GeneralMetric, Metric, Precomputed, PreparedCoords, PreparedQuery, euclid_dist_sq_unrolled,
 };
@@ -845,31 +846,7 @@ impl BeamKnnSink {
 }
 
 /// Candidate ordered for a min-heap (smallest distance popped first) during beam search.
-#[derive(Debug, Clone, Copy)]
-struct MinCandidate {
-    dist: Distance,
-    id: PointId,
-}
-
-impl PartialEq for MinCandidate {
-    fn eq(&self, other: &Self) -> bool {
-        self.id == other.id && self.dist.to_bits() == other.dist.to_bits()
-    }
-}
-impl Eq for MinCandidate {}
-impl PartialOrd for MinCandidate {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-impl Ord for MinCandidate {
-    fn cmp(&self, other: &Self) -> Ordering {
-        other
-            .dist
-            .total_cmp(&self.dist)
-            .then_with(|| other.id.cmp(&self.id))
-    }
-}
+type MinCandidate = Reverse<MaxNeighbor>;
 
 /// Approximate nearest-neighbor graph and query index built via NN-Descent and RP-tree forests.
 #[derive(Debug, Clone)]
@@ -898,7 +875,7 @@ impl NNDescent {
         config: NNDescentConfig,
     ) -> Result<Self, TreeError> {
         let (n, dim) = points.dim();
-        let coords = collect_rows(points)?;
+        let coords = crate::types::collect_rows(points)?;
         Self::build_validated(coords, n, dim, metric, config)
     }
 
@@ -920,38 +897,21 @@ impl NNDescent {
         metric: GeneralMetric,
         config: NNDescentConfig,
     ) -> Result<Self, TreeError> {
-        if matches!(metric, GeneralMetric::Precomputed(_)) {
-            return Err(TreeError::UnsupportedMetric(
-                "use NNDescent::from_precomputed for Precomputed metrics".to_string(),
-            ));
-        }
-        config.validate()?;
-        if dim == 0 {
-            return Err(TreeError::InvalidParameter(
-                "points must have at least 1 dimension".to_string(),
-            ));
-        }
-        ensure_u32_capacity(n)?;
-        if n > i32::MAX as usize {
-            return Err(TreeError::InvalidParameter(
-                "NNDescent supports at most 2^31 - 1 points".to_string(),
-            ));
-        }
-        metric.validate_points(&coords, dim)?;
+        metric.validate_build(
+            &coords,
+            n,
+            dim,
+            TreeError::UnsupportedMetric,
+            "use NNDescent::from_precomputed for Precomputed metrics",
+        )?;
 
         Self::build_internal(n, dim, coords, metric, config)
     }
 
     /// Builds an NN-Descent approximate $k$-NN graph over a [`Precomputed`] finite metric space.
     pub fn from_precomputed(pre: Precomputed, config: NNDescentConfig) -> Result<Self, TreeError> {
-        config.validate()?;
         let n = pre.len();
         ensure_u32_capacity(n)?;
-        if n > i32::MAX as usize {
-            return Err(TreeError::InvalidParameter(
-                "NNDescent supports at most 2^31 - 1 points".to_string(),
-            ));
-        }
         Self::build_internal(n, 0, Vec::new(), GeneralMetric::Precomputed(pre), config)
     }
 
@@ -962,11 +922,13 @@ impl NNDescent {
         metric: GeneralMetric,
         config: NNDescentConfig,
     ) -> Result<Self, TreeError> {
-        let prepared = if dim > 0 {
-            PreparedCoords::build(&metric, &coords, n, dim)
-        } else {
-            PreparedCoords::None
-        };
+        config.validate()?;
+        if n > i32::MAX as usize {
+            return Err(TreeError::InvalidParameter(
+                "NNDescent supports at most 2^31 - 1 points".to_string(),
+            ));
+        }
+        let prepared = PreparedCoords::build(&metric, &coords, n, dim);
         let is_euclid = matches!(metric, GeneralMetric::Euclidean);
         let k_eff = if n <= 1 {
             0
@@ -1423,25 +1385,18 @@ impl NNDescent {
         k: usize,
         epsilon: f64,
     ) -> Result<KnnResult, TreeError> {
-        if matches!(self.metric, GeneralMetric::Precomputed(_)) {
-            return Err(TreeError::UnsupportedMetric(
-                "coordinate query_knn is not available for Precomputed NNDescent indexes"
-                    .to_string(),
-            ));
-        }
         if !epsilon.is_finite() || epsilon < 0.0 {
             return Err(TreeError::InvalidParameter(err_msg!(
                 "epsilon must be finite and non-negative",
                 "epsilon must be finite and non-negative, got {epsilon}"
             )));
         }
-        if q_dim != self.dim {
-            return Err(TreeError::DimensionMismatch {
-                expected: self.dim,
-                actual: q_dim,
-            });
-        }
-        self.metric.validate_points(q_coords, q_dim)?;
+        self.metric.validate_queries(
+            q_coords,
+            q_dim,
+            self.dim,
+            "coordinate query_knn is not available for Precomputed NNDescent indexes",
+        )?;
         let k_eff = k.min(self.n_points);
         if num_queries == 0 || k_eff == 0 {
             return Ok(KnnResult::empty(num_queries, k_eff));
@@ -1547,7 +1502,7 @@ impl NNDescent {
                         }
                         seeded += 1;
                         let d = eval_q(u, p_query);
-                        frontier.push(MinCandidate { dist: d, id: pid });
+                        frontier.push(Reverse(MaxNeighbor { dist: d, id: pid }));
                         best.push(d, pid);
                     }
                 }
@@ -1566,7 +1521,7 @@ impl NNDescent {
                         seeded += 1;
                         let d = eval_q(u, p_query);
                         let pid = u as PointId;
-                        frontier.push(MinCandidate { dist: d, id: pid });
+                        frontier.push(Reverse(MaxNeighbor { dist: d, id: pid }));
                         best.push(d, pid);
                     }
                 }
@@ -1574,7 +1529,7 @@ impl NNDescent {
                 // Greedy best-first beam search over the diversified search graph.
                 let mut best_bound = best.bound();
                 let mut cutoff = best_bound * raw_scale;
-                while let Some(cand) = frontier.pop() {
+                while let Some(Reverse(cand)) = frontier.pop() {
                     if cand.dist > cutoff {
                         break;
                     }
@@ -1588,7 +1543,7 @@ impl NNDescent {
                         }
                         let d = eval_q(nu, p_query);
                         if d <= cutoff {
-                            frontier.push(MinCandidate { dist: d, id: nb });
+                            frontier.push(Reverse(MaxNeighbor { dist: d, id: nb }));
                             if d <= best_bound {
                                 best.push(d, nb);
                                 best_bound = best.bound();
@@ -1652,11 +1607,6 @@ fn eval_pair_raw(
             metric.distance(a, b)
         }
     }
-}
-
-#[cfg(feature = "ndarray")]
-fn collect_rows(mat: ArrayView2<'_, f64>) -> Result<Vec<f64>, TreeError> {
-    Ok(crate::types::borrow_array_view(mat)?.into_owned())
 }
 
 /// Applies RNG occlusion diversification + flat CSR reverse-edge augmentation + degree capping

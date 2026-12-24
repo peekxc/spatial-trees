@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, TypeAliasType, get_args
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from .utility import ensure, infer_condensed_size
+from .utility import ensure, infer_condensed_size, validate_nonneg_finite, validate_radius
 
 type Points = NDArray[np.float64]
 """Row-major coordinate array of shape ``(n, d)`` storing ``float64`` coordinates."""
@@ -666,3 +667,82 @@ def as_precomputed_distances(
     n = infer_condensed_size(int(arr.shape[0])) if n_points is None else n_points
     ensure(n >= 0, f"n_points must be non-negative, got {n}")
     return arr, n
+
+
+def validate_choice(value: object, alias: TypeAliasType, name: str) -> None:
+    """Validate that ``value`` is one of the options enumerated by a ``Literal`` alias.
+
+    Args:
+        value: Caller-supplied option.
+        alias: ``type`` alias of a ``Literal`` listing the accepted options.
+        name: Parameter label included in the error message.
+    """
+    choices = get_args(alias.__value__)
+    options = ", ".join(map(repr, choices))
+    ensure(value in choices, f"{name} must be one of {options}, got {value!r}")
+
+
+def as_point_batch(data: ArrayLike, *, dim: int, name: str = "points") -> tuple[Points, bool]:
+    """Normalize one ``(dim,)`` point or an ``(m, dim)`` batch, flagging single-point input.
+
+    Returns:
+        Tuple ``(points, single)`` of the ``(m, dim)`` batch (``m == 1`` for a single point)
+        and whether ``data`` was one-dimensional.
+    """
+    arr = np.asarray(data, dtype=np.float64)
+    single = arr.ndim == 1
+    return as_points(arr.reshape(1, -1) if single else arr, name=name, dim=dim), single
+
+
+def as_indices(data: ArrayLike, *, name: str) -> Indices:
+    """Normalize a 1D array-like of non-negative integer identifiers into ``int64``."""
+    arr = np.ascontiguousarray(np.asarray(data, dtype=np.int64))
+    ensure(arr.ndim == 1, f"{name} must be a 1D array, got {arr.ndim}D")
+    ensure(bool(np.all(arr >= 0)), f"{name} must contain non-negative integer identifiers")
+    return arr
+
+
+def knn_search(
+    search: Callable[..., tuple[Indices, Distances]],
+    queries: ArrayLike,
+    k: int,
+    dim: int,
+    eps: float | None = None,
+) -> KnnResult:
+    """Validate a batch $k$-nearest-neighbor query and wrap a compiled kernel's output.
+
+    Args:
+        search: Compiled kernel called as ``search(queries, k)`` or ``search(queries, k, eps)``.
+        queries: ``(m, dim)`` query coordinates.
+        k: Requested number of nearest neighbors per query (non-negative integer).
+        dim: Required query dimensionality.
+        eps: Optional non-negative relative approximation factor forwarded to ``search``.
+
+    Returns:
+        [KnnResult][spatial_trees.types.KnnResult] holding the kernel's indices and distances.
+    """
+    ensure(k >= 0, f"k must be non-negative, got {k}")
+    extra = () if eps is None else (validate_nonneg_finite(eps, "eps"),)
+    q = as_points(queries, name="queries", dim=dim)
+    return KnnResult(*search(q, k, *extra))
+
+
+def radius_search[T](
+    search: Callable[[Points, float], T],
+    queries: ArrayLike,
+    radius: float,
+    dim: int,
+) -> T:
+    """Validate a batch closed-ball query and return ``search(queries, radius)``.
+
+    Args:
+        search: Compiled radius kernel (CSR neighbor listing or neighbor counting).
+        queries: ``(m, dim)`` query coordinates.
+        radius: Non-negative closed search radius (may be ``math.inf``).
+        dim: Required query dimensionality.
+
+    Returns:
+        Output of ``search`` on the validated queries and radius.
+    """
+    r = validate_radius(radius)
+    return search(as_points(queries, name="queries", dim=dim), r)

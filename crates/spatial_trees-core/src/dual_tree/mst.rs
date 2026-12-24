@@ -57,8 +57,6 @@ impl MstResult {
 /// $\max\{\min_{q \in u} c(q), \min_{r \in v} c(r), d_{\min}(u, v)\}$ evaluate in $O(1)$.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MutualReachabilityTreeMetric {
-    core_distances: Vec<Distance>,
-    node_min_core: Vec<Distance>,
     core_raw: Vec<Distance>,
     node_min_core_raw: Vec<Distance>,
 }
@@ -90,8 +88,6 @@ impl MutualReachabilityTreeMetric {
             .map(|&c| tree.raw_from_distance(c))
             .collect();
         Ok(Self {
-            core_distances: core_distances.to_vec(),
-            node_min_core,
             core_raw,
             node_min_core_raw,
         })
@@ -99,23 +95,6 @@ impl MutualReachabilityTreeMetric {
 }
 
 impl<T: MetricTree> TreeMetric<T> for MutualReachabilityTreeMetric {
-    #[inline]
-    fn point_distance(&self, tree: &T, p: PointId, q: PointId) -> Distance {
-        if p == q {
-            return 0.0;
-        }
-        tree.point_distance(p, tree, q)
-            .max(self.core_distances[p as usize])
-            .max(self.core_distances[q as usize])
-    }
-
-    #[inline]
-    fn min_node_distance(&self, tree: &T, q_node: NodeId, r_node: NodeId) -> Distance {
-        tree.min_distance(q_node, tree, r_node)
-            .max(self.node_min_core[q_node as usize])
-            .max(self.node_min_core[r_node as usize])
-    }
-
     #[inline]
     fn raw_point_distance(&self, tree: &T, p: PointId, q: PointId) -> Distance {
         if p == q {
@@ -479,9 +458,7 @@ where
         weights,
         stats: TraversalStats {
             base_cases,
-            node_scores: 0,
-            prunes: 0,
-            rounds: 1,
+            ..TraversalStats::one_round()
         },
     }
 }
@@ -613,9 +590,7 @@ fn run_boruvka_round_parallel<T: MetricTree, D: TreeMetric<T>>(
                 children_buf: &mut st.children_buf,
             };
             let chunk_stats = traverse_dual_from(tree, tree, q_sub, r_root, &mut rule, config);
-            st.stats.base_cases += chunk_stats.base_cases;
-            st.stats.node_scores += chunk_stats.node_scores;
-            st.stats.prunes += chunk_stats.prunes;
+            st.stats.accumulate(chunk_stats);
             st
         })
         .reduce(make_scratch, |mut a, b| {
@@ -635,9 +610,7 @@ fn run_boruvka_round_parallel<T: MetricTree, D: TreeMetric<T>>(
                     a.comp_best_edge[c] = b.comp_best_edge[c];
                 }
             }
-            a.stats.base_cases += b.stats.base_cases;
-            a.stats.node_scores += b.stats.node_scores;
-            a.stats.prunes += b.stats.prunes;
+            a.stats.accumulate(b.stats);
             a
         });
 

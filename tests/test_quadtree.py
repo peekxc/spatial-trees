@@ -25,6 +25,7 @@ from spatial_trees import (
 )
 from spatial_trees.quadtree import KernelSpec
 from spatial_trees.types import Points
+from tests._oracles import assert_radius_rows, knn_oracle, pairwise
 
 
 def _rel_l2(approx: np.ndarray, exact: np.ndarray) -> float:
@@ -37,23 +38,15 @@ def test_quadtree_spatial_and_dual_tree_queries_match_oracles() -> None:
     queries = rng.uniform(-10.0, 10.0, size=(30, 2))
     tree = QuadTree(refs, leaf_size=6, max_depth=24)
 
-    dmat = np.linalg.norm(queries[:, None, :] - refs[None, :, :], axis=2)
-    exp_idx = np.argsort(dmat, axis=1, kind="stable")[:, :5]
-    exp_dist = np.take_along_axis(dmat, exp_idx, axis=1)
+    dmat = pairwise(queries, refs)
+    exp_idx, exp_dist = knn_oracle(dmat, 5)
 
     knn = tree.query_knn(queries, k=5)
     assert np.array_equal(knn.indices, exp_idx)
     assert np.allclose(knn.distances, exp_dist, atol=1e-11)
 
     rad = tree.query_radius(queries, radius=3.5)
-    for qi in range(queries.shape[0]):
-        got_i, got_d = rad.row(qi)
-        mask = dmat[qi] <= 3.5
-        e_i = np.flatnonzero(mask)
-        ord_i = np.lexsort((e_i, dmat[qi, e_i]))
-        e_i = e_i[ord_i]
-        assert np.array_equal(got_i, e_i)
-        assert np.allclose(got_d, dmat[qi, e_i], atol=1e-11)
+    assert_radius_rows(rad, dmat, 3.5, atol=1e-11)
 
     # Box query exactness.
     lo, hi = np.array([-4.0, -3.0]), np.array([3.5, 5.0])

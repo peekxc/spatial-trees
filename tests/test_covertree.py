@@ -16,52 +16,8 @@ from spatial_trees import (
     dual_radius_graph,
     mst,
 )
-from spatial_trees.metrics import MetricSpec, normalize_cover_metric
-from spatial_trees.types import Points
-
-
-def _pairwise_cover_dmat(a: Points, b: Points, metric: MetricSpec) -> Points:
-    name, p = normalize_cover_metric(metric)
-    if name == "cosine":
-        na = np.linalg.norm(a, axis=1, keepdims=True)
-        nb = np.linalg.norm(b, axis=1, keepdims=True)
-        denom = na @ nb.T
-        dot = a @ b.T
-        safe_denom = np.where(denom > 0.0, denom, 1.0)
-        cos = np.where(denom > 0.0, np.clip(dot / safe_denom, -1.0, 1.0), 0.0)
-        both_zero = (na == 0.0) & (nb.T == 0.0)
-        return np.where(both_zero, 0.0, np.where(denom == 0.0, math.pi / 2.0, np.arccos(cos)))
-    diff = np.abs(a[:, None, :] - b[None, :, :])
-    if name == "euclidean":
-        return np.sqrt(np.sum(diff * diff, axis=2))
-    if name == "manhattan":
-        return np.sum(diff, axis=2)
-    if name == "chebyshev":
-        return np.max(diff, axis=2)
-    order = 2.0 if p is None else p
-    return np.power(np.sum(np.power(diff, order), axis=2), 1.0 / order)
-
-
-def _kruskal_total_weight(dmat: Points) -> float:
-    n = dmat.shape[0]
-    iu, iv = np.triu_indices(n, k=1)
-    w = dmat[iu, iv]
-    order = np.argsort(w, kind="stable")
-    parent = list(range(n))
-
-    def _find(x: int) -> int:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    total = 0.0
-    for idx in order:
-        ru, rv = _find(int(iu[idx])), _find(int(iv[idx]))
-        if ru != rv:
-            parent[rv] = ru
-            total += float(w[idx])
-    return total
+from spatial_trees.metrics import MetricSpec
+from tests._oracles import assert_radius_rows, knn_oracle, kruskal, pairwise
 
 
 def test_covertree_queries_and_mst_across_metrics() -> None:
@@ -80,28 +36,20 @@ def test_covertree_queries_and_mst_across_metrics() -> None:
         for metric in metrics:
             tree = CoverTree(refs, metric=metric, base=base)
             tree.verify_invariants()
-            dmat_q = _pairwise_cover_dmat(queries, refs, metric)
+            dmat_q = pairwise(queries, refs, metric)
             k = 5
-            exp_idx = np.argsort(dmat_q, axis=1, kind="stable")[:, :k]
-            exp_dist = np.take_along_axis(dmat_q, exp_idx, axis=1)
+            exp_idx, exp_dist = knn_oracle(dmat_q, k)
 
             knn = tree.query_knn(queries, k=k)
             assert np.allclose(knn.distances, exp_dist, atol=1e-10)
 
             radius = 0.9 if metric == "cosine" else 2.2
             rad = tree.query_radius(queries, radius=radius)
-            for qi in range(queries.shape[0]):
-                got_idx, got_dist = rad.row(qi)
-                mask = dmat_q[qi] <= radius
-                e_idx = np.flatnonzero(mask)
-                ord_i = np.lexsort((e_idx, dmat_q[qi, e_idx]))
-                e_idx = e_idx[ord_i]
-                assert np.array_equal(got_idx, e_idx)
-                assert np.allclose(got_dist, dmat_q[qi, e_idx], atol=1e-10)
+            assert_radius_rows(rad, dmat_q, radius, atol=1e-10)
 
             # Dual-tree MST on CoverTree matches Kruskal oracle.
-            dmat_rr = _pairwise_cover_dmat(refs, refs, metric)
-            oracle_w = _kruskal_total_weight(dmat_rr)
+            dmat_rr = pairwise(refs, refs, metric)
+            oracle_w = float(kruskal(dmat_rr)[1].sum())
             res = mst(tree)
             assert res.edges.shape == (refs.shape[0] - 1, 2)
             assert res.total_weight == pytest.approx(oracle_w, abs=1e-9)
@@ -109,7 +57,7 @@ def test_covertree_queries_and_mst_across_metrics() -> None:
     # Auto-dispatch for cosine and MutualReachability via mst(pts, metric=...).
     cos_res = mst(refs, metric="cosine")
     assert cos_res.total_weight == pytest.approx(
-        _kruskal_total_weight(_pairwise_cover_dmat(refs, refs, "cosine")),
+        float(kruskal(pairwise(refs, refs, "cosine"))[1].sum()),
         abs=1e-9,
     )
     mr_ct = mst(refs, metric=MutualReachability(k=4, base="cosine"), tree="covertree")
@@ -124,7 +72,7 @@ def test_covertree_precomputed_and_dual_pruning_soundness() -> None:
             rng.normal(loc=[8.0, 0.0], scale=0.5, size=(40, 2)),
         ]
     )
-    dmat = _pairwise_cover_dmat(pts, pts, "euclidean")
+    dmat = pairwise(pts, pts)
     iu, iv = np.triu_indices(pts.shape[0], k=1)
     condensed = dmat[iu, iv]
 
@@ -146,7 +94,7 @@ def test_covertree_precomputed_and_dual_pruning_soundness() -> None:
     assert np.array_equal(rad_sq.indptr, rad_cond.indptr)
     assert np.array_equal(rad_sq.indices, rad_cond.indices)
 
-    oracle_w = _kruskal_total_weight(dmat)
+    oracle_w = float(kruskal(dmat)[1].sum())
     assert mst(t_sq).total_weight == pytest.approx(oracle_w, abs=1e-9)
     assert mst(t_cond).total_weight == pytest.approx(oracle_w, abs=1e-9)
 
@@ -178,9 +126,8 @@ def test_covertree_dynamic_insert_remove_and_invariants() -> None:
 
     tree.compact()
     queries = rng.uniform(-5.0, 5.0, size=(15, 3))
-    dmat = _pairwise_cover_dmat(queries, live, "euclidean")
-    exp_idx = np.argsort(dmat, axis=1, kind="stable")[:, :4]
-    exp_dist = np.take_along_axis(dmat, exp_idx, axis=1)
+    dmat = pairwise(queries, live)
+    exp_idx, exp_dist = knn_oracle(dmat, 4)
     got = tree.query_knn(queries, k=4)
     assert np.allclose(got.distances, exp_dist, atol=1e-11)
     assert np.array_equal(got.indices, exp_idx)

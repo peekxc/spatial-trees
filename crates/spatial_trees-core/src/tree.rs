@@ -127,17 +127,9 @@ pub trait MetricTree: Sync {
 /// specific distance formula inside the spanning-tree solver.
 pub trait TreeMetric<T: MetricTree>: Sync {
     /// Returns the exact symmetric distance between caller point IDs `p` and `q` in `tree`.
-    fn point_distance(&self, tree: &T, p: PointId, q: PointId) -> Distance;
-
-    /// Returns a sound lower bound on `point_distance(tree, p, q)` for all `p` in `q_node`
-    /// and `q` in `r_node`.
-    fn min_node_distance(&self, tree: &T, q_node: NodeId, r_node: NodeId) -> Distance;
-
+    ///
     /// Monotone proxy for `point_distance` used inside order-only traversals such as Borůvka MST.
-    #[inline]
-    fn raw_point_distance(&self, tree: &T, p: PointId, q: PointId) -> Distance {
-        self.point_distance(tree, p, q)
-    }
+    fn raw_point_distance(&self, tree: &T, p: PointId, q: PointId) -> Distance;
 
     /// Monotone proxy distance using contiguous leaf offsets when available.
     #[inline]
@@ -156,11 +148,11 @@ pub trait TreeMetric<T: MetricTree>: Sync {
         self.raw_point_distance(tree, p, q)
     }
 
+    /// Returns a sound lower bound on `point_distance(tree, p, q)` for all `p` in `q_node`
+    /// and `q` in `r_node`.
+    ///
     /// Monotone proxy for `min_node_distance`.
-    #[inline]
-    fn raw_min_node_distance(&self, tree: &T, q_node: NodeId, r_node: NodeId) -> Distance {
-        self.min_node_distance(tree, q_node, r_node)
-    }
+    fn raw_min_node_distance(&self, tree: &T, q_node: NodeId, r_node: NodeId) -> Distance;
 
     /// Converts a raw proxy distance produced by this `TreeMetric` into an exact metric distance.
     #[inline]
@@ -190,16 +182,6 @@ pub trait TreeMetric<T: MetricTree>: Sync {
 pub struct BaseTreeMetric;
 
 impl<T: MetricTree> TreeMetric<T> for BaseTreeMetric {
-    #[inline]
-    fn point_distance(&self, tree: &T, p: PointId, q: PointId) -> Distance {
-        tree.point_distance(p, tree, q)
-    }
-
-    #[inline]
-    fn min_node_distance(&self, tree: &T, q_node: NodeId, r_node: NodeId) -> Distance {
-        tree.min_distance(q_node, tree, r_node)
-    }
-
     #[inline]
     fn raw_point_distance(&self, tree: &T, p: PointId, q: PointId) -> Distance {
         tree.raw_point_distance(p, tree, q)

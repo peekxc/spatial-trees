@@ -30,9 +30,9 @@ pub use mst::{
     dual_tree_mutual_reachability_mst_dfs, prim_mst_flat, prim_mst_precomputed,
 };
 pub use radius::dual_tree_radius;
-pub use traverser::{traverse_dual, traverse_dual_dfs, traverse_dual_dfs_from, traverse_dual_from};
+pub use traverser::{traverse_dual, traverse_dual_dfs, traverse_dual_from};
 
-use crate::types::{Distance, NodeId, PointId, TreeError, err_msg};
+use crate::types::{Distance, NodeId, PointId, TreeError, ensure_eps};
 
 /// Node-pair visit order used by the generic dual-tree traverser.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -56,16 +56,6 @@ impl TraversalOrder {
             other => Err(TreeError::InvalidParameter(format!(
                 "traversal must be 'dfs', 'best_first', or 'bfs', got '{other}'"
             ))),
-        }
-    }
-
-    /// Returns the canonical string identifier for this traversal order.
-    #[must_use]
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::DepthFirst => "dfs",
-            Self::BestFirst => "best_first",
-            Self::BreadthFirst => "bfs",
         }
     }
 }
@@ -97,13 +87,7 @@ impl Default for TraversalConfig {
 impl TraversalConfig {
     /// Validates `eps` is finite and non-negative.
     pub fn validate(&self) -> Result<(), TreeError> {
-        if !self.eps.is_finite() || self.eps < 0.0 {
-            return Err(TreeError::InvalidParameter(err_msg!(
-                "eps must be finite and non-negative",
-                "eps must be finite and non-negative, got {}",
-                self.eps
-            )));
-        }
+        ensure_eps!(self.eps);
         Ok(())
     }
 }
@@ -122,6 +106,17 @@ pub struct TraversalStats {
 }
 
 impl TraversalStats {
+    /// Returns zeroed counters for a single traversal round.
+    #[must_use]
+    pub const fn one_round() -> Self {
+        Self {
+            base_cases: 0,
+            node_scores: 0,
+            prunes: 0,
+            rounds: 1,
+        }
+    }
+
     /// Accumulates another traversal's counters into `self`.
     pub fn accumulate(&mut self, other: Self) {
         self.base_cases += other.base_cases;

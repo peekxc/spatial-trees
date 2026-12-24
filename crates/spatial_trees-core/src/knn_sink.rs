@@ -5,10 +5,9 @@
 //! `CoverTree`, `GreedyTree`, and `dual_tree::knn`, preserving zero-branch specialization for
 //! hot Euclidean k-d tree searches.
 
-use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
-use crate::types::{Distance, NULL_NODE, NodeId, PointId};
+use crate::types::{Distance, NULL_NODE, NodeId, PointId, impl_total_ord};
 
 /// Maximum $k$ served by the L1-resident flat sorted array before falling back to a max-heap.
 pub(crate) const SMALL_K_MAX: usize = 32;
@@ -39,27 +38,10 @@ pub(crate) struct MaxNeighbor {
     pub(crate) id: PointId,
 }
 
-impl PartialEq for MaxNeighbor {
-    fn eq(&self, other: &Self) -> bool {
-        self.dist.to_bits() == other.dist.to_bits() && self.id == other.id
-    }
-}
-
-impl Eq for MaxNeighbor {}
-
-impl PartialOrd for MaxNeighbor {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for MaxNeighbor {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.dist
-            .total_cmp(&other.dist)
-            .then_with(|| self.id.cmp(&other.id))
-    }
-}
+impl_total_ord!(MaxNeighbor, |a, b| a
+    .dist
+    .total_cmp(&b.dist)
+    .then_with(|| a.id.cmp(&b.id)));
 
 /// Best-first search queue entry ordered by smallest `(lb, center_dist, node)`.
 #[derive(Debug, Clone, Copy)]
@@ -69,29 +51,11 @@ pub(crate) struct MinNodeEntry {
     pub(crate) node: NodeId,
 }
 
-impl PartialEq for MinNodeEntry {
-    fn eq(&self, other: &Self) -> bool {
-        self.lb.to_bits() == other.lb.to_bits() && self.node == other.node
-    }
-}
-
-impl Eq for MinNodeEntry {}
-
-impl PartialOrd for MinNodeEntry {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for MinNodeEntry {
-    fn cmp(&self, other: &Self) -> Ordering {
-        other
-            .lb
-            .total_cmp(&self.lb)
-            .then_with(|| other.center_dist.total_cmp(&self.center_dist))
-            .then_with(|| other.node.cmp(&self.node))
-    }
-}
+impl_total_ord!(MinNodeEntry, |a, b| b
+    .lb
+    .total_cmp(&a.lb)
+    .then_with(|| b.center_dist.total_cmp(&a.center_dist))
+    .then_with(|| b.node.cmp(&a.node)));
 
 /// L1-resident sorted array for `1 <= k <= SMALL_K_MAX` (matches `pykdtree` & `ANN`).
 pub(crate) struct SmallKnnSink {

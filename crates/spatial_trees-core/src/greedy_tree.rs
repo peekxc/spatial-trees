@@ -26,11 +26,11 @@ use crate::parallel::{build_csr_with_scratch, fill_knn_with_scratch, map_with_sc
 use crate::tree::MetricTree;
 use crate::types::{
     CsrGraph, Distance, FlatMatrix, KnnResult, NULL_NODE, NodeId, PointId, TreeError,
-    ensure_all_finite, ensure_u32_capacity, err_msg,
+    ensure_all_finite, ensure_eps, ensure_radius, ensure_u32_capacity, err_msg,
 };
 use crate::veb::{TreeLayout, compact_binary_arena};
 
-/// Metric specification supported by [`GreedyTree`] and [`compute_greedy_permutation`].
+/// Metric specification supported by [`GreedyTree`] and [`compute_greedy_permutation_with_options`].
 pub type GreedyMetric = GeneralMetric;
 
 /// Base subproblem size for divide-and-conquer FVM recursion.
@@ -68,17 +68,6 @@ impl GreedyMethod {
             other => Err(TreeError::InvalidParameter(format!(
                 "method must be 'auto', 'gonzalez', 'clarkson', or 'fvm', got '{other}'"
             ))),
-        }
-    }
-
-    /// Returns the canonical lowercase string identifier for this builder.
-    #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Gonzalez => "gonzalez",
-            Self::Clarkson => "clarkson",
-            Self::Fvm => "fvm",
         }
     }
 }
@@ -239,7 +228,16 @@ impl GreedyTree {
         metric: GreedyMetric,
         start: usize,
     ) -> Result<Self, TreeError> {
-        Self::build_with_options_flat(points, metric, start, GreedyBuildOptions::default())
+        let (n_points, dim) = points.dim();
+        ensure_all_finite(points.as_slice(), "points")?;
+        Self::build_validated(
+            points.as_slice().to_vec(),
+            n_points,
+            dim,
+            metric,
+            start,
+            GreedyBuildOptions::default(),
+        )
     }
 
     /// Builds a [`GreedyTree`] with explicit builder `method` and `approx` configuration.
@@ -255,27 +253,8 @@ impl GreedyTree {
         options: GreedyBuildOptions,
     ) -> Result<Self, TreeError> {
         let (n_points, dim) = points.dim();
-        let coords = collect_rows(points)?;
+        let coords = crate::types::collect_rows(points)?;
         Self::build_validated(coords, n_points, dim, metric, start, options)
-    }
-
-    /// Builds a [`GreedyTree`] with explicit options from a [`FlatMatrix`] without `ndarray`.
-    pub fn build_with_options_flat(
-        points: FlatMatrix<'_>,
-        metric: GreedyMetric,
-        start: usize,
-        options: GreedyBuildOptions,
-    ) -> Result<Self, TreeError> {
-        let (n_points, dim) = points.dim();
-        ensure_all_finite(points.as_slice(), "points")?;
-        Self::build_validated(
-            points.as_slice().to_vec(),
-            n_points,
-            dim,
-            metric,
-            start,
-            options,
-        )
     }
 
     fn build_validated(
@@ -287,18 +266,13 @@ impl GreedyTree {
         options: GreedyBuildOptions,
     ) -> Result<Self, TreeError> {
         options.validate()?;
-        if matches!(metric, GreedyMetric::Precomputed(_)) {
-            return Err(TreeError::InvalidParameter(
-                "use GreedyTree::from_precomputed for precomputed metrics".to_string(),
-            ));
-        }
-        if dim == 0 {
-            return Err(TreeError::InvalidParameter(
-                "points must have at least 1 dimension".to_string(),
-            ));
-        }
-        ensure_u32_capacity(n_points)?;
-        metric.validate_points(&coords, dim)?;
+        metric.validate_build(
+            &coords,
+            n_points,
+            dim,
+            TreeError::InvalidParameter,
+            "use GreedyTree::from_precomputed for precomputed metrics",
+        )?;
         if n_points == 0 {
             return Ok(Self::empty(metric, dim, options.approx));
         }
@@ -310,10 +284,9 @@ impl GreedyTree {
         let prepared = PreparedCoords::build(&metric, &coords, n_points, dim);
         let oracle = MetricEval::from_coords(&coords, &prepared, dim, &metric);
         let tree_opts = GreedyBuildOptions {
-            method: options.method,
-            approx: options.approx,
             max_points: None,
             min_radius: None,
+            ..options
         };
         let perm = run_permutation(n_points, start, &oracle, tree_opts);
         let mut nodes = build_topology_from_permutation(n_points, &perm);
@@ -361,10 +334,9 @@ impl GreedyTree {
         }
         let oracle = MetricEval::Precomputed(&precomputed);
         let tree_opts = GreedyBuildOptions {
-            method: options.method,
-            approx: options.approx,
             max_points: None,
             min_radius: None,
+            ..options
         };
         let perm = run_permutation(n_points, start, &oracle, tree_opts);
         let mut nodes = build_topology_from_permutation(n_points, &perm);
@@ -468,24 +440,6 @@ impl GreedyTree {
             depth,
             leaf_order,
         }
-    }
-
-    /// Number of indexed points.
-    #[must_use]
-    pub fn num_points(&self) -> usize {
-        self.n_points
-    }
-
-    /// Ambient coordinate dimension (`0` for precomputed metrics).
-    #[must_use]
-    pub fn dim(&self) -> usize {
-        self.dim
-    }
-
-    /// Number of nodes in the binary arena.
-    #[must_use]
-    pub fn num_nodes(&self) -> usize {
-        self.nodes.len()
     }
 
     /// Contiguous binary node arena slice.
@@ -629,33 +583,16 @@ impl GreedyTree {
         k: usize,
         eps: f64,
     ) -> Result<KnnResult, TreeError> {
-        if matches!(self.metric, GreedyMetric::Precomputed(_)) {
-            return Err(TreeError::UnsupportedMetric(
-                "coordinate query_knn is unsupported on precomputed GreedyTree; use dual_tree_knn"
-                    .to_string(),
-            ));
-        }
-        if !eps.is_finite() || eps < 0.0 {
-            return Err(TreeError::InvalidParameter(err_msg!(
-                "eps must be finite and >= 0",
-                "eps must be finite and >= 0, got {eps}"
-            )));
-        }
-        if q_dim != self.dim {
-            return Err(TreeError::DimensionMismatch {
-                expected: self.dim,
-                actual: q_dim,
-            });
-        }
-        self.metric.validate_points(q_coords, q_dim)?;
+        ensure_eps!(eps);
+        self.metric.validate_queries(
+            q_coords,
+            q_dim,
+            self.dim,
+            "coordinate query_knn is unsupported on precomputed GreedyTree; use dual_tree_knn",
+        )?;
         let k_eff = k.min(self.n_points);
         if num_queries == 0 || k_eff == 0 {
-            return Ok(KnnResult {
-                num_queries,
-                k: k_eff,
-                indices: Vec::new(),
-                distances: Vec::new(),
-            });
+            return Ok(KnnResult::empty(num_queries, k_eff));
         }
 
         let approx_factor = 1.0 + eps;
@@ -783,25 +720,13 @@ impl GreedyTree {
         q_dim: usize,
         radius: Distance,
     ) -> Result<CsrGraph, TreeError> {
-        if matches!(self.metric, GreedyMetric::Precomputed(_)) {
-            return Err(TreeError::UnsupportedMetric(
-                "coordinate query_radius is unsupported on precomputed GreedyTree; use dual_tree_radius"
-                    .to_string(),
-            ));
-        }
-        if radius.is_nan() || radius < 0.0 {
-            return Err(TreeError::InvalidParameter(err_msg!(
-                "radius must be non-negative and non-NaN",
-                "radius must be non-negative and non-NaN, got {radius}"
-            )));
-        }
-        if q_dim != self.dim {
-            return Err(TreeError::DimensionMismatch {
-                expected: self.dim,
-                actual: q_dim,
-            });
-        }
-        self.metric.validate_points(q_coords, q_dim)?;
+        ensure_radius!(radius);
+        self.metric.validate_queries(
+            q_coords,
+            q_dim,
+            self.dim,
+            "coordinate query_radius is unsupported on precomputed GreedyTree; use dual_tree_radius",
+        )?;
         if num_queries == 0 || self.n_points == 0 {
             return Ok(CsrGraph::empty(num_queries));
         }
@@ -880,24 +805,13 @@ impl GreedyTree {
         q_dim: usize,
         radius: Distance,
     ) -> Result<Vec<usize>, TreeError> {
-        if matches!(self.metric, GreedyMetric::Precomputed(_)) {
-            return Err(TreeError::UnsupportedMetric(
-                "coordinate count_radius is unsupported on precomputed GreedyTree".to_string(),
-            ));
-        }
-        if radius.is_nan() || radius < 0.0 {
-            return Err(TreeError::InvalidParameter(err_msg!(
-                "radius must be non-negative and non-NaN",
-                "radius must be non-negative and non-NaN, got {radius}"
-            )));
-        }
-        if q_dim != self.dim {
-            return Err(TreeError::DimensionMismatch {
-                expected: self.dim,
-                actual: q_dim,
-            });
-        }
-        self.metric.validate_points(q_coords, q_dim)?;
+        ensure_radius!(radius);
+        self.metric.validate_queries(
+            q_coords,
+            q_dim,
+            self.dim,
+            "coordinate count_radius is unsupported on precomputed GreedyTree",
+        )?;
         if num_queries == 0 || self.n_points == 0 {
             return Ok(vec![0; num_queries]);
         }
@@ -1161,15 +1075,7 @@ impl MetricTree for GreedyTree {
 
 /// Computes an exact greedy permutation (Gonzalez / farthest-point traversal) over coordinates
 /// without constructing a [`GreedyTree`].
-#[cfg(feature = "ndarray")]
-pub fn compute_greedy_permutation(
-    points: ArrayView2<'_, f64>,
-    metric: GreedyMetric,
-    start: usize,
-) -> Result<GreedyPermutation, TreeError> {
-    compute_greedy_permutation_with_options(points, metric, start, GreedyBuildOptions::default())
-}
-
+///
 /// Computes an exact or $\alpha$-approximate greedy permutation over coordinates with
 /// configurable `method`, `approx`, `max_points`, and `min_radius` early stopping.
 #[cfg(feature = "ndarray")]
@@ -1180,20 +1086,15 @@ pub fn compute_greedy_permutation_with_options(
     options: GreedyBuildOptions,
 ) -> Result<GreedyPermutation, TreeError> {
     options.validate()?;
-    if matches!(metric, GreedyMetric::Precomputed(_)) {
-        return Err(TreeError::InvalidParameter(
-            "use GreedyTree::from_precomputed for precomputed metrics".to_string(),
-        ));
-    }
     let (n_points, dim) = points.dim();
-    if dim == 0 {
-        return Err(TreeError::InvalidParameter(
-            "points must have at least 1 dimension".to_string(),
-        ));
-    }
-    ensure_u32_capacity(n_points)?;
     let coords = crate::types::borrow_array_view(points)?;
-    metric.validate_points(&coords, dim)?;
+    metric.validate_build(
+        &coords,
+        n_points,
+        dim,
+        TreeError::InvalidParameter,
+        "use GreedyTree::from_precomputed for precomputed metrics",
+    )?;
     if n_points == 0 || options.max_points == Some(0) {
         return Ok(GreedyPermutation {
             order: Vec::new(),
@@ -3212,11 +3113,6 @@ fn finalize_tree_radii(nodes: &mut [GreedyNode], oracle: &MetricEval<'_>) -> u32
         nodes[nid as usize].radius = rad;
     }
     max_depth
-}
-
-#[cfg(feature = "ndarray")]
-fn collect_rows(points: ArrayView2<'_, f64>) -> Result<Vec<f64>, TreeError> {
-    Ok(crate::types::borrow_array_view(points)?.into_owned())
 }
 
 #[cfg(test)]

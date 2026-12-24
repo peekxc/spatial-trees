@@ -21,11 +21,11 @@ from .types import (
     as_box_bounds,
     as_float_1d,
     as_points,
+    knn_search,
+    radius_search,
+    validate_choice,
 )
-from .utility import (
-    ensure,
-    validate_radius,
-)
+from .utility import ensure
 from .utility import validate_nonneg_finite as _validate_nonneg
 from .utility import validate_positive_finite as _validate_positive
 
@@ -46,7 +46,27 @@ type ExpansionOrder = Literal[0, 2]
 
 
 @dataclass(frozen=True)
-class InverseSquare:
+class _EpsKernel:
+    """Base for kernel descriptors parameterized by a non-negative regularization length."""
+
+    eps: float = 1e-3
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "eps", _validate_nonneg(self.eps, "eps"))
+
+
+@dataclass(frozen=True)
+class _BandwidthKernel:
+    """Base for kernel descriptors parameterized by a positive bandwidth."""
+
+    bandwidth: float = 1.0
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "bandwidth", _validate_positive(self.bandwidth, "bandwidth"))
+
+
+@dataclass(frozen=True)
+class InverseSquare(_EpsKernel):
     """Softened inverse-square vector kernel for planar Barnes-Hut sums.
 
     This descriptor configures the regularized $1/r^2$ radial vector kernel evaluated
@@ -67,14 +87,9 @@ class InverseSquare:
         $$K(t, x) = \\frac{r}{\\left(\\|r\\|_2^2 + \\varepsilon^2\\right)^{3/2}}.$$
     """
 
-    eps: float = 1e-3
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "eps", _validate_nonneg(self.eps, "eps"))
-
 
 @dataclass(frozen=True)
-class InverseDistance:
+class InverseDistance(_EpsKernel):
     """Softened inverse-distance vector kernel for planar Barnes-Hut sums.
 
     This descriptor configures the regularized $1/r$ radial vector kernel commonly used
@@ -94,14 +109,9 @@ class InverseDistance:
         $$K(t, x) = \\frac{r}{\\|r\\|_2^2 + \\varepsilon^2}.$$
     """
 
-    eps: float = 1e-3
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "eps", _validate_nonneg(self.eps, "eps"))
-
 
 @dataclass(frozen=True)
-class Cauchy:
+class Cauchy(_BandwidthKernel):
     """Heavy-tailed Cauchy vector kernel for planar Barnes-Hut sums.
 
     This descriptor configures the smooth rational vector kernel matching the repulsive
@@ -121,14 +131,9 @@ class Cauchy:
         $$K(t, x) = \\frac{r}{\\left(1 + \\|r\\|_2^2 / h^2\\right)^2}.$$
     """
 
-    bandwidth: float = 1.0
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "bandwidth", _validate_positive(self.bandwidth, "bandwidth"))
-
 
 @dataclass(frozen=True)
-class Gaussian:
+class Gaussian(_BandwidthKernel):
     """Radial Gaussian scalar kernel for planar kernel density sums.
 
     This descriptor configures the unnormalized isotropic Gaussian kernel evaluated via
@@ -148,14 +153,9 @@ class Gaussian:
         $$K(t, x) = \\exp\\!\\left(-\\frac{\\|r\\|_2^2}{2 h^2}\\right).$$
     """
 
-    bandwidth: float = 1.0
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "bandwidth", _validate_positive(self.bandwidth, "bandwidth"))
-
 
 @dataclass(frozen=True)
-class Logarithmic:
+class Logarithmic(_EpsKernel):
     """Softened logarithmic scalar kernel for two-dimensional Green's-function sums.
 
     This descriptor configures the regularized fundamental solution of the planar
@@ -176,14 +176,9 @@ class Logarithmic:
         $$K(t, x) = -\\frac{1}{2} \\ln\\!\\left(\\|r\\|_2^2 + \\varepsilon^2\\right).$$
     """
 
-    eps: float = 1e-3
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "eps", _validate_nonneg(self.eps, "eps"))
-
 
 @dataclass(frozen=True)
-class Laplace:
+class Laplace(_BandwidthKernel):
     """Radial Laplace (exponential) scalar kernel for planar kernel sums.
 
     This descriptor configures the isotropic exponential kernel evaluated via order-0
@@ -203,14 +198,9 @@ class Laplace:
         $$K(t, x) = \\exp\\!\\left(-\\frac{\\|r\\|_2}{h}\\right).$$
     """
 
-    bandwidth: float = 1.0
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "bandwidth", _validate_positive(self.bandwidth, "bandwidth"))
-
 
 @dataclass(frozen=True)
-class ScalarCauchy:
+class ScalarCauchy(_BandwidthKernel):
     """Heavy-tailed rational scalar Cauchy kernel for planar kernel sums.
 
     This descriptor configures the isotropic Lorentzian kernel evaluated via order-0
@@ -230,14 +220,9 @@ class ScalarCauchy:
         $$K(t, x) = \\frac{1}{1 + \\|r\\|_2^2 / h^2}.$$
     """
 
-    bandwidth: float = 1.0
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "bandwidth", _validate_positive(self.bandwidth, "bandwidth"))
-
 
 @dataclass(frozen=True)
-class Matern32:
+class Matern32(_BandwidthKernel):
     """Once-differentiable Matérn-3/2 scalar kernel for planar kernel sums.
 
     This descriptor configures the isotropic Matérn covariance kernel of smoothness
@@ -258,11 +243,6 @@ class Matern32:
         $$K(t, x) = (1 + s) \\exp(-s).$$
     """
 
-    bandwidth: float = 1.0
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "bandwidth", _validate_positive(self.bandwidth, "bandwidth"))
-
 
 type KernelSpec = (
     KernelName
@@ -277,20 +257,15 @@ type KernelSpec = (
 )
 """Accepted kernel specifications for Barnes-Hut kernel summation."""
 
-_VECTOR_KERNELS = frozenset({"inverse_square", "inverse_distance", "cauchy"})
-_SCALAR_KERNELS = frozenset({"gaussian", "logarithmic", "laplace", "scalar_cauchy", "matern32"})
-_BANDWIDTH_KERNELS = frozenset({"cauchy", "gaussian", "laplace", "scalar_cauchy", "matern32"})
-
-
-_DESCRIPTOR_MAP: tuple[tuple[type, str, bool, str], ...] = (
-    (InverseSquare, "inverse_square", True, "eps"),
-    (InverseDistance, "inverse_distance", True, "eps"),
-    (Cauchy, "cauchy", True, "bandwidth"),
-    (Gaussian, "gaussian", False, "bandwidth"),
-    (Logarithmic, "logarithmic", False, "eps"),
-    (Laplace, "laplace", False, "bandwidth"),
-    (ScalarCauchy, "scalar_cauchy", False, "bandwidth"),
-    (Matern32, "matern32", False, "bandwidth"),
+_DESCRIPTOR_MAP: tuple[tuple[type[_EpsKernel] | type[_BandwidthKernel], str, bool], ...] = (
+    (InverseSquare, "inverse_square", True),
+    (InverseDistance, "inverse_distance", True),
+    (Cauchy, "cauchy", True),
+    (Gaussian, "gaussian", False),
+    (Logarithmic, "logarithmic", False),
+    (Laplace, "laplace", False),
+    (ScalarCauchy, "scalar_cauchy", False),
+    (Matern32, "matern32", False),
 )
 
 
@@ -299,19 +274,15 @@ def _resolve_kernel(
     eps: float,
     bandwidth: float,
 ) -> tuple[str, bool, float]:
-    for cls, name, is_vec, attr in _DESCRIPTOR_MAP:
-        if isinstance(kernel, cls):
-            return name, is_vec, float(getattr(kernel, attr))
-    is_vec = kernel in _VECTOR_KERNELS
-    is_scalar = kernel in _SCALAR_KERNELS
-    ensure(is_vec or is_scalar, f"unsupported Barnes-Hut kernel {kernel!r}")
-    if kernel in _BANDWIDTH_KERNELS:
-        return str(kernel), is_vec, _validate_positive(bandwidth, "bandwidth")
-    return str(kernel), is_vec, _validate_nonneg(eps, "eps")
-
-
-def _normalize_weights(weights: ArrayLike | None, n_points: int) -> Distances | None:
-    return None if weights is None else as_float_1d(weights, name="weights", length=n_points)
+    for cls, name, is_vec in _DESCRIPTOR_MAP:
+        desc: object = kernel
+        if kernel == name:
+            desc = cls(eps) if issubclass(cls, _EpsKernel) else cls(bandwidth)
+        if isinstance(desc, cls):
+            param = desc.eps if isinstance(desc, _EpsKernel) else desc.bandwidth
+            return name, is_vec, param
+    msg = f"unsupported Barnes-Hut kernel {kernel!r}"
+    raise ValueError(msg)
 
 
 class QuadTree:
@@ -346,7 +317,7 @@ class QuadTree:
         max_depth: int = 32,
     ) -> None:
         pts = as_points(points, name="points", dim=2)
-        w_arr = _normalize_weights(weights, pts.shape[0])
+        w_arr = None if weights is None else as_float_1d(weights, name="weights", length=len(pts))
         ensure(leaf_size >= 1, f"leaf_size must be at least 1, got {leaf_size}")
         ensure(max_depth >= 1, f"max_depth must be at least 1, got {max_depth}")
         self._core = _QuadTree(pts, weights=w_arr, leaf_size=leaf_size, max_depth=max_depth)
@@ -438,10 +409,7 @@ class QuadTree:
         Returns:
             [KnnResult][spatial_trees.types.KnnResult] holding ``(m, k_eff)`` indices and distances.
         """
-        ensure(k >= 0, f"k must be non-negative, got {k}")
-        q = as_points(queries, name="queries", dim=2)
-        indices, distances = self._core.query_knn(q, k)
-        return KnnResult(indices=indices, distances=distances)
+        return knn_search(self._core.query_knn, queries, k, 2)
 
     def query_radius(self, queries: ArrayLike, radius: float) -> RadiusGraph:
         """Find all planar reference points within a closed Euclidean disk around each query.
@@ -453,10 +421,7 @@ class QuadTree:
         Returns:
             [RadiusGraph][spatial_trees.types.RadiusGraph] storing CSR neighbors and distances.
         """
-        r = validate_radius(radius)
-        q = as_points(queries, name="queries", dim=2)
-        indptr, indices, data = self._core.query_radius(q, r)
-        return RadiusGraph(indptr=indptr, indices=indices, data=data)
+        return RadiusGraph(*radius_search(self._core.query_radius, queries, radius, 2))
 
     def count_radius(self, queries: ArrayLike, radius: float) -> Indices:
         """Count planar reference points within closed Euclidean disk ``radius`` per query.
@@ -471,9 +436,7 @@ class QuadTree:
         Returns:
             ``(m,)`` ``int64`` array of neighbor counts per query row.
         """
-        r = validate_radius(radius)
-        q = as_points(queries, name="queries", dim=2)
-        return self._core.count_radius(q, r)
+        return radius_search(self._core.count_radius, queries, radius, 2)
 
     def barnes_hut(
         self,
@@ -514,24 +477,21 @@ class QuadTree:
             [BarnesHutResult][spatial_trees.types.BarnesHutResult] with evaluated sums and counts.
         """
         th = _validate_nonneg(theta, "theta")
-        ensure(order in (0, 2), f"order must be 0 or 2, got {order!r}")
+        validate_choice(order, ExpansionOrder, "order")
         kernel_name, is_vec, param = _resolve_kernel(kernel, eps, bandwidth)
 
-        struct = self.structure()
-        src = struct.weights if weights is None else _normalize_weights(weights, self.n_points)
-        assert src is not None
+        n = self.n_points
+        src = self.weights if weights is None else as_float_1d(weights, name="weights", length=n)
         if targets is None:
-            tgt = struct.points
-            self_ids = np.arange(self.n_points, dtype=np.int64) if exclude_self else None
+            tgt = self.points
+            self_ids = np.arange(n, dtype=np.int64) if exclude_self else None
         else:
             tgt = as_points(targets, name="targets", dim=2)
             self_ids = None
 
         cfg = (kernel_name, int(order), th, param)
-        if is_vec:
-            vals, (direct_n, far_n) = self._core.barnes_hut_vector(tgt, src, cfg, self_ids)
-        else:
-            vals, (direct_n, far_n) = self._core.barnes_hut_scalar(tgt, src, cfg, self_ids)
+        evaluate = self._core.barnes_hut_vector if is_vec else self._core.barnes_hut_scalar
+        vals, (direct_n, far_n) = evaluate(tgt, src, cfg, self_ids)
         return BarnesHutResult(values=vals, direct_evals=direct_n, far_field_evals=far_n)
 
     def evaluate_kernel(

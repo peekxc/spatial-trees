@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 #[cfg(feature = "ndarray")]
 use ndarray::ArrayView2;
 
-use crate::bounds::{AabbView, point_interval_max_gap};
+use crate::bounds::{AabbView, box_root_uncontained, point_interval_max_gap, validate_box};
 use crate::inspect::KdTreeStructure;
 use crate::knn_sink::{KnnIndexTarget, SMALL_K_MAX, SmallKnnSink, TopKSink};
 use crate::metrics::{Euclidean, LpMetric, Metric, euclid_dist_sq_unrolled};
@@ -13,7 +13,8 @@ use crate::parallel::{build_csr_with_scratch, fill_knn_into_with_scratch, map_wi
 use crate::tree::MetricTree;
 use crate::types::{
     CsrGraph, Distance, FlatMatrix, KnnResult, NULL_NODE, NodeId, PointId, TreeError,
-    ensure_all_finite, ensure_u32_capacity, err_msg,
+    ensure_all_finite, ensure_eps, ensure_radius, ensure_u32_capacity, flat_rows,
+    inverse_permutation,
 };
 use crate::veb::{TreeLayout, compact_binary_arena};
 
@@ -443,13 +444,6 @@ impl<M: Metric> KdTree<M> {
         }
     }
 
-    /// Returns the flat node arena slice.
-    #[inline]
-    #[must_use]
-    pub fn nodes(&self) -> &[KdNode] {
-        &self.nodes
-    }
-
     /// Returns the lazily computed tight axis-aligned bounding box of `node`.
     #[inline]
     #[must_use]
@@ -531,10 +525,7 @@ impl<M: Metric> KdTree<M> {
         let mut aabb_maxs = vec![f64::NEG_INFINITY; n_nodes * d];
         let mut furthest_descendant_dist = vec![0.0_f64; n_nodes];
 
-        let mut inv_order = vec![0 as PointId; self.n_points];
-        for (pos, &pid) in self.order.iter().enumerate() {
-            inv_order[pid as usize] = pos as PointId;
-        }
+        let inv_order = inverse_permutation(&self.order);
 
         // Single iterative DFS fills leaf AABBs, parent links, depths, and postorder list.
         let mut postorder = Vec::with_capacity(n_nodes);
@@ -660,14 +651,12 @@ impl<M: Metric> KdTree<M> {
         k: usize,
         eps: Distance,
     ) -> Result<KnnResult, TreeError> {
-        let (num_queries, q_dim) = queries.dim();
-        self.validate_query_dim(q_dim)?;
-        ensure_all_finite(queries.as_slice(), "points")?;
+        let (q_coords, num_queries) = flat_rows(queries, self.dim)?;
         let k_eff = k.min(self.n_points);
         let mut indices = vec![0u32; num_queries * k_eff];
         let mut distances = vec![0.0_f64; num_queries * k_eff];
         self.query_knn_approx_slice_into(
-            queries.as_slice(),
+            q_coords,
             num_queries,
             k,
             eps,
@@ -705,15 +694,7 @@ impl<M: Metric> KdTree<M> {
         out_indices: &mut [I],
         out_distances: &mut [Distance],
     ) -> Result<(), TreeError> {
-        if !eps.is_finite() || eps < 0.0 {
-            return Err(TreeError::InvalidParameter(err_msg!(
-                "eps must be finite and >= 0",
-                "eps must be finite and >= 0, got {eps}"
-            )));
-        }
-        let (num_queries, q_dim) = queries.dim();
-        self.validate_query_dim(q_dim)?;
-        let q_coords = crate::types::borrow_array_view(queries)?;
+        let (q_coords, num_queries) = crate::types::query_rows(queries, self.dim)?;
         self.query_knn_approx_slice_into(&q_coords, num_queries, k, eps, out_indices, out_distances)
     }
 
@@ -726,12 +707,7 @@ impl<M: Metric> KdTree<M> {
         out_indices: &mut [I],
         out_distances: &mut [Distance],
     ) -> Result<(), TreeError> {
-        if !eps.is_finite() || eps < 0.0 {
-            return Err(TreeError::InvalidParameter(err_msg!(
-                "eps must be finite and >= 0",
-                "eps must be finite and >= 0, got {eps}"
-            )));
-        }
+        ensure_eps!(eps);
         let k_eff = k.min(self.n_points);
         let expected = num_queries * k_eff;
         if out_indices.len() != expected || out_distances.len() != expected {
@@ -913,7 +889,6 @@ impl<M: Metric> KdTree<M> {
         let order = &self.order;
         let metric = &self.metric;
         let root_aabb = AabbView::new(&self.root_min, &self.root_max);
-        let incremental = metric.advance_aabb_raw(0.0, 0.0, 0.0).is_some();
 
         fill_knn_into_with_scratch(
             out_indices,
@@ -931,72 +906,23 @@ impl<M: Metric> KdTree<M> {
                 sink.reset_with_k(k_eff);
                 stack.clear();
 
-                if incremental {
-                    let root_lb = metric.min_raw_point_aabb(q, root_aabb);
-                    knn_search_generic_incremental(
-                        nodes,
-                        order,
-                        self,
-                        metric,
-                        q,
-                        dim,
-                        root_lb,
-                        raw_prune_scale,
-                        is_euc,
-                        sink,
-                        stack,
-                    );
-                } else {
-                    self.knn_search_fallback(metric, q, raw_prune_scale, sink, stack);
-                }
+                let root_lb = metric.min_raw_point_aabb(q, root_aabb);
+                knn_search_generic_incremental(
+                    nodes,
+                    order,
+                    self,
+                    metric,
+                    q,
+                    dim,
+                    root_lb,
+                    raw_prune_scale,
+                    is_euc,
+                    sink,
+                    stack,
+                );
                 sink.write_sorted_with(|d| metric.finalize_distance(d), idx_row, dist_row);
             },
         );
-    }
-
-    /// Fallback AABB-based $k$-NN traversal for custom external `Metric` implementations
-    /// that override `min_raw_point_aabb` without implementing `advance_aabb_raw`.
-    fn knn_search_fallback(
-        &self,
-        metric: &M,
-        query: &[f64],
-        raw_prune_scale: f64,
-        sink: &mut TopKSink,
-        stack: &mut Vec<(NodeId, Distance)>,
-    ) {
-        let root_lb = metric.min_raw_point_aabb(query, self.node_aabb(0));
-        stack.push((0, root_lb));
-        while let Some((node_id, lb)) = stack.pop() {
-            let bound = prune_limit_from_worst(sink.bound(), raw_prune_scale);
-            if lb > bound {
-                continue;
-            }
-            let node = self.nodes[node_id as usize];
-            if node.is_leaf() {
-                for pos in node.left_or_begin as usize..node.right_or_end as usize {
-                    let raw_dist = metric.raw_distance(query, self.point_at_pos(pos));
-                    sink.push(raw_dist, self.order[pos]);
-                }
-                continue;
-            }
-            let lb_left = metric.min_raw_point_aabb(query, self.node_aabb(node.left_or_begin));
-            let lb_right = metric.min_raw_point_aabb(query, self.node_aabb(node.right_or_end));
-            if lb_left <= lb_right {
-                if lb_right <= bound {
-                    stack.push((node.right_or_end, lb_right));
-                }
-                if lb_left <= bound {
-                    stack.push((node.left_or_begin, lb_left));
-                }
-            } else {
-                if lb_left <= bound {
-                    stack.push((node.left_or_begin, lb_left));
-                }
-                if lb_right <= bound {
-                    stack.push((node.right_or_end, lb_right));
-                }
-            }
-        }
     }
 
     /// Counts reference points within closed radius `radius` ($d(q, x) \le r$) for every query row
@@ -1007,9 +933,7 @@ impl<M: Metric> KdTree<M> {
         queries: ArrayView2<'_, f64>,
         radius: Distance,
     ) -> Result<Vec<usize>, TreeError> {
-        let (num_queries, q_dim) = queries.dim();
-        self.validate_query_dim(q_dim)?;
-        let q_coords = crate::types::borrow_array_view(queries)?;
+        let (q_coords, num_queries) = crate::types::query_rows(queries, self.dim)?;
         self.count_radius_slice(&q_coords, num_queries, radius)
     }
 
@@ -1019,10 +943,8 @@ impl<M: Metric> KdTree<M> {
         queries: FlatMatrix<'_>,
         radius: Distance,
     ) -> Result<Vec<usize>, TreeError> {
-        let (num_queries, q_dim) = queries.dim();
-        self.validate_query_dim(q_dim)?;
-        ensure_all_finite(queries.as_slice(), "points")?;
-        self.count_radius_slice(queries.as_slice(), num_queries, radius)
+        let (q_coords, num_queries) = flat_rows(queries, self.dim)?;
+        self.count_radius_slice(q_coords, num_queries, radius)
     }
 
     fn count_radius_slice(
@@ -1031,12 +953,7 @@ impl<M: Metric> KdTree<M> {
         num_queries: usize,
         radius: Distance,
     ) -> Result<Vec<usize>, TreeError> {
-        if radius.is_nan() || radius < 0.0 {
-            return Err(TreeError::InvalidParameter(err_msg!(
-                "radius must be non-negative and non-NaN",
-                "radius must be non-negative and non-NaN, got {radius}"
-            )));
-        }
+        ensure_radius!(radius);
         if num_queries == 0 || self.n_points == 0 {
             return Ok(vec![0; num_queries]);
         }
@@ -1052,16 +969,12 @@ impl<M: Metric> KdTree<M> {
             raw_r * EXACT_PRUNE_TOL
         };
         let is_euc = matches!(metric.lp_kind(), Some(LpMetric::Euclidean));
-        let incremental = metric.advance_aabb_raw(0.0, 0.0, 0.0).is_some();
 
         let counts = map_with_scratch(
             num_queries,
             || Vec::<(NodeId, Distance, Distance)>::with_capacity(64),
             |stack, qi| {
                 let q = &q_coords[qi * dim..(qi + 1) * dim];
-                if !incremental {
-                    return self.count_radius_fallback(metric, q, raw_r);
-                }
                 let root_min_d = metric.min_raw_point_aabb(q, root_aabb);
                 if root_min_d > raw_r_tol {
                     return 0;
@@ -1146,73 +1059,17 @@ impl<M: Metric> KdTree<M> {
         count
     }
 
-    fn count_radius_fallback(&self, metric: &M, query: &[f64], raw_r: Distance) -> usize {
-        let mut stack = vec![0u32];
-        let mut count = 0usize;
-        while let Some(nid) = stack.pop() {
-            let aabb = self.node_aabb(nid);
-            if metric.min_raw_point_aabb(query, aabb) > raw_r {
-                continue;
-            }
-            let node = self.nodes[nid as usize];
-            if metric.max_raw_point_aabb(query, aabb) <= raw_r {
-                count += node.count as usize;
-                continue;
-            }
-            if node.is_leaf() {
-                for pos in node.left_or_begin as usize..node.right_or_end as usize {
-                    if metric.raw_distance(query, self.point_at_pos(pos)) <= raw_r {
-                        count += 1;
-                    }
-                }
-            } else {
-                stack.push(node.right_or_end);
-                stack.push(node.left_or_begin);
-            }
-        }
-        count
-    }
-
     /// Returns sorted caller point IDs inside the closed $d$-dimensional box `[low, high]`.
     pub fn query_box(&self, low: &[f64], high: &[f64]) -> Result<Vec<PointId>, TreeError> {
-        if low.len() != self.dim {
-            return Err(TreeError::DimensionMismatch {
-                expected: self.dim,
-                actual: low.len(),
-            });
-        }
-        if high.len() != self.dim {
-            return Err(TreeError::DimensionMismatch {
-                expected: self.dim,
-                actual: high.len(),
-            });
-        }
-        ensure_all_finite(low, "low")?;
-        ensure_all_finite(high, "high")?;
-        for j in 0..self.dim {
-            if low[j] > high[j] {
-                return Err(TreeError::InvalidParameter(err_msg!(
-                    "box lower bound exceeds upper bound",
-                    "box lower bound low[{j}]={} exceeds high[{j}]={}",
-                    low[j],
-                    high[j]
-                )));
-            }
-        }
+        validate_box(low, high, self.dim)?;
         if self.nodes.is_empty() {
             return Ok(Vec::new());
         }
 
         // Check root intersection and count axes where the root box is not yet contained.
-        let mut root_unc = 0usize;
-        for j in 0..self.dim {
-            if self.root_max[j] < low[j] || self.root_min[j] > high[j] {
-                return Ok(Vec::new());
-            }
-            if self.root_min[j] < low[j] || self.root_max[j] > high[j] {
-                root_unc += 1;
-            }
-        }
+        let Some(root_unc) = box_root_uncontained(&self.root_min, &self.root_max, low, high) else {
+            return Ok(Vec::new());
+        };
 
         let mut hits = Vec::new();
         let mut stack = vec![(0u32, root_unc)];
@@ -1272,9 +1129,7 @@ impl<M: Metric> KdTree<M> {
         queries: ArrayView2<'_, f64>,
         radius: Distance,
     ) -> Result<CsrGraph, TreeError> {
-        let (num_queries, q_dim) = queries.dim();
-        self.validate_query_dim(q_dim)?;
-        let q_coords = crate::types::borrow_array_view(queries)?;
+        let (q_coords, num_queries) = crate::types::query_rows(queries, self.dim)?;
         self.query_radius_slice(&q_coords, num_queries, radius)
     }
 
@@ -1284,10 +1139,8 @@ impl<M: Metric> KdTree<M> {
         queries: FlatMatrix<'_>,
         radius: Distance,
     ) -> Result<CsrGraph, TreeError> {
-        let (num_queries, q_dim) = queries.dim();
-        self.validate_query_dim(q_dim)?;
-        ensure_all_finite(queries.as_slice(), "points")?;
-        self.query_radius_slice(queries.as_slice(), num_queries, radius)
+        let (q_coords, num_queries) = flat_rows(queries, self.dim)?;
+        self.query_radius_slice(q_coords, num_queries, radius)
     }
 
     fn query_radius_slice(
@@ -1296,12 +1149,7 @@ impl<M: Metric> KdTree<M> {
         num_queries: usize,
         radius: Distance,
     ) -> Result<CsrGraph, TreeError> {
-        if radius.is_nan() || radius < 0.0 {
-            return Err(TreeError::InvalidParameter(err_msg!(
-                "radius must be non-negative and non-NaN",
-                "radius must be non-negative and non-NaN, got {radius}"
-            )));
-        }
+        ensure_radius!(radius);
         if num_queries == 0 || self.n_points == 0 {
             return Ok(CsrGraph::empty(num_queries));
         }
@@ -1317,17 +1165,12 @@ impl<M: Metric> KdTree<M> {
             raw_r * EXACT_PRUNE_TOL
         };
         let is_euc = matches!(metric.lp_kind(), Some(LpMetric::Euclidean));
-        let incremental = metric.advance_aabb_raw(0.0, 0.0, 0.0).is_some();
 
         Ok(build_csr_with_scratch(
             num_queries,
             || Vec::<(NodeId, Distance)>::with_capacity(64),
             |stack, qi, row_hits| {
                 let q = &q_coords[qi * dim..(qi + 1) * dim];
-                if !incremental {
-                    self.radius_fallback(metric, q, raw_r, row_hits);
-                    return;
-                }
                 let root_lb = metric.min_raw_point_aabb(q, root_aabb);
                 if root_lb > raw_r_tol {
                     return;
@@ -1407,36 +1250,6 @@ impl<M: Metric> KdTree<M> {
         }
     }
 
-    fn radius_fallback(
-        &self,
-        metric: &M,
-        query: &[f64],
-        raw_r: Distance,
-        hits: &mut Vec<(Distance, PointId)>,
-    ) {
-        let mut stack = vec![0u32];
-        while let Some(nid) = stack.pop() {
-            let aabb = self.node_aabb(nid);
-            if metric.min_raw_point_aabb(query, aabb) > raw_r {
-                continue;
-            }
-            let node = self.nodes[nid as usize];
-            if node.is_leaf() {
-                let begin = node.left_or_begin as usize;
-                let end = node.right_or_end as usize;
-                for (offset, &pid) in self.order[begin..end].iter().enumerate() {
-                    let raw_d = metric.raw_distance(query, self.point_at_pos(begin + offset));
-                    if raw_d <= raw_r {
-                        hits.push((metric.finalize_distance(raw_d), pid));
-                    }
-                }
-            } else {
-                stack.push(node.right_or_end);
-                stack.push(node.left_or_begin);
-            }
-        }
-    }
-
     /// Reorders the node arena in $O(n)$ time into the specified memory layout (`Dfs`, `Bfs`,
     /// or cache-oblivious `Veb`) without altering query results.
     pub fn compact(&mut self, layout: TreeLayout) {
@@ -1500,16 +1313,6 @@ impl<M: Metric> KdTree<M> {
             aabb_maxs: aux.aabb_maxs.clone(),
             points: self.points_in_caller_order(),
         }
-    }
-
-    fn validate_query_dim(&self, q_dim: usize) -> Result<(), TreeError> {
-        if q_dim != self.dim {
-            return Err(TreeError::DimensionMismatch {
-                expected: self.dim,
-                actual: q_dim,
-            });
-        }
-        Ok(())
     }
 }
 
