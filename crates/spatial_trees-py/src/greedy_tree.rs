@@ -1,15 +1,17 @@
 //! PyO3 bindings for [`spatial_trees_core::GreedyTree`] and greedy permutations.
 
+use std::sync::Arc;
+
 use numpy::{PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
 use spatial_trees_core::{
-    GreedyBuildOptions, GreedyMethod, GreedyMetric, GreedyTree, MetricTree, Precomputed,
-    TreeLayout, compute_greedy_permutation_with_options,
+    GreedyBuildOptions, GreedyMethod, GreedyMetric, GreedyTree, MetricTree, TreeLayout,
+    compute_greedy_permutation_with_options,
 };
 
 use crate::convert::{
-    CsrArrays, KnnArrays, csr_to_py, extract_square_matrix, knn_to_py, node_ids_to_i64, to_py_err,
-    to_pyarray2, widen_u32, widen_u32_slice, widen_usize,
+    detached, impl_py_tree, node_ids_to_i64, to_py_err, to_pyarray2, widen_u32, widen_u32_slice,
+    with_condensed_precomputed, with_square_precomputed,
 };
 
 type PermArrays<'py> = (
@@ -52,14 +54,18 @@ fn finish_greedy(py: Python<'_>, mut inner: GreedyTree, lay: TreeLayout) -> PyGr
     if lay != TreeLayout::Dfs {
         py.allow_threads(|| inner.compact(lay));
     }
-    PyGreedyTree { inner }
+    PyGreedyTree {
+        inner: Arc::new(inner),
+    }
 }
 
 /// Compiled Rust binary greedy tree exposed as `spatial_trees._core._GreedyTree`.
 #[pyclass(name = "_GreedyTree", module = "spatial_trees._core")]
 pub struct PyGreedyTree {
-    pub(crate) inner: GreedyTree,
+    pub(crate) inner: Arc<GreedyTree>,
 }
+
+impl_py_tree!(PyGreedyTree, num_nodes, @knn(query_knn), @radius, @verify);
 
 #[pymethods]
 impl PyGreedyTree {
@@ -79,9 +85,7 @@ impl PyGreedyTree {
         let gm = GreedyMetric::from_spec(metric, p).map_err(to_py_err)?;
         let (lay, opts) = parse_greedy_opts(layout, method, approx)?;
         let view = points.as_array();
-        let inner = py
-            .allow_threads(|| GreedyTree::build_with_options(view, gm, start, opts))
-            .map_err(to_py_err)?;
+        let inner = detached(py, || GreedyTree::build_with_options(view, gm, start, opts))?;
         Ok(finish_greedy(py, inner, lay))
     }
 
@@ -96,13 +100,9 @@ impl PyGreedyTree {
         approx: f64,
     ) -> PyResult<Self> {
         let (lay, opts) = parse_greedy_opts(layout, method, approx)?;
-        let (n, flat) = extract_square_matrix(matrix)?;
-        let inner = py
-            .allow_threads(|| {
-                let pre = Precomputed::from_square(n, &flat)?;
-                GreedyTree::from_precomputed_with_options(pre, start, opts)
-            })
-            .map_err(to_py_err)?;
+        let inner = with_square_precomputed(py, matrix, |pre| {
+            GreedyTree::from_precomputed_with_options(pre, start, opts)
+        })?;
         Ok(finish_greedy(py, inner, lay))
     }
 
@@ -118,34 +118,10 @@ impl PyGreedyTree {
         approx: f64,
     ) -> PyResult<Self> {
         let (lay, opts) = parse_greedy_opts(layout, method, approx)?;
-        let vals = condensed.as_slice()?.to_vec();
-        let inner = py
-            .allow_threads(|| {
-                let pre = Precomputed::from_condensed(n_points, vals)?;
-                GreedyTree::from_precomputed_with_options(pre, start, opts)
-            })
-            .map_err(to_py_err)?;
+        let inner = with_condensed_precomputed(py, n_points, condensed, |pre| {
+            GreedyTree::from_precomputed_with_options(pre, start, opts)
+        })?;
         Ok(finish_greedy(py, inner, lay))
-    }
-
-    #[getter]
-    fn n_points(&self) -> usize {
-        self.inner.num_points()
-    }
-
-    #[getter]
-    fn dim(&self) -> usize {
-        self.inner.dim()
-    }
-
-    #[getter]
-    fn n_nodes(&self) -> usize {
-        self.inner.num_nodes()
-    }
-
-    #[getter]
-    fn height(&self) -> u32 {
-        self.inner.height()
     }
 
     #[getter]
@@ -175,7 +151,7 @@ impl PyGreedyTree {
     #[pyo3(signature = (layout="veb"))]
     fn compact(&mut self, py: Python<'_>, layout: &str) -> PyResult<()> {
         let lay = TreeLayout::from_name(layout).map_err(to_py_err)?;
-        py.allow_threads(|| self.inner.compact(lay));
+        py.allow_threads(|| Arc::make_mut(&mut self.inner).compact(lay));
         Ok(())
     }
 
@@ -194,51 +170,6 @@ impl PyGreedyTree {
 
     fn net_at_radius<'py>(&self, py: Python<'py>, radius: f64) -> Bound<'py, PyArray1<i64>> {
         PyArray1::from_vec(py, widen_u32_slice(self.inner.net_at_radius(radius)))
-    }
-
-    #[pyo3(signature = (queries, k=1, eps=0.0))]
-    fn query_knn<'py>(
-        &self,
-        py: Python<'py>,
-        queries: PyReadonlyArray2<'py, f64>,
-        k: usize,
-        eps: f64,
-    ) -> PyResult<KnnArrays<'py>> {
-        let view = queries.as_array();
-        let res = py
-            .allow_threads(|| self.inner.query_knn(view, k, eps))
-            .map_err(to_py_err)?;
-        knn_to_py(py, res)
-    }
-
-    fn query_radius<'py>(
-        &self,
-        py: Python<'py>,
-        queries: PyReadonlyArray2<'py, f64>,
-        radius: f64,
-    ) -> PyResult<CsrArrays<'py>> {
-        let view = queries.as_array();
-        let csr = py
-            .allow_threads(|| self.inner.query_radius(view, radius))
-            .map_err(to_py_err)?;
-        Ok(csr_to_py(py, csr))
-    }
-
-    fn count_radius<'py>(
-        &self,
-        py: Python<'py>,
-        queries: PyReadonlyArray2<'py, f64>,
-        radius: f64,
-    ) -> PyResult<Bound<'py, PyArray1<i64>>> {
-        let view = queries.as_array();
-        let out = py
-            .allow_threads(|| self.inner.count_radius(view, radius).map(widen_usize))
-            .map_err(to_py_err)?;
-        Ok(PyArray1::from_vec(py, out))
-    }
-
-    fn verify_invariants(&self) -> PyResult<()> {
-        self.inner.verify_invariants().map_err(to_py_err)
     }
 
     fn structure<'py>(&self, py: Python<'py>) -> PyResult<GreedyStructureTuple<'py>> {
@@ -286,9 +217,9 @@ pub fn py_greedy_permutation<'py>(
     };
     opts.validate().map_err(to_py_err)?;
     let view = points.as_array();
-    let perm = py
-        .allow_threads(|| compute_greedy_permutation_with_options(view, gm, start, opts))
-        .map_err(to_py_err)?;
+    let perm = detached(py, || {
+        compute_greedy_permutation_with_options(view, gm, start, opts)
+    })?;
     Ok((
         PyArray1::from_vec(py, widen_u32(perm.order)),
         PyArray1::from_vec(py, node_ids_to_i64(&perm.predecessors)),

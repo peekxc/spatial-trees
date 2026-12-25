@@ -21,8 +21,8 @@ type PairPointsReturn<'py> = (Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i64
 
 enum WspdOwner {
     Split(Arc<SplitTree<LpMetric>>),
-    Greedy(GreedyTree),
-    Cover(CoverTree),
+    Greedy(Arc<GreedyTree>),
+    Cover(Arc<CoverTree>),
 }
 
 macro_rules! dispatch_owner {
@@ -32,8 +32,14 @@ macro_rules! dispatch_owner {
                 let $t = $t.as_ref();
                 $body
             }
-            WspdOwner::Greedy($t) => $body,
-            WspdOwner::Cover($t) => $body,
+            WspdOwner::Greedy($t) => {
+                let $t = $t.as_ref();
+                $body
+            }
+            WspdOwner::Cover($t) => {
+                let $t = $t.as_ref();
+                $body
+            }
         }
     };
 }
@@ -52,9 +58,9 @@ impl PyWspd {
         let owner = if let Ok(st) = tree.extract::<PyRef<'_, PySplitTree>>() {
             WspdOwner::Split(Arc::clone(&st.inner))
         } else if let Ok(gt) = tree.extract::<PyRef<'_, PyGreedyTree>>() {
-            WspdOwner::Greedy(gt.inner.clone())
+            WspdOwner::Greedy(Arc::clone(&gt.inner))
         } else if let Ok(ct) = tree.extract::<PyRef<'_, PyCoverTree>>() {
-            WspdOwner::Cover(ct.inner.clone())
+            WspdOwner::Cover(Arc::clone(&ct.inner))
         } else {
             return Err(PyTypeError::new_err(
                 "_Wspd requires a _SplitTree, _GreedyTree, or _CoverTree",

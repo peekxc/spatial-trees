@@ -4,17 +4,17 @@ use numpy::{PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use spatial_trees_core::{
-    CauchyKernel, CentroidSummary, ConstantScalarModel, ConstantVectorModel, DualKernelConfig,
-    DualKernelStats, DualKernelSum, GaussianKernel, GeneralMetric, InverseDistanceKernel,
-    InverseSquareKernel, KernelSum, LaplaceKernel, LinearScalarModel, LinearVectorModel,
-    LocalModel, LogarithmicKernel, Matern32Kernel, Precomputed, QuadTree, ScalarCauchyKernel,
-    TraversalOrder, TreeError, dual_tree_knn, dual_tree_mst, dual_tree_mutual_reachability_mst,
-    dual_tree_radius, evaluate_dual_kernel_sum, prim_mst_coords, prim_mst_precomputed,
+    CentroidSummary, ConstantScalarModel, ConstantVectorModel, DualKernelConfig, DualKernelStats,
+    DualKernelSum, GeneralMetric, KernelSum, LinearScalarModel, LinearVectorModel, LocalModel,
+    QuadTree, TraversalOrder, TreeError, dual_tree_knn, dual_tree_mst,
+    dual_tree_mutual_reachability_mst, dual_tree_radius, evaluate_dual_kernel_sum, prim_mst_coords,
+    prim_mst_precomputed,
 };
 
 use crate::convert::{
     ConfigTuple, DualKnnReturn, DualRadiusReturn, MstReturn, StatsTuple, build_config, csr_to_py,
-    extract_square_matrix, knn_to_py, mst_to_py, stats_to_tuple, to_py_err, vec2_to_pyarray,
+    detached, knn_to_py, mst_to_py, stats_to_tuple, to_py_err, vec2_to_pyarray,
+    with_condensed_precomputed, with_scalar_kernel, with_square_precomputed, with_vector_kernel,
 };
 use crate::covertree::PyCoverTree;
 use crate::greedy_tree::PyGreedyTree;
@@ -23,38 +23,22 @@ use crate::quadtree::PyQuadTree;
 use crate::split_tree::PySplitTree;
 
 macro_rules! dispatch_tree_pair {
-    ($q:expr, $r:expr, |$qt:ident, $rt:ident| $body:expr) => {{
-        if let (Ok(q), Ok(r)) = (
-            $q.extract::<PyRef<'_, PyKdTree>>(),
-            $r.extract::<PyRef<'_, PyKdTree>>(),
-        ) {
-            let ($qt, $rt) = (&q.inner, &r.inner);
+    ($q:expr, $r:expr, |$qt:ident, $rt:ident| $body:expr) => {
+        dispatch_tree_pair!(@arms $q, $r, |$qt, $rt| $body,
+            (PyKdTree, direct),
+            (PyQuadTree, direct),
+            (PyCoverTree, arc),
+            (PyGreedyTree, arc),
+            (PySplitTree, arc),
+        )
+    };
+    (@borrow direct, $x:ident) => { &$x.inner };
+    (@borrow arc, $x:ident) => { $x.inner.as_ref() };
+    (@arms $q:expr, $r:expr, |$qt:ident, $rt:ident| $body:expr, $(($ty:ty, $mode:ident)),+ $(,)?) => {{
+        $(if let (Ok(q), Ok(r)) = ($q.extract::<PyRef<'_, $ty>>(), $r.extract::<PyRef<'_, $ty>>()) {
+            let ($qt, $rt) = (dispatch_tree_pair!(@borrow $mode, q), dispatch_tree_pair!(@borrow $mode, r));
             $body
-        } else if let (Ok(q), Ok(r)) = (
-            $q.extract::<PyRef<'_, PyCoverTree>>(),
-            $r.extract::<PyRef<'_, PyCoverTree>>(),
-        ) {
-            let ($qt, $rt) = (&q.inner, &r.inner);
-            $body
-        } else if let (Ok(q), Ok(r)) = (
-            $q.extract::<PyRef<'_, PyQuadTree>>(),
-            $r.extract::<PyRef<'_, PyQuadTree>>(),
-        ) {
-            let ($qt, $rt) = (&q.inner, &r.inner);
-            $body
-        } else if let (Ok(q), Ok(r)) = (
-            $q.extract::<PyRef<'_, PyGreedyTree>>(),
-            $r.extract::<PyRef<'_, PyGreedyTree>>(),
-        ) {
-            let ($qt, $rt) = (&q.inner, &r.inner);
-            $body
-        } else if let (Ok(q), Ok(r)) = (
-            $q.extract::<PyRef<'_, PySplitTree>>(),
-            $r.extract::<PyRef<'_, PySplitTree>>(),
-        ) {
-            let ($qt, $rt) = (q.inner.as_ref(), r.inner.as_ref());
-            $body
-        } else {
+        } else)+ {
             return Err(PyTypeError::new_err(
                 "query_tree and ref_tree must be a matching pair of spatial trees",
             ));
@@ -63,23 +47,20 @@ macro_rules! dispatch_tree_pair {
 }
 
 macro_rules! dispatch_tree {
-    ($t:expr, |$tree:ident| $body:expr) => {{
-        if let Ok(t) = $t.extract::<PyRef<'_, PyKdTree>>() {
-            let $tree = &t.inner;
+    ($t:expr, |$tree:ident| $body:expr) => {
+        dispatch_tree!(@arms $t, |$tree| $body,
+            (PyKdTree, direct),
+            (PyQuadTree, direct),
+            (PyCoverTree, arc),
+            (PyGreedyTree, arc),
+            (PySplitTree, arc),
+        )
+    };
+    (@arms $t:expr, |$tree:ident| $body:expr, $(($ty:ty, $mode:ident)),+ $(,)?) => {{
+        $(if let Ok(t) = $t.extract::<PyRef<'_, $ty>>() {
+            let $tree = dispatch_tree_pair!(@borrow $mode, t);
             $body
-        } else if let Ok(t) = $t.extract::<PyRef<'_, PyCoverTree>>() {
-            let $tree = &t.inner;
-            $body
-        } else if let Ok(t) = $t.extract::<PyRef<'_, PyQuadTree>>() {
-            let $tree = &t.inner;
-            $body
-        } else if let Ok(t) = $t.extract::<PyRef<'_, PyGreedyTree>>() {
-            let $tree = &t.inner;
-            $body
-        } else if let Ok(t) = $t.extract::<PyRef<'_, PySplitTree>>() {
-            let $tree = t.inner.as_ref();
-            $body
-        } else {
+        } else)+ {
             return Err(PyTypeError::new_err("unsupported spatial tree type"));
         }
     }};
@@ -95,8 +76,7 @@ pub fn py_dual_tree_knn<'py>(
 ) -> PyResult<DualKnnReturn<'py>> {
     let cfg = build_config(config)?;
     let (res, stats) = dispatch_tree_pair!(query_tree, ref_tree, |qt, rt| {
-        py.allow_threads(|| dual_tree_knn(qt, rt, k, cfg))
-            .map_err(to_py_err)?
+        detached(py, || dual_tree_knn(qt, rt, k, cfg))?
     });
     let (idx_arr, dist_arr) = knn_to_py(py, res)?;
     Ok((idx_arr, dist_arr, stats_to_tuple(stats)))
@@ -112,8 +92,7 @@ pub fn py_dual_tree_radius<'py>(
 ) -> PyResult<DualRadiusReturn<'py>> {
     let cfg = build_config(config)?;
     let (csr, stats) = dispatch_tree_pair!(query_tree, ref_tree, |qt, rt| {
-        py.allow_threads(|| dual_tree_radius(qt, rt, radius, cfg))
-            .map_err(to_py_err)?
+        detached(py, || dual_tree_radius(qt, rt, radius, cfg))?
     });
     let (indptr, indices, data) = csr_to_py(py, csr);
     Ok((indptr, indices, data, stats_to_tuple(stats)))
@@ -126,10 +105,7 @@ pub fn py_dual_tree_mst<'py>(
     config: ConfigTuple,
 ) -> PyResult<MstReturn<'py>> {
     let cfg = build_config(config)?;
-    let res = dispatch_tree!(tree, |t| {
-        py.allow_threads(|| dual_tree_mst(t, cfg))
-            .map_err(to_py_err)?
-    });
+    let res = dispatch_tree!(tree, |t| detached(py, || dual_tree_mst(t, cfg))?);
     mst_to_py(py, res)
 }
 
@@ -143,8 +119,7 @@ pub fn py_dual_tree_mutual_reachability_mst<'py>(
     let cfg = build_config(config)?;
     let cores = core_distances.as_slice()?;
     let res = dispatch_tree!(tree, |t| {
-        py.allow_threads(|| dual_tree_mutual_reachability_mst(t, cores, cfg))
-            .map_err(to_py_err)?
+        detached(py, || dual_tree_mutual_reachability_mst(t, cores, cfg))?
     });
     mst_to_py(py, res)
 }
@@ -159,17 +134,15 @@ pub fn prim_coords_mst<'py>(
 ) -> PyResult<MstReturn<'py>> {
     let gm = GeneralMetric::from_spec(metric, p).map_err(to_py_err)?;
     let view = points.as_array();
-    let res = py
-        .allow_threads(|| {
-            if let Some(slice) = view.as_slice() {
-                gm.validate_points(slice, view.ncols())?;
-            } else {
-                let buf: Vec<f64> = view.iter().copied().collect();
-                gm.validate_points(&buf, view.ncols())?;
-            }
-            prim_mst_coords(view, &gm)
-        })
-        .map_err(to_py_err)?;
+    let res = detached(py, || {
+        if let Some(slice) = view.as_slice() {
+            gm.validate_points(slice, view.ncols())?;
+        } else {
+            let buf: Vec<f64> = view.iter().copied().collect();
+            gm.validate_points(&buf, view.ncols())?;
+        }
+        prim_mst_coords(view, &gm)
+    })?;
     mst_to_py(py, res)
 }
 
@@ -178,13 +151,7 @@ pub fn prim_square_mst<'py>(
     py: Python<'py>,
     matrix: PyReadonlyArray2<'py, f64>,
 ) -> PyResult<MstReturn<'py>> {
-    let (n, flat) = extract_square_matrix(matrix)?;
-    let res = py
-        .allow_threads(|| {
-            let pre = Precomputed::from_square(n, &flat)?;
-            Ok(prim_mst_precomputed(&pre))
-        })
-        .map_err(to_py_err)?;
+    let res = with_square_precomputed(py, matrix, |pre| Ok(prim_mst_precomputed(&pre)))?;
     mst_to_py(py, res)
 }
 
@@ -194,13 +161,9 @@ pub fn prim_condensed_mst<'py>(
     n_points: usize,
     condensed: PyReadonlyArray1<'py, f64>,
 ) -> PyResult<MstReturn<'py>> {
-    let vals = condensed.as_slice()?.to_vec();
-    let res = py
-        .allow_threads(|| {
-            let pre = Precomputed::from_condensed(n_points, vals)?;
-            Ok(prim_mst_precomputed(&pre))
-        })
-        .map_err(to_py_err)?;
+    let res = with_condensed_precomputed(py, n_points, condensed, |pre| {
+        Ok(prim_mst_precomputed(&pre))
+    })?;
     mst_to_py(py, res)
 }
 
@@ -261,104 +224,6 @@ where
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn dispatch_dual_vector_kernel(
-    q_tree: &QuadTree,
-    r_tree: &QuadTree,
-    sources: &[f64],
-    kernel: &str,
-    order: u8,
-    param: f64,
-    cfg: DualKernelConfig,
-) -> Result<(Vec<[f64; 2]>, DualKernelStats), TreeError> {
-    match kernel {
-        "inverse_square" => eval_dual_order::<_, ConstantVectorModel, LinearVectorModel>(
-            q_tree,
-            r_tree,
-            sources,
-            &InverseSquareKernel::new(param),
-            order,
-            cfg,
-        ),
-        "inverse_distance" => eval_dual_order::<_, ConstantVectorModel, LinearVectorModel>(
-            q_tree,
-            r_tree,
-            sources,
-            &InverseDistanceKernel::new(param),
-            order,
-            cfg,
-        ),
-        "cauchy" => eval_dual_order::<_, ConstantVectorModel, LinearVectorModel>(
-            q_tree,
-            r_tree,
-            sources,
-            &CauchyKernel::new(param),
-            order,
-            cfg,
-        ),
-        _ => Err(TreeError::InvalidParameter(format!(
-            "unsupported dual-tree vector kernel/order pair ({kernel:?}, {order})"
-        ))),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn dispatch_dual_scalar_kernel(
-    q_tree: &QuadTree,
-    r_tree: &QuadTree,
-    sources: &[f64],
-    kernel: &str,
-    order: u8,
-    param: f64,
-    cfg: DualKernelConfig,
-) -> Result<(Vec<f64>, DualKernelStats), TreeError> {
-    match kernel {
-        "gaussian" => eval_dual_order::<_, ConstantScalarModel, LinearScalarModel>(
-            q_tree,
-            r_tree,
-            sources,
-            &GaussianKernel::new(param),
-            order,
-            cfg,
-        ),
-        "logarithmic" => eval_dual_order::<_, ConstantScalarModel, LinearScalarModel>(
-            q_tree,
-            r_tree,
-            sources,
-            &LogarithmicKernel::new(param),
-            order,
-            cfg,
-        ),
-        "laplace" => eval_dual_order::<_, ConstantScalarModel, LinearScalarModel>(
-            q_tree,
-            r_tree,
-            sources,
-            &LaplaceKernel::new(param),
-            order,
-            cfg,
-        ),
-        "scalar_cauchy" => eval_dual_order::<_, ConstantScalarModel, LinearScalarModel>(
-            q_tree,
-            r_tree,
-            sources,
-            &ScalarCauchyKernel::new(param),
-            order,
-            cfg,
-        ),
-        "matern32" => eval_dual_order::<_, ConstantScalarModel, LinearScalarModel>(
-            q_tree,
-            r_tree,
-            sources,
-            &Matern32Kernel::new(param),
-            order,
-            cfg,
-        ),
-        _ => Err(TreeError::InvalidParameter(format!(
-            "unsupported dual-tree scalar kernel/order pair ({kernel:?}, {order})"
-        ))),
-    }
-}
-
 #[pyfunction]
 pub fn dual_quadtree_kernel_sum_vector<'py>(
     py: Python<'py>,
@@ -370,20 +235,22 @@ pub fn dual_quadtree_kernel_sum_vector<'py>(
 ) -> PyResult<DualKernelVecReturn<'py>> {
     let (kernel_name, order, theta, param) = kernel_cfg;
     let cfg = build_dual_kernel_config(theta, trav_cfg)?;
-    let s_vals = sources.as_slice()?.to_vec();
-    let (vecs, stats) = py
-        .allow_threads(|| {
-            dispatch_dual_vector_kernel(
+    let s_vals = sources.as_slice()?;
+    let (vecs, stats) = detached(py, || {
+        with_vector_kernel!(
+            kernel_name.as_str(),
+            param,
+            |k| eval_dual_order::<_, ConstantVectorModel, LinearVectorModel>(
                 &query_tree.inner,
                 &ref_tree.inner,
-                &s_vals,
-                &kernel_name,
+                s_vals,
+                &k,
                 order,
-                param,
                 cfg,
-            )
-        })
-        .map_err(to_py_err)?;
+            ),
+            format!("unsupported dual-tree vector kernel/order pair ({kernel_name:?}, {order})")
+        )
+    })?;
     Ok((
         vec2_to_pyarray(py, vecs)?,
         dual_kernel_stats_to_tuple(stats),
@@ -401,20 +268,22 @@ pub fn dual_quadtree_kernel_sum_scalar<'py>(
 ) -> PyResult<DualKernelScalarReturn<'py>> {
     let (kernel_name, order, theta, param) = kernel_cfg;
     let cfg = build_dual_kernel_config(theta, trav_cfg)?;
-    let s_vals = sources.as_slice()?.to_vec();
-    let (vals, stats) = py
-        .allow_threads(|| {
-            dispatch_dual_scalar_kernel(
+    let s_vals = sources.as_slice()?;
+    let (vals, stats) = detached(py, || {
+        with_scalar_kernel!(
+            kernel_name.as_str(),
+            param,
+            |k| eval_dual_order::<_, ConstantScalarModel, LinearScalarModel>(
                 &query_tree.inner,
                 &ref_tree.inner,
-                &s_vals,
-                &kernel_name,
+                s_vals,
+                &k,
                 order,
-                param,
                 cfg,
-            )
-        })
-        .map_err(to_py_err)?;
+            ),
+            format!("unsupported dual-tree scalar kernel/order pair ({kernel_name:?}, {order})")
+        )
+    })?;
     Ok((
         PyArray1::from_vec(py, vals),
         dual_kernel_stats_to_tuple(stats),

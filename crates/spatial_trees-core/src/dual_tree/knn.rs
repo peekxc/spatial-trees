@@ -42,7 +42,18 @@ pub fn dual_tree_knn<T: MetricTree>(
         return Ok(res);
     }
 
-    let mut rule = AllKnnRule::new_full(q_tree, r_tree, k_eff, config);
+    let mut rule = AllKnnRule::new(
+        q_tree,
+        r_tree,
+        k_eff,
+        config,
+        !config.exclude_self || std::ptr::eq(q_tree, r_tree),
+        q_tree.root(),
+        m,
+        q_tree.num_nodes(),
+        None,
+        None,
+    );
     let stats = traverse_dual(q_tree, r_tree, &mut rule, config);
     Ok((rule.finish(), stats))
 }
@@ -105,7 +116,7 @@ fn dual_tree_knn_parallel<T: MetricTree>(
     let chunk_results: Vec<(NodeId, KnnBuffers, TraversalStats)> = chunk_specs
         .into_par_iter()
         .map(|(q_sub, sub_m, sub_nodes)| {
-            let mut rule = AllKnnRule::new_subtree(
+            let mut rule = AllKnnRule::new(
                 q_tree,
                 r_tree,
                 k_eff,
@@ -114,8 +125,8 @@ fn dual_tree_knn_parallel<T: MetricTree>(
                 q_sub,
                 sub_m,
                 sub_nodes,
-                &pt_to_local,
-                &node_to_local,
+                Some(&pt_to_local),
+                Some(&node_to_local),
             );
             let stats = traverse_dual_from(q_tree, r_tree, q_sub, r_root, &mut rule, config);
             (q_sub, rule.buffers, stats)
@@ -308,44 +319,18 @@ struct AllKnnRule<'a, T: MetricTree> {
 }
 
 impl<'a, T: MetricTree> AllKnnRule<'a, T> {
-    fn new_full(q_tree: &'a T, r_tree: &'a T, k: usize, config: TraversalConfig) -> Self {
-        let m = q_tree.num_points();
-        let n_nodes = q_tree.num_nodes();
-        let use_b2 = !config.exclude_self || std::ptr::eq(q_tree, r_tree);
-        Self {
-            q_tree,
-            r_tree,
-            eps_factor: 1.0 + config.eps,
-            exclude_self: config.exclude_self,
-            use_b2,
-            stop_root: q_tree.root(),
-            pt_map: None,
-            node_map: None,
-            buffers: KnnBuffers::new(m, k),
-            point_bounds: vec![f64::INFINITY; m],
-            node_bounds: vec![f64::INFINITY; n_nodes],
-            node_min_bounds: if use_b2 {
-                vec![f64::INFINITY; n_nodes]
-            } else {
-                Vec::new()
-            },
-            children_buf: Vec::with_capacity(8),
-        }
-    }
-
-    #[cfg(feature = "parallel")]
     #[allow(clippy::too_many_arguments)]
-    fn new_subtree(
+    fn new(
         q_tree: &'a T,
         r_tree: &'a T,
         k: usize,
         config: TraversalConfig,
         use_b2: bool,
         stop_root: NodeId,
-        sub_m: usize,
-        sub_nodes: usize,
-        pt_map: &'a [u32],
-        node_map: &'a [u32],
+        num_rows: usize,
+        num_nodes: usize,
+        pt_map: Option<&'a [u32]>,
+        node_map: Option<&'a [u32]>,
     ) -> Self {
         Self {
             q_tree,
@@ -354,13 +339,13 @@ impl<'a, T: MetricTree> AllKnnRule<'a, T> {
             exclude_self: config.exclude_self,
             use_b2,
             stop_root,
-            pt_map: Some(pt_map),
-            node_map: Some(node_map),
-            buffers: KnnBuffers::new(sub_m, k),
-            point_bounds: vec![f64::INFINITY; sub_m],
-            node_bounds: vec![f64::INFINITY; sub_nodes],
+            pt_map,
+            node_map,
+            buffers: KnnBuffers::new(num_rows, k),
+            point_bounds: vec![f64::INFINITY; num_rows],
+            node_bounds: vec![f64::INFINITY; num_nodes],
             node_min_bounds: if use_b2 {
-                vec![f64::INFINITY; sub_nodes]
+                vec![f64::INFINITY; num_nodes]
             } else {
                 Vec::new()
             },
@@ -485,19 +470,6 @@ impl<'a, T: MetricTree> AllKnnRule<'a, T> {
 }
 
 impl<T: MetricTree> DualTreeRule for AllKnnRule<'_, T> {
-    #[inline]
-    fn base_case(&mut self, q_pt: PointId, r_pt: PointId) -> Distance {
-        if self.exclude_self && q_pt == r_pt {
-            return f64::INFINITY;
-        }
-        let d = self.q_tree.point_distance(q_pt, self.r_tree, r_pt);
-        let row = self.pt_slot(q_pt);
-        if let Some(new_bound) = self.buffers.push(row, d, r_pt) {
-            self.point_bounds[row] = new_bound;
-        }
-        d
-    }
-
     fn eval_leaf_pair(&mut self, q_node: NodeId, r_node: NodeId) -> u64 {
         let q_pts = self.q_tree.point_slice(q_node);
         let r_pts = self.r_tree.point_slice(r_node);

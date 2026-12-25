@@ -247,16 +247,7 @@ impl Wspd {
                 pairs.push([lo, hi]);
                 continue;
             }
-            let expand_u = if u_leaf {
-                false
-            } else if v_leaf {
-                true
-            } else {
-                let mu = tree.split_measure(u);
-                let mv = tree.split_measure(v);
-                mu > mv || (mu == mv && tree.num_descendants(u) >= tree.num_descendants(v))
-            };
-            if expand_u {
+            if expand_first(tree, u, v, u_leaf, v_leaf) {
                 children_u.clear();
                 tree.children(u, &mut children_u);
                 for &c in children_u.iter().rev() {
@@ -403,29 +394,11 @@ impl Wspd {
         for &leaf in &self.duplicate_leaves {
             let pts = tree.point_slice(leaf);
             if pts.len() >= 2 {
-                let mut smallest = [pts[0], pts[1]];
-                let mut a = PointId::MAX;
-                let mut b = PointId::MAX;
-                for &id in pts {
-                    if id < a {
-                        b = a;
-                        a = id;
-                    } else if id < b {
-                        b = id;
-                    }
-                }
-                smallest[0] = a;
-                smallest[1] = b;
-                let cand = (smallest, 0.0);
+                let cand = (two_smallest(pts), 0.0);
                 best = Some(match best {
                     None => cand,
-                    Some(prev) => {
-                        if cand.0 < prev.0 {
-                            cand
-                        } else {
-                            prev
-                        }
-                    }
+                    Some(prev) if cand.0 < prev.0 => cand,
+                    Some(prev) => prev,
                 });
             }
         }
@@ -516,17 +489,8 @@ impl Wspd {
                 }
                 continue;
             }
-            let expand_u = if u_leaf {
-                false
-            } else if v_leaf {
-                true
-            } else {
-                let mu = tree.split_measure(u);
-                let mv = tree.split_measure(v);
-                mu > mv || (mu == mv && tree.num_descendants(u) >= tree.num_descendants(v))
-            };
             children_buf.clear();
-            if expand_u {
+            if expand_first(tree, u, v, u_leaf, v_leaf) {
                 tree.children(u, &mut children_buf);
                 for &c in &children_buf {
                     let lb = tree.min_distance(c, tree, v);
@@ -563,16 +527,7 @@ impl Wspd {
         }
         let mut raw: Vec<(Distance, PointId, PointId)> =
             Vec::with_capacity(self.pairs.len() + self.n_points);
-        for &leaf in &self.duplicate_leaves {
-            let pts = tree.point_slice(leaf);
-            if pts.len() >= 2 {
-                let hub = pts[0];
-                for &p in &pts[1..] {
-                    let [lo, hi] = ordered_pair(hub, p);
-                    raw.push((0.0, lo, hi));
-                }
-            }
-        }
+        push_duplicate_star_edges(tree, &self.duplicate_leaves, &mut raw);
         for &[u, v] in &self.pairs {
             let (pu, pv, d) = tree.representative_distance(u, v);
             let [lo, hi] = ordered_pair(pu, pv);
@@ -684,16 +639,7 @@ impl Wspd {
         for &leaf in &self.duplicate_leaves {
             let pts = tree.point_slice(leaf);
             if pts.len() >= 2 {
-                let mut min1 = PointId::MAX;
-                let mut min2 = PointId::MAX;
-                for &p in pts {
-                    if p < min1 {
-                        min2 = min1;
-                        min1 = p;
-                    } else if p < min2 {
-                        min2 = p;
-                    }
-                }
+                let [min1, min2] = two_smallest(pts);
                 for &p in pts {
                     best_dist[p as usize] = 0.0;
                     best_id[p as usize] = if p == min1 { min2 } else { min1 };
@@ -809,26 +755,14 @@ impl Wspd {
 
         let mut cand_edges: Vec<(Distance, PointId, PointId)> =
             Vec::with_capacity(self.pairs.len() + self.n_points);
-        let mut base_cases = 0u64;
-        let mut node_scores = 0u64;
-        let mut prunes = 0u64;
-
-        for &leaf in &self.duplicate_leaves {
-            let pts = tree.point_slice(leaf);
-            if pts.len() >= 2 {
-                let hub = pts[0];
-                for &p in &pts[1..] {
-                    let [lo, hi] = ordered_pair(hub, p);
-                    cand_edges.push((0.0, lo, hi));
-                }
-            }
-        }
+        let mut stats = TraversalStats::one_round();
+        push_duplicate_star_edges(tree, &self.duplicate_leaves, &mut cand_edges);
 
         match method {
             MstMethod::Approx => {
                 for &[u, v] in &self.pairs {
                     let (pu, pv, d) = tree.representative_distance(u, v);
-                    base_cases += 1;
+                    stats.base_cases += 1;
                     let [lo, hi] = ordered_pair(pu, pv);
                     cand_edges.push((d, lo, hi));
                 }
@@ -837,11 +771,8 @@ impl Wspd {
                 let mut heap: BinaryHeap<PairHeapItem> = BinaryHeap::with_capacity(64);
                 let mut child_buf: Vec<NodeId> = Vec::with_capacity(8);
                 for &[u, v] in &self.pairs {
-                    let (d, pair, bc, ns, pr) =
-                        bichromatic_closest_pair(tree, u, v, &mut heap, &mut child_buf);
-                    base_cases += bc;
-                    node_scores += ns;
-                    prunes += pr;
+                    let (d, pair) =
+                        bichromatic_closest_pair(tree, u, v, &mut heap, &mut child_buf, &mut stats);
                     cand_edges.push((d, pair[0], pair[1]));
                 }
             }
@@ -869,12 +800,7 @@ impl Wspd {
         Ok(MstResult {
             edges,
             weights,
-            stats: TraversalStats {
-                base_cases,
-                node_scores,
-                prunes,
-                rounds: 1,
-            },
+            stats,
         })
     }
 }
@@ -886,30 +812,30 @@ fn bichromatic_closest_pair<T: WspdTree>(
     v: NodeId,
     heap: &mut BinaryHeap<PairHeapItem>,
     child_buf: &mut Vec<NodeId>,
-) -> (Distance, [PointId; 2], u64, u64, u64) {
+    stats: &mut TraversalStats,
+) -> (Distance, [PointId; 2]) {
     let rep_u = tree.representative(u);
     let rep_v = tree.representative(v);
     let mut best_dist = tree.point_distance(rep_u, tree, rep_v);
     let mut best_pair = ordered_pair(rep_u, rep_v);
-    let mut base_cases = 1u64;
-    let mut node_scores = 0u64;
-    let mut prunes = 0u64;
+    stats.base_cases += 1;
 
     if tree.num_descendants(u) == 1 && tree.num_descendants(v) == 1 {
-        return (best_dist, best_pair, base_cases, node_scores, prunes);
+        return (best_dist, best_pair);
     }
 
     heap.clear();
     let root_lb = tree.min_distance(u, tree, v);
-    node_scores += 1;
+    stats.node_scores += 1;
     if root_lb > best_dist {
-        return (best_dist, best_pair, base_cases, node_scores, prunes + 1);
+        stats.prunes += 1;
+        return (best_dist, best_pair);
     }
     heap.push(PairHeapItem::node_pair(root_lb, u, v));
 
     while let Some(item) = heap.pop() {
         if item.dist > best_dist {
-            prunes += 1 + heap.len() as u64;
+            stats.prunes += 1 + heap.len() as u64;
             break;
         }
         let (a, b) = (item.a, item.b);
@@ -919,7 +845,7 @@ fn bichromatic_closest_pair<T: WspdTree>(
             for &p in tree.point_slice(a) {
                 for &q in tree.point_slice(b) {
                     let d = tree.point_distance(p, tree, q);
-                    base_cases += 1;
+                    stats.base_cases += 1;
                     let pair = ordered_pair(p, q);
                     if d < best_dist || (d.to_bits() == best_dist.to_bits() && pair < best_pair) {
                         best_dist = d;
@@ -929,42 +855,77 @@ fn bichromatic_closest_pair<T: WspdTree>(
             }
             continue;
         }
-        let expand_a = if a_leaf {
-            false
-        } else if b_leaf {
-            true
-        } else {
-            let ma = tree.split_measure(a);
-            let mb = tree.split_measure(b);
-            ma > mb || (ma == mb && tree.num_descendants(a) >= tree.num_descendants(b))
-        };
         child_buf.clear();
-        if expand_a {
+        if expand_first(tree, a, b, a_leaf, b_leaf) {
             tree.children(a, child_buf);
             for &c in child_buf.iter() {
                 let lb = tree.min_distance(c, tree, b);
-                node_scores += 1;
+                stats.node_scores += 1;
                 if lb <= best_dist {
                     heap.push(PairHeapItem::node_pair(lb, c, b));
                 } else {
-                    prunes += 1;
+                    stats.prunes += 1;
                 }
             }
         } else {
             tree.children(b, child_buf);
             for &c in child_buf.iter() {
                 let lb = tree.min_distance(a, tree, c);
-                node_scores += 1;
+                stats.node_scores += 1;
                 if lb <= best_dist {
                     heap.push(PairHeapItem::node_pair(lb, a, c));
                 } else {
-                    prunes += 1;
+                    stats.prunes += 1;
                 }
             }
         }
     }
 
-    (best_dist, best_pair, base_cases, node_scores, prunes)
+    (best_dist, best_pair)
+}
+
+#[inline]
+fn expand_first<T: WspdTree>(tree: &T, u: NodeId, v: NodeId, u_leaf: bool, v_leaf: bool) -> bool {
+    if u_leaf {
+        false
+    } else if v_leaf {
+        true
+    } else {
+        let mu = tree.split_measure(u);
+        let mv = tree.split_measure(v);
+        mu > mv || (mu == mv && tree.num_descendants(u) >= tree.num_descendants(v))
+    }
+}
+
+#[inline]
+fn two_smallest(pts: &[PointId]) -> [PointId; 2] {
+    let (mut a, mut b) = (PointId::MAX, PointId::MAX);
+    for &id in pts {
+        if id < a {
+            b = a;
+            a = id;
+        } else if id < b {
+            b = id;
+        }
+    }
+    [a, b]
+}
+
+fn push_duplicate_star_edges<T: WspdTree>(
+    tree: &T,
+    duplicate_leaves: &[NodeId],
+    out: &mut Vec<(Distance, PointId, PointId)>,
+) {
+    for &leaf in duplicate_leaves {
+        let pts = tree.point_slice(leaf);
+        if pts.len() >= 2 {
+            let hub = pts[0];
+            for &p in &pts[1..] {
+                let [lo, hi] = ordered_pair(hub, p);
+                out.push((0.0, lo, hi));
+            }
+        }
+    }
 }
 
 #[inline]

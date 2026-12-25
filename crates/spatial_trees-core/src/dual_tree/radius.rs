@@ -113,64 +113,18 @@ fn dual_tree_radius_parallel<T: MetricTree>(
     let mut global_counts = vec![0u32; m];
     let mut total_nnz = 0usize;
     let mut total_stats = TraversalStats::default();
-    for (q_sub, counts, _, stats) in &chunk_results {
-        for (&pid, &c) in q_tree.point_slice(*q_sub).iter().zip(counts.iter()) {
+    let mut all_chunks = Vec::new();
+    for (q_sub, counts, chunks, stats) in chunk_results {
+        for (&pid, &c) in q_tree.point_slice(q_sub).iter().zip(counts.iter()) {
             global_counts[pid as usize] = c;
             total_nnz += c as usize;
         }
-        total_stats.accumulate(*stats);
+        all_chunks.extend(chunks);
+        total_stats.accumulate(stats);
     }
     total_stats.rounds = 1;
-
-    let mut indptr = Vec::with_capacity(m + 1);
-    let mut running = 0usize;
-    for &c in &global_counts {
-        indptr.push(running);
-        running += c as usize;
-    }
-    indptr.push(running);
-    drop(global_counts);
-
-    let mut cursor = indptr[..m].to_vec();
-    let mut indices = vec![0 as PointId; total_nnz];
-    let mut data = vec![0.0_f64; total_nnz];
-    for (q_sub, _, edge_chunks, _) in chunk_results {
-        let q_pts = q_tree.point_slice(q_sub);
-        for chunk in edge_chunks {
-            for (local_slot, r_pt, dist) in chunk {
-                let pid = q_pts[local_slot as usize] as usize;
-                let pos = cursor[pid];
-                cursor[pid] = pos + 1;
-                indices[pos] = r_pt;
-                data[pos] = dist;
-            }
-        }
-    }
-    drop(cursor);
-
-    let mut row_buf: Vec<(Distance, PointId)> = Vec::new();
-    for r in 0..m {
-        let lo = indptr[r];
-        let hi = indptr[r + 1];
-        if hi - lo <= 1 {
-            continue;
-        }
-        row_buf.clear();
-        for pos in lo..hi {
-            row_buf.push((data[pos], indices[pos]));
-        }
-        row_buf.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-        for (offset, &(dist, id)) in row_buf.iter().enumerate() {
-            data[lo + offset] = dist;
-            indices[lo + offset] = id;
-        }
-    }
     Some((
-        CsrGraph {
-            indptr,
-            indices,
-            data,
-        },
+        finish_radius_chunks(global_counts, all_chunks, total_nnz),
         total_stats,
     ))
 }
@@ -197,7 +151,7 @@ impl<T: MetricTree> RadiusGraphRule<'_, T> {
     }
 
     #[inline]
-    fn push_hit(&mut self, slot: u32, r_pt: PointId, dist: Distance) {
+    fn push_hit(&mut self, slot: u32, q_pt: PointId, r_pt: PointId, dist: Distance) {
         self.row_counts[slot as usize] += 1;
         self.total_edges += 1;
         let need_new = self
@@ -208,7 +162,7 @@ impl<T: MetricTree> RadiusGraphRule<'_, T> {
             self.edge_chunks.push(Vec::with_capacity(EDGE_CHUNK_CAP));
         }
         if let Some(chunk) = self.edge_chunks.last_mut() {
-            chunk.push((slot, r_pt, dist));
+            chunk.push((q_pt, r_pt, dist));
         }
     }
 
@@ -272,20 +226,6 @@ fn finish_radius_chunks(
 }
 
 impl<T: MetricTree> DualTreeRule for RadiusGraphRule<'_, T> {
-    #[inline]
-    fn base_case(&mut self, q_pt: PointId, r_pt: PointId) -> Distance {
-        if self.exclude_self && q_pt == r_pt {
-            return f64::INFINITY;
-        }
-        let raw_d = self.q_tree.raw_point_distance(q_pt, self.r_tree, r_pt);
-        if raw_d <= self.raw_radius {
-            let slot = self.pt_slot(q_pt);
-            let d = self.q_tree.finalize_distance(raw_d);
-            self.push_hit(slot, r_pt, d);
-        }
-        raw_d
-    }
-
     fn eval_leaf_pair(&mut self, q_node: NodeId, r_node: NodeId) -> u64 {
         let q_pts = self.q_tree.point_slice(q_node);
         let r_pts = self.r_tree.point_slice(r_node);
@@ -308,7 +248,7 @@ impl<T: MetricTree> DualTreeRule for RadiusGraphRule<'_, T> {
                 );
                 if raw_d <= raw_r {
                     let d = self.q_tree.finalize_distance(raw_d);
-                    self.push_hit(slot, rp, d);
+                    self.push_hit(slot, qp, rp, d);
                 }
                 count += 1;
             }
@@ -345,7 +285,7 @@ impl<T: MetricTree> DualTreeRule for RadiusGraphRule<'_, T> {
                     continue;
                 }
                 let d = self.q_tree.point_distance(qp, self.r_tree, rp);
-                self.push_hit(slot, rp, d);
+                self.push_hit(slot, qp, rp, d);
                 count += 1;
             }
         }

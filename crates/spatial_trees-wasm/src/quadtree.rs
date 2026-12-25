@@ -18,8 +18,7 @@ use crate::common::ids_to_i32;
 #[cfg(any(feature = "kernels", feature = "inspect"))]
 use crate::common::wasm_vec_getters;
 use crate::common::{
-    WasmKnnResult, WasmRadiusGraph, flat_2d, impl_tree_mst, to_js_err, usize_to_u32, wrap_csr,
-    wrap_knn,
+    WasmKnnResult, flat_2d, impl_tree_meta, impl_tree_mst, impl_tree_queries, to_js_err, wrap_knn,
 };
 
 /// Hierarchical planar Barnes-Hut kernel summation result.
@@ -180,6 +179,8 @@ pub struct QuadTree {
     inner: CoreQuadTree,
 }
 
+impl_tree_meta!(QuadTree, num_nodes);
+impl_tree_queries!(@radius QuadTree);
 impl_tree_mst!(QuadTree);
 
 #[wasm_bindgen]
@@ -202,21 +203,6 @@ impl QuadTree {
         Ok(Self { inner })
     }
 
-    #[wasm_bindgen(getter)]
-    pub fn n_points(&self) -> usize {
-        self.inner.num_points()
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn n_nodes(&self) -> usize {
-        self.inner.num_nodes()
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn height(&self) -> u32 {
-        self.inner.height()
-    }
-
     pub fn query_box(
         &self,
         min_x: f64,
@@ -234,24 +220,6 @@ impl QuadTree {
         Ok(wrap_knn(
             self.inner.query_knn_flat(mat, k).map_err(to_js_err)?,
         ))
-    }
-
-    pub fn query_radius(&self, queries: &[f64], radius: f64) -> Result<WasmRadiusGraph, JsError> {
-        let mat = flat_2d(queries, 2)?;
-        Ok(wrap_csr(
-            self.inner
-                .query_radius_flat(mat, radius)
-                .map_err(to_js_err)?,
-        ))
-    }
-
-    pub fn count_radius(&self, queries: &[f64], radius: f64) -> Result<Vec<u32>, JsError> {
-        let mat = flat_2d(queries, 2)?;
-        let counts = self
-            .inner
-            .count_radius_flat(mat, radius)
-            .map_err(to_js_err)?;
-        Ok(usize_to_u32(counts))
     }
 
     /// Evaluates a built-in Barnes-Hut kernel (`inverse_square`, `inverse_distance`, `cauchy`,

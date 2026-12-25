@@ -23,7 +23,7 @@ use crate::dual_tree::{
 };
 use crate::quadtree::{QuadNode, QuadTree};
 use crate::tree::MetricTree;
-use crate::types::{Distance, NodeId, PointId, TreeError, err_msg};
+use crate::types::{Distance, NodeId, TreeError, err_msg};
 
 /// Target-cell local Taylor model accumulated during dual-tree traversal and shifted top-down.
 pub trait LocalModel: Clone + Default + Send + Sync {
@@ -286,17 +286,21 @@ impl DualKernelSum<CentroidSummary, LinearVectorModel> for CauchyKernel {
     }
 }
 
+#[inline]
+fn radial_scalar_linear(rx: f64, ry: f64, val: f64, coeff: f64) -> LinearScalarModel {
+    LinearScalarModel {
+        val,
+        grad: [coeff * rx, coeff * ry],
+    }
+}
+
 impl DualKernelSum<CentroidSummary, LinearScalarModel> for GaussianKernel {
     #[inline]
     fn cell_to_cell(&self, target_center: [f64; 2], s: &CentroidSummary) -> LinearScalarModel {
         let rx = target_center[0] - s.centroid[0];
         let ry = target_center[1] - s.centroid[1];
         let val = s.weight * (-(rx * rx + ry * ry) * self.half_inv_h2).exp();
-        let coeff = -self.inv_h2 * val;
-        LinearScalarModel {
-            val,
-            grad: [coeff * rx, coeff * ry],
-        }
+        radial_scalar_linear(rx, ry, val, -self.inv_h2 * val)
     }
 }
 
@@ -309,11 +313,7 @@ impl DualKernelSum<CentroidSummary, LinearScalarModel> for LogarithmicKernel {
         if r2 <= 0.0 {
             return LinearScalarModel::default();
         }
-        let coeff = -s.weight / r2;
-        LinearScalarModel {
-            val: -0.5 * s.weight * r2.ln(),
-            grad: [coeff * rx, coeff * ry],
-        }
+        radial_scalar_linear(rx, ry, -0.5 * s.weight * r2.ln(), -s.weight / r2)
     }
 }
 
@@ -324,18 +324,11 @@ impl DualKernelSum<CentroidSummary, LinearScalarModel> for LaplaceKernel {
         let ry = target_center[1] - s.centroid[1];
         let r2 = rx * rx + ry * ry;
         if r2 <= 0.0 {
-            return LinearScalarModel {
-                val: s.weight,
-                grad: [0.0, 0.0],
-            };
+            return radial_scalar_linear(0.0, 0.0, s.weight, 0.0);
         }
         let r = r2.sqrt();
         let val = s.weight * (-r * self.inv_h).exp();
-        let coeff = -self.inv_h * val / r;
-        LinearScalarModel {
-            val,
-            grad: [coeff * rx, coeff * ry],
-        }
+        radial_scalar_linear(rx, ry, val, -self.inv_h * val / r)
     }
 }
 
@@ -347,11 +340,7 @@ impl DualKernelSum<CentroidSummary, LinearScalarModel> for ScalarCauchyKernel {
         let a = self.inv_h2;
         let inv_d = (1.0 + (rx * rx + ry * ry) * a).recip();
         let val = s.weight * inv_d;
-        let coeff = -2.0 * a * val * inv_d;
-        LinearScalarModel {
-            val,
-            grad: [coeff * rx, coeff * ry],
-        }
+        radial_scalar_linear(rx, ry, val, -2.0 * a * val * inv_d)
     }
 }
 
@@ -362,12 +351,7 @@ impl DualKernelSum<CentroidSummary, LinearScalarModel> for Matern32Kernel {
         let ry = target_center[1] - s.centroid[1];
         let r = (rx * rx + ry * ry).sqrt();
         let g = s.weight * (-self.c * r).exp();
-        let val = g * (1.0 + self.c * r);
-        let coeff = -(self.c * self.c) * g;
-        LinearScalarModel {
-            val,
-            grad: [coeff * rx, coeff * ry],
-        }
+        radial_scalar_linear(rx, ry, g * (1.0 + self.c * r), -(self.c * self.c) * g)
     }
 }
 
@@ -480,20 +464,6 @@ where
     L: LocalModel<Output = K::Output>,
     K: DualKernelSum<S, L>,
 {
-    #[inline]
-    fn base_case(&mut self, q_pt: PointId, r_pt: PointId) -> Distance {
-        if self.exclude_self && q_pt == r_pt {
-            return 0.0;
-        }
-        let t = self.q_tree.point_by_id(q_pt);
-        let x = self.r_tree.point_by_id(r_pt);
-        let delta = self.kernel.direct(t, x, self.values[r_pt as usize]);
-        self.kernel
-            .accumulate(&mut self.outputs[q_pt as usize], delta);
-        self.p2p_evals += 1;
-        0.0
-    }
-
     fn eval_leaf_pair(&mut self, q_node: NodeId, r_node: NodeId) -> u64 {
         let qn = self.q_tree.nodes()[q_node as usize];
         let rn = self.r_tree.nodes()[r_node as usize];

@@ -1277,9 +1277,11 @@ impl CoverTree {
                 return;
             }
 
-            // Find the nearest child that covers `new_pid` at its scale.
+            // Find the nearest child that covers `new_pid` at its scale, while tracking the
+            // minimum distance to any existing child so sibling separation never recomputes `d_c`.
             let children_snapshot = self.logical_ref()[cur as usize].children.clone();
             let mut best_child: Option<(Distance, NodeId)> = None;
+            let mut min_sep_dist = d_center;
             for &cid in &children_snapshot {
                 let (c_pid, c_lvl) = {
                     let c = &self.logical_ref()[cid as usize];
@@ -1290,6 +1292,7 @@ impl CoverTree {
                     self.logical_mut()[cid as usize].duplicates.push(new_pid);
                     return;
                 }
+                min_sep_dist = min_sep_dist.min(d_c);
                 if d_c <= self.scale(c_lvl) {
                     let is_better = best_child.is_none_or(|(bd, _)| d_c < bd);
                     if is_better {
@@ -1308,12 +1311,6 @@ impl CoverTree {
             // Choose the highest child level j < cur.level where new_pid is strictly separated
             // from cur and from all existing children at level j.
             let cur_level = self.logical_ref()[cur as usize].level;
-            let mut min_sep_dist = d_center;
-            for &cid in &children_snapshot {
-                let c_pid = self.logical_ref()[cid as usize].point_id;
-                let d_c = self.distance_ids(c_pid, new_pid);
-                min_sep_dist = min_sep_dist.min(d_c);
-            }
             let new_level = self.strict_below_level(min_sep_dist, cur_level);
             let new_nid = self.logical_ref().len() as NodeId;
             self.logical_mut().push(LogicalNode {
@@ -1487,43 +1484,8 @@ impl CoverTree {
         let parent_dist = graph.node_parent_dist[idx];
         let arena_id = self.arena.len() as NodeId;
         let pts_begin = self.order.len() as u32;
+        let is_leaf = graph.first_child[idx] == NULL_NODE;
 
-        if graph.first_child[idx] == NULL_NODE {
-            self.order.push(point_id);
-            let mut d_slot = graph.first_dup[idx];
-            while d_slot != NULL_NODE {
-                let (dpid, nxt) = graph.dup_items[d_slot as usize];
-                self.order.push(dpid);
-                d_slot = nxt;
-            }
-            let pts_end = self.order.len() as u32;
-            self.arena.push(CoverNode {
-                point_id,
-                level,
-                parent: arena_parent,
-                max_dist: 0.0,
-                children_begin: 0,
-                children_end: 0,
-                points_begin: pts_begin,
-                points_end: pts_end,
-                parent_dist,
-            });
-            return arena_id;
-        }
-
-        self.arena.push(CoverNode {
-            point_id,
-            level,
-            parent: arena_parent,
-            max_dist: 0.0,
-            children_begin: 0,
-            children_end: 0,
-            points_begin: pts_begin,
-            points_end: pts_begin,
-            parent_dist,
-        });
-
-        let self_leaf_id = self.arena.len() as NodeId;
         self.order.push(point_id);
         let mut d_slot = graph.first_dup[idx];
         while d_slot != NULL_NODE {
@@ -1532,17 +1494,25 @@ impl CoverTree {
             d_slot = nxt;
         }
         let self_end = self.order.len() as u32;
-        self.arena.push(CoverNode {
+
+        let make_leaf = |lvl, parent, p_dist| CoverNode {
             point_id,
-            level: i32::MIN,
-            parent: arena_id,
+            level: lvl,
+            parent,
             max_dist: 0.0,
             children_begin: 0,
             children_end: 0,
             points_begin: pts_begin,
             points_end: self_end,
-            parent_dist: 0.0,
-        });
+            parent_dist: p_dist,
+        };
+        self.arena.push(make_leaf(level, arena_parent, parent_dist));
+        if is_leaf {
+            return arena_id;
+        }
+
+        let self_leaf_id = self.arena.len() as NodeId;
+        self.arena.push(make_leaf(i32::MIN, arena_id, 0.0));
 
         let base = child_buf.len();
         let mut c = graph.first_child[idx];

@@ -220,7 +220,7 @@ where
         comp_best_edge.fill([NULL_NODE, NULL_NODE]);
 
         #[cfg(feature = "parallel")]
-        let round_stats = if par_frontier.len() > 1 {
+        let par_stats = (par_frontier.len() > 1).then(|| {
             run_boruvka_round_parallel(
                 tree,
                 metric,
@@ -231,28 +231,12 @@ where
                 &mut comp_best_dist,
                 &mut comp_best_edge,
             )
-        } else {
-            node_bounds.fill(f64::INFINITY);
-            let mut rule = BoruvkaRule {
-                tree,
-                metric,
-                dsu: &dsu,
-                node_comp: &node_comp,
-                stop_root: tree.root(),
-                comp_best_dist: &mut comp_best_dist,
-                comp_best_edge: &mut comp_best_edge,
-                node_bounds: &mut node_bounds,
-                children_buf: &mut children_buf,
-            };
-            if DFS_ONLY {
-                traverse_dual_dfs(tree, tree, &mut rule, config.pruning)
-            } else {
-                traverse_dual(tree, tree, &mut rule, config)
-            }
-        };
-
+        });
         #[cfg(not(feature = "parallel"))]
-        let round_stats = {
+        let par_stats: Option<TraversalStats> = None;
+        let round_stats = if let Some(s) = par_stats {
+            s
+        } else {
             node_bounds.fill(f64::INFINITY);
             let mut rule = BoruvkaRule {
                 tree,
@@ -355,20 +339,9 @@ pub fn prim_mst_coords<M: Metric>(
     points: ArrayView2<'_, f64>,
     metric: &M,
 ) -> Result<MstResult, TreeError> {
-    let (n, d) = points.dim();
-    if d == 0 {
-        return Err(TreeError::InvalidParameter(
-            "points must have at least 1 dimension".to_string(),
-        ));
-    }
+    let (_n, d) = points.dim();
     let coords = crate::types::borrow_array_view(points)?;
-    let mut res = run_prim(n, |i, j| {
-        metric.raw_distance(&coords[i * d..(i + 1) * d], &coords[j * d..(j + 1) * d])
-    });
-    for w in &mut res.weights {
-        *w = metric.finalize_distance(*w);
-    }
-    Ok(res)
+    prim_mst_flat(FlatMatrix::from_slice(&coords, d)?, metric)
 }
 
 /// Reference exact MST via Prim's algorithm over a [`FlatMatrix`] without `ndarray`.
@@ -707,19 +680,6 @@ impl<T: MetricTree, D: TreeMetric<T>> BoruvkaRule<'_, T, D> {
 }
 
 impl<T: MetricTree, D: TreeMetric<T>> DualTreeRule for BoruvkaRule<'_, T, D> {
-    #[inline]
-    fn base_case(&mut self, q_pt: PointId, r_pt: PointId) -> Distance {
-        let cp = self.dsu.parent_of(q_pt);
-        let cr = self.dsu.parent_of(r_pt);
-        if cp == cr {
-            return f64::INFINITY;
-        }
-        let d = self.metric.raw_point_distance(self.tree, q_pt, r_pt);
-        self.consider_edge(cp as usize, q_pt, r_pt, d);
-        self.consider_edge(cr as usize, q_pt, r_pt, d);
-        d
-    }
-
     fn eval_leaf_pair(&mut self, q_node: NodeId, r_node: NodeId) -> u64 {
         if let Some(count) = self.metric.boruvka_leaf_fast_path(
             self.tree,

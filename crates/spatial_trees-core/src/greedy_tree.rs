@@ -119,7 +119,7 @@ impl GreedyBuildOptions {
 }
 
 /// Result of computing an exact or approximate greedy permutation (farthest-point ordering) over $(P, d)$.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct GreedyPermutation {
     /// Point indices $(p_0, \dots, p_{m-1})$ in greedy insertion order.
     pub order: Vec<PointId>,
@@ -127,6 +127,25 @@ pub struct GreedyPermutation {
     pub predecessors: Vec<PointId>,
     /// Insertion radii $r_i = d(p_i, \pi(p_i))$ (`f64::INFINITY` for $i = 0$).
     pub radii: Vec<Distance>,
+}
+
+impl GreedyPermutation {
+    fn seeded(p0: PointId, cap: usize) -> Self {
+        let mut perm = Self {
+            order: Vec::with_capacity(cap),
+            predecessors: Vec::with_capacity(cap),
+            radii: Vec::with_capacity(cap),
+        };
+        perm.push(p0, u32::MAX, f64::INFINITY);
+        perm
+    }
+
+    #[inline]
+    fn push(&mut self, pt: PointId, pred: PointId, radius: Distance) {
+        self.order.push(pt);
+        self.predecessors.push(pred);
+        self.radii.push(radius);
+    }
 }
 
 /// Compact 24-byte node stored contiguously inside a [`GreedyTree`] arena.
@@ -148,6 +167,16 @@ pub struct GreedyNode {
 }
 
 impl GreedyNode {
+    const fn leaf(center: PointId, parent_dist: f32) -> Self {
+        Self {
+            radius: 0.0,
+            center,
+            left: NULL_NODE,
+            right: NULL_NODE,
+            parent_dist,
+        }
+    }
+
     /// Returns `true` when this node is a leaf.
     #[inline]
     #[must_use]
@@ -273,37 +302,8 @@ impl GreedyTree {
             TreeError::InvalidParameter,
             "use GreedyTree::from_precomputed for precomputed metrics",
         )?;
-        if n_points == 0 {
-            return Ok(Self::empty(metric, dim, options.approx));
-        }
-        if start >= n_points {
-            return Err(TreeError::InvalidParameter(format!(
-                "start index {start} out of range for {n_points} points"
-            )));
-        }
         let prepared = PreparedCoords::build(&metric, &coords, n_points, dim);
-        let oracle = MetricEval::from_coords(&coords, &prepared, dim, &metric);
-        let tree_opts = GreedyBuildOptions {
-            max_points: None,
-            min_radius: None,
-            ..options
-        };
-        let perm = run_permutation(n_points, start, &oracle, tree_opts);
-        let mut nodes = build_topology_from_permutation(n_points, &perm);
-        let height = finalize_tree_radii(&mut nodes, &oracle);
-        Ok(Self {
-            metric,
-            layout: TreeLayout::Dfs,
-            approx: options.approx,
-            n_points,
-            dim,
-            height,
-            coords,
-            prepared,
-            permutation: perm,
-            nodes,
-            dual_aux: OnceLock::new(),
-        })
+        Self::build_from_parts(coords, prepared, n_points, dim, metric, start, options)
     }
 
     /// Builds an exact [`GreedyTree`] over a precomputed finite metric space.
@@ -320,36 +320,55 @@ impl GreedyTree {
         options.validate()?;
         let n_points = precomputed.len();
         ensure_u32_capacity(n_points)?;
+        Self::build_from_parts(
+            Vec::new(),
+            PreparedCoords::None,
+            n_points,
+            0,
+            GreedyMetric::Precomputed(precomputed),
+            start,
+            options,
+        )
+    }
+
+    fn build_from_parts(
+        coords: Vec<f64>,
+        prepared: PreparedCoords,
+        n_points: usize,
+        dim: usize,
+        metric: GreedyMetric,
+        start: usize,
+        options: GreedyBuildOptions,
+    ) -> Result<Self, TreeError> {
         if n_points == 0 {
-            return Ok(Self::empty(
-                GreedyMetric::Precomputed(precomputed),
-                0,
-                options.approx,
-            ));
+            return Ok(Self::empty(metric, dim, options.approx));
         }
         if start >= n_points {
             return Err(TreeError::InvalidParameter(format!(
                 "start index {start} out of range for {n_points} points"
             )));
         }
-        let oracle = MetricEval::Precomputed(&precomputed);
+        let oracle = match &metric {
+            GreedyMetric::Precomputed(pre) => MetricEval::Precomputed(pre),
+            _ => MetricEval::from_coords(&coords, &prepared, dim, &metric),
+        };
         let tree_opts = GreedyBuildOptions {
             max_points: None,
             min_radius: None,
             ..options
         };
         let perm = run_permutation(n_points, start, &oracle, tree_opts);
-        let mut nodes = build_topology_from_permutation(n_points, &perm);
+        let mut nodes = build_topology(n_points, 0, &perm);
         let height = finalize_tree_radii(&mut nodes, &oracle);
         Ok(Self {
-            metric: GreedyMetric::Precomputed(precomputed),
+            metric,
             layout: TreeLayout::Dfs,
             approx: options.approx,
             n_points,
-            dim: 0,
+            dim,
             height,
-            coords: Vec::new(),
-            prepared: PreparedCoords::None,
+            coords,
+            prepared,
             permutation: perm,
             nodes,
             dual_aux: OnceLock::new(),
@@ -366,11 +385,7 @@ impl GreedyTree {
             height: 0,
             coords: Vec::new(),
             prepared: PreparedCoords::None,
-            permutation: GreedyPermutation {
-                order: Vec::new(),
-                predecessors: Vec::new(),
-                radii: Vec::new(),
-            },
+            permutation: GreedyPermutation::default(),
             nodes: Vec::new(),
             dual_aux: OnceLock::new(),
         }
@@ -1250,18 +1265,10 @@ fn run_permutation(
 ) -> GreedyPermutation {
     let limit = options.max_points.map_or(n, |mp| mp.min(n));
     if limit == 0 || n == 0 {
-        return GreedyPermutation {
-            order: Vec::new(),
-            predecessors: Vec::new(),
-            radii: Vec::new(),
-        };
+        return GreedyPermutation::default();
     }
     if limit == 1 || n == 1 {
-        return GreedyPermutation {
-            order: vec![start as PointId],
-            predecessors: vec![u32::MAX],
-            radii: vec![f64::INFINITY],
-        };
+        return GreedyPermutation::seeded(start as PointId, 1);
     }
 
     let pts: Vec<PointId> = (0..n as PointId).collect();
@@ -1322,19 +1329,10 @@ fn run_gonzalez_subset(
     let m = pts.len();
     let limit = limit.min(m);
     let p0 = pts[start_pos];
-    let mut order = Vec::with_capacity(limit);
-    let mut predecessors = Vec::with_capacity(limit);
-    let mut radii = Vec::with_capacity(limit);
-    order.push(p0);
-    predecessors.push(u32::MAX);
-    radii.push(f64::INFINITY);
+    let mut perm = GreedyPermutation::seeded(p0, limit);
 
     if limit <= 1 || m <= 1 {
-        return GreedyPermutation {
-            order,
-            predecessors,
-            radii,
-        };
+        return perm;
     }
 
     let use_sq = oracle.is_euclidean();
@@ -1358,19 +1356,15 @@ fn run_gonzalez_subset(
         use_sq,
         limit,
         min_radius,
-        &mut order,
-        &mut predecessors,
-        &mut radii,
+        &mut perm.order,
+        &mut perm.predecessors,
+        &mut perm.radii,
         &mut rem_pts,
         &mut rem_dist,
         &mut rem_pred,
     );
 
-    GreedyPermutation {
-        order,
-        predecessors,
-        radii,
-    }
+    perm
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1430,6 +1424,42 @@ fn gonzalez_continue(
     }
 }
 
+#[inline]
+fn gonzalez_scan(
+    oracle: &MetricEval<'_>,
+    use_sq: bool,
+    new_pt: PointId,
+    base: usize,
+    p_ch: &[PointId],
+    d_ch: &mut [Distance],
+    pr_ch: &mut [PointId],
+) -> (usize, Distance, PointId) {
+    let mut best_idx = base;
+    let mut best_d = -1.0_f64;
+    let mut best_pid = u32::MAX;
+    for j in 0..p_ch.len() {
+        let pid = p_ch[j];
+        let d_new = if use_sq {
+            oracle.dist_sq_euclid(new_pt, pid)
+        } else {
+            oracle.dist(new_pt, pid)
+        };
+        let cur = if d_new < d_ch[j] {
+            d_ch[j] = d_new;
+            pr_ch[j] = new_pt;
+            d_new
+        } else {
+            d_ch[j]
+        };
+        if cur > best_d || (cur == best_d && pid < best_pid) {
+            best_d = cur;
+            best_pid = pid;
+            best_idx = base + j;
+        }
+    }
+    (best_idx, best_d, best_pid)
+}
+
 fn gonzalez_update_and_argmax(
     oracle: &MetricEval<'_>,
     use_sq: bool,
@@ -1451,31 +1481,7 @@ fn gonzalez_update_and_argmax(
             .zip(rem_pred.par_chunks_mut(CHUNK))
             .enumerate()
             .map(|(ci, ((p_ch, d_ch), pr_ch))| {
-                let base = ci * CHUNK;
-                let mut local_idx = base;
-                let mut local_d = -1.0_f64;
-                let mut local_pid = u32::MAX;
-                for j in 0..p_ch.len() {
-                    let pid = p_ch[j];
-                    let d_new = if use_sq {
-                        oracle.dist_sq_euclid(new_pt, pid)
-                    } else {
-                        oracle.dist(new_pt, pid)
-                    };
-                    let cur = if d_new < d_ch[j] {
-                        d_ch[j] = d_new;
-                        pr_ch[j] = new_pt;
-                        d_new
-                    } else {
-                        d_ch[j]
-                    };
-                    if cur > local_d || (cur == local_d && pid < local_pid) {
-                        local_d = cur;
-                        local_pid = pid;
-                        local_idx = base + j;
-                    }
-                }
-                (local_idx, local_d, local_pid)
+                gonzalez_scan(oracle, use_sq, new_pt, ci * CHUNK, p_ch, d_ch, pr_ch)
             })
             .reduce(
                 || (0, -1.0_f64, u32::MAX),
@@ -1489,30 +1495,7 @@ fn gonzalez_update_and_argmax(
             );
     }
 
-    let mut best_idx = 0usize;
-    let mut best_d = -1.0_f64;
-    let mut best_pid = u32::MAX;
-    for j in 0..rem_pts.len() {
-        let pid = rem_pts[j];
-        let d_new = if use_sq {
-            oracle.dist_sq_euclid(new_pt, pid)
-        } else {
-            oracle.dist(new_pt, pid)
-        };
-        let cur = if d_new < rem_dist[j] {
-            rem_dist[j] = d_new;
-            rem_pred[j] = new_pt;
-            d_new
-        } else {
-            rem_dist[j]
-        };
-        if cur > best_d || (cur == best_d && pid < best_pid) {
-            best_d = cur;
-            best_pid = pid;
-            best_idx = j;
-        }
-    }
-    (best_idx, best_d, best_pid)
+    gonzalez_scan(oracle, use_sq, new_pt, 0, rem_pts, rem_dist, rem_pred)
 }
 
 // ---------------------------------------------------------------------------
@@ -2009,70 +1992,16 @@ fn run_clarkson_subset(
 // Builder 3: Divide-and-Conquer Finite Voronoi Method (Spread-Independent & Parallel)
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy)]
-struct MergeNode {
-    center: PointId,
-    /// Sound triangle-inequality covering radius `max(left.radius, d(center, right.center) + right.radius)`.
-    radius: Distance,
-    left: u32,
-    right: u32,
-}
-
-impl MergeNode {
-    #[inline]
-    fn is_leaf(&self) -> bool {
-        self.left == NULL_NODE
-    }
-}
-
 fn build_merge_subtree(
     pts: &[PointId],
     perm: &GreedyPermutation,
     oracle: &MetricEval<'_>,
-) -> Vec<MergeNode> {
+) -> Vec<GreedyNode> {
     let m = pts.len();
     if m == 0 {
         return Vec::new();
     }
-    let mut nodes = Vec::with_capacity(2 * m - 1);
-    let mut leaf_of_local = vec![NULL_NODE; m];
-
-    let base_pid = pts[0];
-    let p0 = perm.order[0];
-    let loc0 = (p0 - base_pid) as usize;
-    nodes.push(MergeNode {
-        center: p0,
-        radius: 0.0,
-        left: NULL_NODE,
-        right: NULL_NODE,
-    });
-    leaf_of_local[loc0] = 0;
-
-    for i in 1..m {
-        let new_pt = perm.order[i];
-        let pred_pt = perm.predecessors[i];
-        let pred_loc = (pred_pt - base_pid) as usize;
-        let new_loc = (new_pt - base_pid) as usize;
-        let parent_leaf = leaf_of_local[pred_loc];
-        let left_id = nodes.len() as u32;
-        let right_id = left_id + 1;
-        nodes[parent_leaf as usize].left = left_id;
-        nodes[parent_leaf as usize].right = right_id;
-        nodes.push(MergeNode {
-            center: pred_pt,
-            radius: 0.0,
-            left: NULL_NODE,
-            right: NULL_NODE,
-        });
-        nodes.push(MergeNode {
-            center: new_pt,
-            radius: 0.0,
-            left: NULL_NODE,
-            right: NULL_NODE,
-        });
-        leaf_of_local[pred_loc] = left_id;
-        leaf_of_local[new_loc] = right_id;
-    }
+    let mut nodes = build_topology(m, pts[0], perm);
 
     // Bottom-up O(1)-per-node triangle-inequality covering radii:
     // Because children are always appended after their parent, reverse index order is a valid postorder!
@@ -2102,34 +2031,14 @@ fn run_fvm_permutation(
     let mid = m / 2;
     let (left_pts, right_pts) = pts.split_at(mid);
     let start_in_left = start_pos < mid;
+    let left_start = if start_in_left { start_pos } else { 0 };
+    let right_start = if start_in_left { 0 } else { start_pos - mid };
 
-    let (t1, t2) = {
-        #[cfg(feature = "parallel")]
-        if m >= 1024 && rayon::current_num_threads() > 1 {
-            let left_start = if start_in_left { start_pos } else { 0 };
-            let right_start = if start_in_left { 0 } else { start_pos - mid };
-            rayon::join(
-                || fvm_build_subtree(left_pts, left_start, oracle, approx),
-                || fvm_build_subtree(right_pts, right_start, oracle, approx),
-            )
-        } else {
-            let left_start = if start_in_left { start_pos } else { 0 };
-            let right_start = if start_in_left { 0 } else { start_pos - mid };
-            (
-                fvm_build_subtree(left_pts, left_start, oracle, approx),
-                fvm_build_subtree(right_pts, right_start, oracle, approx),
-            )
-        }
-        #[cfg(not(feature = "parallel"))]
-        {
-            let left_start = if start_in_left { start_pos } else { 0 };
-            let right_start = if start_in_left { 0 } else { start_pos - mid };
-            (
-                fvm_build_subtree(left_pts, left_start, oracle, approx),
-                fvm_build_subtree(right_pts, right_start, oracle, approx),
-            )
-        }
-    };
+    let (t1, t2) = crate::parallel::join_if(
+        m >= 1024,
+        || fvm_build_subtree(left_pts, left_start, oracle, approx),
+        || fvm_build_subtree(right_pts, right_start, oracle, approx),
+    );
 
     if start_in_left {
         debug_assert_eq!(t1[0].center, start_pid);
@@ -2145,48 +2054,14 @@ fn fvm_build_subtree(
     start_pos: usize,
     oracle: &MetricEval<'_>,
     approx: Distance,
-) -> Vec<MergeNode> {
+) -> Vec<GreedyNode> {
     let m = pts.len();
-    if m <= FVM_BASE_SIZE {
-        let perm = if m <= 64 {
-            run_gonzalez_subset(pts, start_pos, oracle, m, None)
-        } else {
-            run_clarkson_subset(pts, start_pos, oracle, approx, m, None)
-        };
-        return build_merge_subtree(pts, &perm, oracle);
-    }
-    let mid = m / 2;
-    let (left_pts, right_pts) = pts.split_at(mid);
-    let start_in_left = start_pos < mid;
-    let left_start = if start_in_left { start_pos } else { 0 };
-    let right_start = if start_in_left { 0 } else { start_pos - mid };
-
-    let (t1, t2) = {
-        #[cfg(feature = "parallel")]
-        if m >= 1024 && rayon::current_num_threads() > 1 {
-            rayon::join(
-                || fvm_build_subtree(left_pts, left_start, oracle, approx),
-                || fvm_build_subtree(right_pts, right_start, oracle, approx),
-            )
-        } else {
-            (
-                fvm_build_subtree(left_pts, left_start, oracle, approx),
-                fvm_build_subtree(right_pts, right_start, oracle, approx),
-            )
-        }
-        #[cfg(not(feature = "parallel"))]
-        {
-            (
-                fvm_build_subtree(left_pts, left_start, oracle, approx),
-                fvm_build_subtree(right_pts, right_start, oracle, approx),
-            )
-        }
-    };
-
-    let perm = if start_in_left {
-        merge_subtrees(&t1, &t2, oracle, approx)
+    let perm = if m <= 64 {
+        run_gonzalez_subset(pts, start_pos, oracle, m, None)
+    } else if m <= FVM_BASE_SIZE {
+        run_clarkson_subset(pts, start_pos, oracle, approx, m, None)
     } else {
-        merge_subtrees(&t2, &t1, oracle, approx)
+        run_fvm_permutation(pts, start_pos, oracle, approx)
     };
     build_merge_subtree(pts, &perm, oracle)
 }
@@ -2195,8 +2070,8 @@ fn fvm_build_subtree(
 /// single exact (`approx == 1.0`) or $\alpha$-approximate greedy permutation in
 /// $2^{O(\text{ddim})} (n_1 + n_2)$ time via Clarkson's Neighbor Graph over subtree balls.
 fn merge_subtrees(
-    t1: &[MergeNode],
-    t2: &[MergeNode],
+    t1: &[GreedyNode],
+    t2: &[GreedyNode],
     oracle: &MetricEval<'_>,
     approx: Distance,
 ) -> GreedyPermutation {
@@ -2206,7 +2081,7 @@ fn merge_subtrees(
     let offset2 = t1.len() as u32;
     let total_balls = t1.len() + t2.len();
 
-    let ball_node = |bid: u32| -> MergeNode {
+    let ball_node = |bid: u32| -> GreedyNode {
         if bid < offset2 {
             t1[bid as usize]
         } else {
@@ -2742,7 +2617,7 @@ fn scan_ball_cell<F>(
     ball_node: &F,
 ) -> (Distance, u32, PointId)
 where
-    F: Fn(u32) -> MergeNode,
+    F: Fn(u32) -> GreedyNode,
 {
     let mut max_d = -1.0_f64;
     let mut fur_ball = NULL_NODE;
@@ -2773,7 +2648,7 @@ fn drain_cell_leaves<F, G>(
     predecessors: &mut Vec<PointId>,
     radii: &mut Vec<Distance>,
 ) where
-    F: Fn(u32) -> MergeNode,
+    F: Fn(u32) -> GreedyNode,
     G: Fn(u32) -> (u32, u32),
 {
     let mut cur = head;
@@ -2821,7 +2696,7 @@ fn rebalance_ball_cell<F, G>(
     a_fur_pid: &mut PointId,
 ) -> (Distance, u32, PointId, bool)
 where
-    F: Fn(u32) -> MergeNode,
+    F: Fn(u32) -> GreedyNode,
     G: Fn(u32) -> (u32, u32),
 {
     let mut cur = cell_head[b];
@@ -2991,46 +2866,30 @@ where
 // O(n) Topology Construction & Pruned Exact Radii Finalizer
 // ---------------------------------------------------------------------------
 
-fn build_topology_from_permutation(n: usize, perm: &GreedyPermutation) -> Vec<GreedyNode> {
+fn build_topology(n: usize, base_pid: PointId, perm: &GreedyPermutation) -> Vec<GreedyNode> {
     if n == 0 {
         return Vec::new();
     }
     let mut nodes = Vec::with_capacity(2 * n - 1);
-    let mut leaf_of_point = vec![NULL_NODE; n];
+    let mut leaf_of_local = vec![NULL_NODE; n];
     let p0 = perm.order[0];
-    nodes.push(GreedyNode {
-        radius: 0.0,
-        center: p0,
-        left: NULL_NODE,
-        right: NULL_NODE,
-        parent_dist: 0.0,
-    });
-    leaf_of_point[p0 as usize] = 0;
+    nodes.push(GreedyNode::leaf(p0, 0.0));
+    leaf_of_local[(p0 - base_pid) as usize] = 0;
 
     for i in 1..n {
         let new_pt = perm.order[i];
         let pred_pt = perm.predecessors[i];
-        let parent_leaf = leaf_of_point[pred_pt as usize];
+        let pred_loc = (pred_pt - base_pid) as usize;
+        let new_loc = (new_pt - base_pid) as usize;
+        let parent_leaf = leaf_of_local[pred_loc];
         let left_id = nodes.len() as NodeId;
         let right_id = left_id + 1;
         nodes[parent_leaf as usize].left = left_id;
         nodes[parent_leaf as usize].right = right_id;
-        nodes.push(GreedyNode {
-            radius: 0.0,
-            center: pred_pt,
-            left: NULL_NODE,
-            right: NULL_NODE,
-            parent_dist: 0.0,
-        });
-        nodes.push(GreedyNode {
-            radius: 0.0,
-            center: new_pt,
-            left: NULL_NODE,
-            right: NULL_NODE,
-            parent_dist: encode_parent_dist(perm.radii[i]),
-        });
-        leaf_of_point[pred_pt as usize] = left_id;
-        leaf_of_point[new_pt as usize] = right_id;
+        nodes.push(GreedyNode::leaf(pred_pt, 0.0));
+        nodes.push(GreedyNode::leaf(new_pt, encode_parent_dist(perm.radii[i])));
+        leaf_of_local[pred_loc] = left_id;
+        leaf_of_local[new_loc] = right_id;
     }
     nodes
 }

@@ -10,13 +10,12 @@ use crate::inspect::KdTreeStructure;
 use crate::knn_sink::{KnnIndexTarget, SMALL_K_MAX, SmallKnnSink, TopKSink};
 use crate::metrics::{Euclidean, LpMetric, Metric, euclid_dist_sq_unrolled};
 use crate::parallel::{build_csr_with_scratch, fill_knn_into_with_scratch, map_with_scratch};
-use crate::tree::MetricTree;
+use crate::tree::{MetricTree, aabb_binary_metric_tree_methods, compute_binary_aabb_aux};
 use crate::types::{
     CsrGraph, Distance, FlatMatrix, KnnResult, NULL_NODE, NodeId, PointId, TreeError,
     ensure_all_finite, ensure_eps, ensure_radius, ensure_u32_capacity, flat_rows,
-    inverse_permutation,
 };
-use crate::veb::{TreeLayout, compact_binary_arena};
+use crate::veb::{BinaryArenaNode, TreeLayout, compact_lr_arena};
 
 /// Tiny relative tolerance protecting exact pruning against 1-2 ULP incremental FP rounding.
 const EXACT_PRUNE_TOL: f64 = 1.0 + 1e-13;
@@ -85,6 +84,19 @@ pub struct KdNode {
 }
 
 impl KdNode {
+    const fn leaf(begin: usize, end: usize) -> Self {
+        Self {
+            left_max: f64::NAN,
+            right_min: f64::NAN,
+            cut_lo: f64::NAN,
+            cut_hi: f64::NAN,
+            left_or_begin: begin as u32,
+            right_or_end: end as u32,
+            split_dim: u32::MAX,
+            count: (end - begin) as u32,
+        }
+    }
+
     /// Returns `true` when this node is a leaf.
     #[inline]
     #[must_use]
@@ -126,6 +138,26 @@ impl KdNode {
     }
 }
 
+impl BinaryArenaNode for KdNode {
+    #[inline]
+    fn is_leaf_node(&self) -> bool {
+        self.is_leaf()
+    }
+    #[inline]
+    fn left_child(&self) -> NodeId {
+        self.left_or_begin
+    }
+    #[inline]
+    fn right_child(&self) -> NodeId {
+        self.right_or_end
+    }
+    #[inline]
+    fn set_children(&mut self, left: NodeId, right: NodeId) {
+        self.left_or_begin = left;
+        self.right_or_end = right;
+    }
+}
+
 /// Backing coordinate buffer for [`KdTree`].
 #[derive(Debug)]
 enum CoordStorage {
@@ -150,7 +182,7 @@ unsafe impl Sync for CoordStorage {}
 /// Computed bottom-up in $O(d n)$ time on first call to `MetricTree` bounds, `structure()`,
 /// or `point_by_id()` (on owned storage) so single-tree builds and queries pay zero AABB
 /// memory or construction overhead.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct KdDualAux {
     parent: Vec<NodeId>,
     depth: Vec<u32>,
@@ -231,7 +263,15 @@ impl<M: Metric> KdTree<M> {
         let (n_points, dim) = points.dim();
         validate_build_params(&metric, (n_points, dim), leaf_size)?;
         let raw_coords = crate::types::borrow_array_view(points)?;
-        Self::build_validated(&raw_coords, n_points, dim, metric, leaf_size, split_rule)
+        Self::build_validated(
+            &raw_coords,
+            n_points,
+            dim,
+            metric,
+            leaf_size,
+            split_rule,
+            |order| CoordStorage::OwnedTreeOrder(gather_tree_order_coords(&raw_coords, order, dim)),
+        )
     }
 
     /// Builds a $k$-d tree from a flat row-major [`FlatMatrix`] without `ndarray`.
@@ -255,6 +295,13 @@ impl<M: Metric> KdTree<M> {
             metric,
             leaf_size,
             split_rule,
+            |order| {
+                CoordStorage::OwnedTreeOrder(gather_tree_order_coords(
+                    points.as_slice(),
+                    order,
+                    dim,
+                ))
+            },
         )
     }
 
@@ -265,6 +312,7 @@ impl<M: Metric> KdTree<M> {
         metric: M,
         leaf_size: usize,
         split_rule: SplitRule,
+        make_storage: impl FnOnce(&[PointId]) -> CoordStorage,
     ) -> Result<Self, TreeError> {
         if n_points == 0 {
             return Ok(Self::empty(metric, split_rule, leaf_size, dim));
@@ -274,7 +322,7 @@ impl<M: Metric> KdTree<M> {
         let (nodes, order, height) = build_kd_arena(
             raw_coords, n_points, dim, leaf_size, split_rule, &root_min, &root_max,
         );
-        let coords = gather_tree_order_coords(raw_coords, &order, dim);
+        let coords = make_storage(&order);
         Ok(KdTree {
             metric,
             split_rule,
@@ -287,7 +335,7 @@ impl<M: Metric> KdTree<M> {
             root_min,
             root_max,
             order,
-            coords: CoordStorage::OwnedTreeOrder(coords),
+            coords,
             dual_aux: OnceLock::new(),
         })
     }
@@ -319,26 +367,15 @@ impl<M: Metric> KdTree<M> {
         // SAFETY: Caller guarantees `(ptr, len)` is valid for reads for the lifetime of `Self`.
         let raw_coords = unsafe { std::slice::from_raw_parts(ptr, len) };
         ensure_all_finite(raw_coords, "points")?;
-
-        let (root_min, root_max) = compute_root_aabb(raw_coords, n_points, dim);
-        let (nodes, order, height) = build_kd_arena(
-            raw_coords, n_points, dim, leaf_size, split_rule, &root_min, &root_max,
-        );
-        Ok(KdTree {
-            metric,
-            split_rule,
-            layout: TreeLayout::Dfs,
-            leaf_size,
+        Self::build_validated(
+            raw_coords,
             n_points,
             dim,
-            height,
-            nodes,
-            root_min,
-            root_max,
-            order,
-            coords: CoordStorage::BorrowedCallerOrder { ptr, len },
-            dual_aux: OnceLock::new(),
-        })
+            metric,
+            leaf_size,
+            split_rule,
+            |_| CoordStorage::BorrowedCallerOrder { ptr, len },
+        )
     }
 
     fn empty(metric: M, split_rule: SplitRule, leaf_size: usize, dim: usize) -> Self {
@@ -507,48 +544,27 @@ impl<M: Metric> KdTree<M> {
         let n_nodes = self.nodes.len();
         let d = self.dim;
         if n_nodes == 0 {
-            return KdDualAux {
-                parent: Vec::new(),
-                depth: Vec::new(),
-                points_begin: Vec::new(),
-                aabb_mins: Vec::new(),
-                aabb_maxs: Vec::new(),
-                furthest_descendant_dist: Vec::new(),
-                inv_order: Vec::new(),
-            };
+            return KdDualAux::default();
         }
+        let aux = compute_binary_aabb_aux(
+            &self.nodes,
+            d,
+            &self.order,
+            KdNode::is_leaf,
+            |n| (n.left_or_begin, n.right_or_end),
+            |pos| self.point_at_pos(pos),
+        );
 
-        let mut parent = vec![NULL_NODE; n_nodes];
-        let mut depth = vec![0u32; n_nodes];
-        let mut points_begin = vec![0u32; n_nodes];
-        let mut aabb_mins = vec![f64::INFINITY; n_nodes * d];
-        let mut aabb_maxs = vec![f64::NEG_INFINITY; n_nodes * d];
         let mut furthest_descendant_dist = vec![0.0_f64; n_nodes];
-
-        let inv_order = inverse_permutation(&self.order);
-
-        // Single iterative DFS fills leaf AABBs, parent links, depths, and postorder list.
-        let mut postorder = Vec::with_capacity(n_nodes);
-        let mut stack = vec![(0u32, false)];
         let mut center_buf = vec![0.0_f64; d];
-        while let Some((nid, expanded)) = stack.pop() {
-            if expanded {
-                postorder.push(nid);
-                continue;
-            }
+        let mut left_center = vec![0.0_f64; d];
+        let mut right_center = vec![0.0_f64; d];
+        for &nid in &aux.postorder {
             let node = self.nodes[nid as usize];
+            let off = nid as usize * d;
+            let aabb = AabbView::new(&aux.aabb_mins[off..off + d], &aux.aabb_maxs[off..off + d]);
+            aabb.write_center(&mut center_buf);
             if node.is_leaf() {
-                points_begin[nid as usize] = node.left_or_begin;
-                let off = nid as usize * d;
-                for pos in node.left_or_begin as usize..node.right_or_end as usize {
-                    let pt = self.point_at_pos(pos);
-                    for j in 0..d {
-                        aabb_mins[off + j] = aabb_mins[off + j].min(pt[j]);
-                        aabb_maxs[off + j] = aabb_maxs[off + j].max(pt[j]);
-                    }
-                }
-                let aabb = AabbView::new(&aabb_mins[off..off + d], &aabb_maxs[off..off + d]);
-                aabb.write_center(&mut center_buf);
                 let mut max_raw = 0.0_f64;
                 for pos in node.left_or_begin as usize..node.right_or_end as usize {
                     max_raw = max_raw.max(
@@ -558,54 +574,30 @@ impl<M: Metric> KdTree<M> {
                 }
                 furthest_descendant_dist[nid as usize] = self.metric.finalize_distance(max_raw);
             } else {
-                let l = node.left_or_begin;
-                let r = node.right_or_end;
-                parent[l as usize] = nid;
-                parent[r as usize] = nid;
-                let child_depth = depth[nid as usize] + 1;
-                depth[l as usize] = child_depth;
-                depth[r as usize] = child_depth;
-                stack.push((nid, true));
-                stack.push((r, false));
-                stack.push((l, false));
+                let l = node.left_or_begin as usize;
+                let r = node.right_or_end as usize;
+                let (loff, roff) = (l * d, r * d);
+                for j in 0..d {
+                    left_center[j] = 0.5 * (aux.aabb_mins[loff + j] + aux.aabb_maxs[loff + j]);
+                    right_center[j] = 0.5 * (aux.aabb_mins[roff + j] + aux.aabb_maxs[roff + j]);
+                }
+                let half_diag = self.metric.max_dist_point_aabb(&center_buf, aabb);
+                let via_l =
+                    self.metric.distance(&center_buf, &left_center) + furthest_descendant_dist[l];
+                let via_r =
+                    self.metric.distance(&center_buf, &right_center) + furthest_descendant_dist[r];
+                furthest_descendant_dist[nid as usize] = half_diag.min(via_l.max(via_r));
             }
-        }
-
-        // Bottom-up O(d * n_internal) merge of tight AABBs and furthest-descendant upper bounds.
-        let mut left_center = vec![0.0_f64; d];
-        let mut right_center = vec![0.0_f64; d];
-        for &nid in &postorder {
-            let node = self.nodes[nid as usize];
-            let l = node.left_or_begin as usize;
-            let r = node.right_or_end as usize;
-            points_begin[nid as usize] = points_begin[l];
-            let off = nid as usize * d;
-            let loff = l * d;
-            let roff = r * d;
-            for j in 0..d {
-                aabb_mins[off + j] = aabb_mins[loff + j].min(aabb_mins[roff + j]);
-                aabb_maxs[off + j] = aabb_maxs[loff + j].max(aabb_maxs[roff + j]);
-                center_buf[j] = 0.5 * (aabb_mins[off + j] + aabb_maxs[off + j]);
-                left_center[j] = 0.5 * (aabb_mins[loff + j] + aabb_maxs[loff + j]);
-                right_center[j] = 0.5 * (aabb_mins[roff + j] + aabb_maxs[roff + j]);
-            }
-            let aabb = AabbView::new(&aabb_mins[off..off + d], &aabb_maxs[off..off + d]);
-            let half_diag = self.metric.max_dist_point_aabb(&center_buf, aabb);
-            let via_l =
-                self.metric.distance(&center_buf, &left_center) + furthest_descendant_dist[l];
-            let via_r =
-                self.metric.distance(&center_buf, &right_center) + furthest_descendant_dist[r];
-            furthest_descendant_dist[nid as usize] = half_diag.min(via_l.max(via_r));
         }
 
         KdDualAux {
-            parent,
-            depth,
-            points_begin,
-            aabb_mins,
-            aabb_maxs,
+            parent: aux.parent,
+            depth: aux.depth,
+            points_begin: aux.points_begin,
+            aabb_mins: aux.aabb_mins,
+            aabb_maxs: aux.aabb_maxs,
             furthest_descendant_dist,
-            inv_order,
+            inv_order: aux.inv_order,
         }
     }
 
@@ -809,65 +801,30 @@ impl<M: Metric> KdTree<M> {
                 sink.reset(k_eff);
                 stack.clear();
                 let root_lb = Euclidean.min_raw_point_aabb(q, root_aabb);
+                macro_rules! run_dim {
+                    ($d:literal) => {
+                        knn_search_euc_small::<$d, _>(
+                            nodes,
+                            order,
+                            coords,
+                            q,
+                            dim,
+                            root_lb,
+                            raw_prune_scale,
+                            sink,
+                            stack,
+                        )
+                    };
+                }
                 #[cfg(not(target_arch = "wasm32"))]
                 match dim {
-                    2 => knn_search_euc_small::<2, _>(
-                        nodes,
-                        order,
-                        coords,
-                        q,
-                        dim,
-                        root_lb,
-                        raw_prune_scale,
-                        sink,
-                        stack,
-                    ),
-                    3 => knn_search_euc_small::<3, _>(
-                        nodes,
-                        order,
-                        coords,
-                        q,
-                        dim,
-                        root_lb,
-                        raw_prune_scale,
-                        sink,
-                        stack,
-                    ),
-                    4 => knn_search_euc_small::<4, _>(
-                        nodes,
-                        order,
-                        coords,
-                        q,
-                        dim,
-                        root_lb,
-                        raw_prune_scale,
-                        sink,
-                        stack,
-                    ),
-                    _ => knn_search_euc_small::<0, _>(
-                        nodes,
-                        order,
-                        coords,
-                        q,
-                        dim,
-                        root_lb,
-                        raw_prune_scale,
-                        sink,
-                        stack,
-                    ),
+                    2 => run_dim!(2),
+                    3 => run_dim!(3),
+                    4 => run_dim!(4),
+                    _ => run_dim!(0),
                 }
                 #[cfg(target_arch = "wasm32")]
-                knn_search_euc_small::<0, _>(
-                    nodes,
-                    order,
-                    coords,
-                    q,
-                    dim,
-                    root_lb,
-                    raw_prune_scale,
-                    sink,
-                    stack,
-                );
+                run_dim!(0);
                 sink.write_sorted_with(|d| Euclidean.finalize_distance(d), idx_row, dist_row);
             },
         );
@@ -1254,26 +1211,7 @@ impl<M: Metric> KdTree<M> {
     /// or cache-oblivious `Veb`) without altering query results.
     pub fn compact(&mut self, layout: TreeLayout) {
         self.layout = layout;
-        if self.nodes.len() <= 1 {
-            return;
-        }
-        compact_binary_arena(
-            &mut self.nodes,
-            layout,
-            |node| {
-                if node.is_leaf() {
-                    (NULL_NODE, NULL_NODE)
-                } else {
-                    (node.left_or_begin, node.right_or_end)
-                }
-            },
-            |node, old_to_new| {
-                if !node.is_leaf() {
-                    node.left_or_begin = old_to_new[node.left_or_begin as usize];
-                    node.right_or_end = old_to_new[node.right_or_end as usize];
-                }
-            },
-        );
+        compact_lr_arena(&mut self.nodes, layout);
         // Invalidate cached dual-tree auxiliary arrays so they are rebuilt in the new node order.
         self.dual_aux = OnceLock::new();
     }
@@ -1317,94 +1255,7 @@ impl<M: Metric> KdTree<M> {
 }
 
 impl<M: Metric> MetricTree for KdTree<M> {
-    #[inline]
-    fn root(&self) -> NodeId {
-        if self.nodes.is_empty() { NULL_NODE } else { 0 }
-    }
-
-    #[inline]
-    fn parent(&self, node: NodeId) -> NodeId {
-        self.dual_aux().parent[node as usize]
-    }
-
-    #[inline]
-    fn num_points(&self) -> usize {
-        self.n_points
-    }
-
-    #[inline]
-    fn num_nodes(&self) -> usize {
-        self.nodes.len()
-    }
-
-    #[inline]
-    fn dim(&self) -> usize {
-        self.dim
-    }
-
-    #[inline]
-    fn is_leaf(&self, node: NodeId) -> bool {
-        self.nodes[node as usize].is_leaf()
-    }
-
-    #[inline]
-    fn children(&self, node: NodeId, out: &mut Vec<NodeId>) {
-        let n = self.nodes[node as usize];
-        if !n.is_leaf() {
-            out.push(n.left_or_begin);
-            out.push(n.right_or_end);
-        }
-    }
-
-    #[inline]
-    fn point_slice(&self, node: NodeId) -> &[PointId] {
-        let n = self.nodes[node as usize];
-        if n.is_leaf() {
-            &self.order[n.left_or_begin as usize..n.right_or_end as usize]
-        } else {
-            let begin = self.dual_aux().points_begin[node as usize] as usize;
-            &self.order[begin..begin + n.count as usize]
-        }
-    }
-
-    #[inline]
-    fn furthest_descendant_dist(&self, node: NodeId) -> Distance {
-        self.dual_aux().furthest_descendant_dist[node as usize]
-    }
-
-    #[inline]
-    fn point_distance(&self, self_pt: PointId, other: &Self, other_pt: PointId) -> Distance {
-        self.metric
-            .distance(self.point_by_id(self_pt), other.point_by_id(other_pt))
-    }
-
-    #[inline]
-    fn min_distance(&self, self_node: NodeId, other: &Self, other_node: NodeId) -> Distance {
-        self.metric
-            .min_dist_aabb_aabb(self.node_aabb(self_node), other.node_aabb(other_node))
-    }
-
-    #[inline]
-    fn max_distance(&self, self_node: NodeId, other: &Self, other_node: NodeId) -> Distance {
-        self.metric
-            .max_dist_aabb_aabb(self.node_aabb(self_node), other.node_aabb(other_node))
-    }
-
-    #[inline]
-    fn min_distance_point(&self, node: NodeId, point: &[f64]) -> Distance {
-        self.metric.min_dist_point_aabb(point, self.node_aabb(node))
-    }
-
-    #[inline]
-    fn raw_point_distance(&self, self_pt: PointId, other: &Self, other_pt: PointId) -> Distance {
-        let a = self.point_by_id(self_pt);
-        let b = other.point_by_id(other_pt);
-        if matches!(self.metric.lp_kind(), Some(LpMetric::Euclidean)) {
-            euclid_dist_sq_unrolled(a, b)
-        } else {
-            self.metric.raw_distance(a, b)
-        }
-    }
+    aabb_binary_metric_tree_methods!(dual_aux, furthest_descendant_dist, point_by_id);
 
     #[inline]
     fn raw_point_distance_at_leaf_pos(
@@ -1426,22 +1277,6 @@ impl<M: Metric> MetricTree for KdTree<M> {
         } else {
             self.metric.raw_distance(a, b)
         }
-    }
-
-    #[inline]
-    fn raw_min_distance(&self, self_node: NodeId, other: &Self, other_node: NodeId) -> Distance {
-        self.metric
-            .min_raw_aabb_aabb(self.node_aabb(self_node), other.node_aabb(other_node))
-    }
-
-    #[inline]
-    fn finalize_distance(&self, raw: Distance) -> Distance {
-        self.metric.finalize_distance(raw)
-    }
-
-    #[inline]
-    fn raw_from_distance(&self, dist: Distance) -> Distance {
-        self.metric.raw_from_distance(dist)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1592,54 +1427,31 @@ impl<M: Metric> MetricTree for KdTree<M> {
             count
         }
 
+        macro_rules! run_boruvka {
+            ($d:literal) => {
+                boruvka_leaf_kernel::<$d>(
+                    coords,
+                    order,
+                    dim,
+                    q_begin,
+                    q_end,
+                    r_begin,
+                    same_leaf,
+                    qc_node,
+                    r_comps,
+                    dsu,
+                    core_raw,
+                    comp_best_dist,
+                    comp_best_edge,
+                )
+            };
+        }
         count += match dim {
             #[cfg(not(target_arch = "wasm32"))]
-            2 => boruvka_leaf_kernel::<2>(
-                coords,
-                order,
-                dim,
-                q_begin,
-                q_end,
-                r_begin,
-                same_leaf,
-                qc_node,
-                r_comps,
-                dsu,
-                core_raw,
-                comp_best_dist,
-                comp_best_edge,
-            ),
+            2 => run_boruvka!(2),
             #[cfg(not(target_arch = "wasm32"))]
-            3 => boruvka_leaf_kernel::<3>(
-                coords,
-                order,
-                dim,
-                q_begin,
-                q_end,
-                r_begin,
-                same_leaf,
-                qc_node,
-                r_comps,
-                dsu,
-                core_raw,
-                comp_best_dist,
-                comp_best_edge,
-            ),
-            _ => boruvka_leaf_kernel::<0>(
-                coords,
-                order,
-                dim,
-                q_begin,
-                q_end,
-                r_begin,
-                same_leaf,
-                qc_node,
-                r_comps,
-                dsu,
-                core_raw,
-                comp_best_dist,
-                comp_best_edge,
-            ),
+            3 => run_boruvka!(3),
+            _ => run_boruvka!(0),
         };
         Some(count)
     }
@@ -2141,16 +1953,7 @@ fn build_kd_parallel(
     };
     let Some((split_dim, left_max, right_min, mid)) = split else {
         return (
-            vec![KdNode {
-                left_max: f64::NAN,
-                right_min: f64::NAN,
-                cut_lo: f64::NAN,
-                cut_hi: f64::NAN,
-                left_or_begin: global_begin as u32,
-                right_or_end: (global_begin + count) as u32,
-                split_dim: u32::MAX,
-                count: count as u32,
-            }],
+            vec![KdNode::leaf(global_begin, global_begin + count)],
             depth,
         );
     };
@@ -2293,16 +2096,10 @@ impl<'a> KdBuilder<'a> {
         let node_id = self.nodes.len() as NodeId;
         self.height = self.height.max(depth);
         let count = end - begin;
-        self.nodes.push(KdNode {
-            left_max: f64::NAN,
-            right_min: f64::NAN,
-            cut_lo: f64::NAN,
-            cut_hi: f64::NAN,
-            left_or_begin: (self.global_begin + begin) as u32,
-            right_or_end: (self.global_begin + end) as u32,
-            split_dim: u32::MAX,
-            count: count as u32,
-        });
+        self.nodes.push(KdNode::leaf(
+            self.global_begin + begin,
+            self.global_begin + end,
+        ));
 
         if count <= self.leaf_size {
             return node_id;

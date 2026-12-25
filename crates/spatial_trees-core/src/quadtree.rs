@@ -353,15 +353,6 @@ impl QuadTree {
 
     #[inline]
     fn dual_aux(&self) -> &QuadDualAux {
-        if let Some(aux) = self.dual_aux.get() {
-            return aux;
-        }
-        self.init_dual_aux()
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn init_dual_aux(&self) -> &QuadDualAux {
         self.dual_aux.get_or_init(|| self.compute_dual_aux())
     }
 

@@ -2,11 +2,11 @@
 
 use numpy::{PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
-use spatial_trees_core::{GeneralMetric, NNDescent, NNDescentConfig, Precomputed};
+use spatial_trees_core::{GeneralMetric, NNDescent, NNDescentConfig};
 
 use crate::convert::{
-    CsrArrays, KnnArrays, csr_to_py, extract_square_matrix, knn_to_py, to_py_err, to_pyarray2,
-    widen_u32, widen_usize,
+    CsrArrays, KnnArrays, csr_to_py, detached, knn_to_py, to_py_err, to_pyarray2, widen_u32,
+    widen_usize, with_condensed_precomputed, with_square_precomputed,
 };
 
 type StatsTuple = (u32, u64, u64, usize, usize);
@@ -77,9 +77,7 @@ impl PyNNDescent {
         let gm = GeneralMetric::from_spec(metric, p).map_err(to_py_err)?;
         let cfg = unpack_config(config);
         let view = points.as_array();
-        let inner = py
-            .allow_threads(|| NNDescent::build(view, gm, cfg))
-            .map_err(to_py_err)?;
+        let inner = detached(py, || NNDescent::build(view, gm, cfg))?;
         Ok(Self { inner })
     }
 
@@ -89,14 +87,9 @@ impl PyNNDescent {
         matrix: PyReadonlyArray2<'_, f64>,
         config: NNDescentConfigTuple,
     ) -> PyResult<Self> {
-        let (n, flat) = extract_square_matrix(matrix)?;
         let cfg = unpack_config(config);
-        let inner = py
-            .allow_threads(|| {
-                let pre = Precomputed::from_square(n, &flat)?;
-                NNDescent::from_precomputed(pre, cfg)
-            })
-            .map_err(to_py_err)?;
+        let inner =
+            with_square_precomputed(py, matrix, |pre| NNDescent::from_precomputed(pre, cfg))?;
         Ok(Self { inner })
     }
 
@@ -107,14 +100,10 @@ impl PyNNDescent {
         condensed: PyReadonlyArray1<'_, f64>,
         config: NNDescentConfigTuple,
     ) -> PyResult<Self> {
-        let vals = condensed.as_slice()?.to_vec();
         let cfg = unpack_config(config);
-        let inner = py
-            .allow_threads(|| {
-                let pre = Precomputed::from_condensed(n_points, vals)?;
-                NNDescent::from_precomputed(pre, cfg)
-            })
-            .map_err(to_py_err)?;
+        let inner = with_condensed_precomputed(py, n_points, condensed, |pre| {
+            NNDescent::from_precomputed(pre, cfg)
+        })?;
         Ok(Self { inner })
     }
 

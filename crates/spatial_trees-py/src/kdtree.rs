@@ -1,13 +1,13 @@
 //! PyO3 bindings for [`spatial_trees_core::KdTree`].
 
-use numpy::{PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
+use numpy::{PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use spatial_trees_core::{KdTree, LpMetric, Metric, MetricTree, SplitRule};
 
 use crate::convert::{
-    BoundsPair, CsrArrays, KnnArrays, csr_to_py, node_ids_to_i64, to_py_err, to_pyarray2,
-    widen_u32, widen_u32_slice, widen_usize,
+    BoundsPair, KnnArrays, detached, impl_py_tree, node_ids_to_i64, to_py_err, to_pyarray2,
+    widen_u32_slice,
 };
 
 struct SendPtr(*const f64);
@@ -55,6 +55,8 @@ pub struct PyKdTree {
     _borrowed_points: Option<Py<PyArray2<f64>>>,
 }
 
+impl_py_tree!(PyKdTree, num_nodes, @radius, @box_query);
+
 #[pymethods]
 impl PyKdTree {
     #[new]
@@ -73,9 +75,7 @@ impl PyKdTree {
         let ro = points.readonly();
         let view = ro.as_array();
         if copy_data {
-            let inner = py
-                .allow_threads(|| KdTree::build(view, lp, leaf_size, rule))
-                .map_err(to_py_err)?;
+            let inner = detached(py, || KdTree::build(view, lp, leaf_size, rule))?;
             Ok(Self {
                 inner,
                 _borrowed_points: None,
@@ -88,14 +88,12 @@ impl PyKdTree {
                 ));
             };
             let ptr = SendPtr(slice.as_ptr());
-            let inner = py
-                .allow_threads(move || {
-                    let raw = ptr;
-                    // SAFETY: `points` is pinned alive in `_borrowed_points` for the entire
-                    // lifetime of `Self`, and `inner` drops before `_borrowed_points`.
-                    unsafe { KdTree::build_borrowed(raw.0, n_points, dim, lp, leaf_size, rule) }
-                })
-                .map_err(to_py_err)?;
+            let inner = detached(py, move || {
+                let raw = ptr;
+                // SAFETY: `points` is pinned alive in `_borrowed_points` for the entire
+                // lifetime of `Self`, and `inner` drops before `_borrowed_points`.
+                unsafe { KdTree::build_borrowed(raw.0, n_points, dim, lp, leaf_size, rule) }
+            })?;
             drop(ro);
             Ok(Self {
                 inner,
@@ -107,26 +105,6 @@ impl PyKdTree {
     #[getter]
     fn copy_data(&self) -> bool {
         !self.inner.is_borrowed()
-    }
-
-    #[getter]
-    fn n_points(&self) -> usize {
-        self.inner.num_points()
-    }
-
-    #[getter]
-    fn dim(&self) -> usize {
-        self.inner.dim()
-    }
-
-    #[getter]
-    fn n_nodes(&self) -> usize {
-        self.inner.num_nodes()
-    }
-
-    #[getter]
-    fn height(&self) -> u32 {
-        self.inner.height()
     }
 
     #[getter]
@@ -184,58 +162,14 @@ impl PyKdTree {
         let mut idx_buf = SendMutSlice(idx_arr.data(), len);
         let mut dist_buf = SendMutSlice(dist_arr.data(), len);
 
-        py.allow_threads(move || {
+        detached(py, move || {
             // SAFETY: Both arrays are uniquely owned and live for the entire closure.
             let out_idx = unsafe { idx_buf.as_slice_mut() };
             let out_dist = unsafe { dist_buf.as_slice_mut() };
             self.inner
                 .query_knn_approx_into_i64(view, k, eps, out_idx, out_dist)
-        })
-        .map_err(to_py_err)?;
+        })?;
         Ok((idx_arr, dist_arr))
-    }
-
-    /// Counts neighbors within closed radius `radius` using whole-box acceptance.
-    fn count_radius<'py>(
-        &self,
-        py: Python<'py>,
-        queries: PyReadonlyArray2<'py, f64>,
-        radius: f64,
-    ) -> PyResult<Bound<'py, PyArray1<i64>>> {
-        let view = queries.as_array();
-        let out = py
-            .allow_threads(|| self.inner.count_radius(view, radius).map(widen_usize))
-            .map_err(to_py_err)?;
-        Ok(PyArray1::from_vec(py, out))
-    }
-
-    /// Returns sorted point indices inside the closed $d$-dimensional box `[low, high]`.
-    fn query_box<'py>(
-        &self,
-        py: Python<'py>,
-        low: PyReadonlyArray1<'py, f64>,
-        high: PyReadonlyArray1<'py, f64>,
-    ) -> PyResult<Bound<'py, PyArray1<i64>>> {
-        let lo = low.as_slice()?;
-        let hi = high.as_slice()?;
-        let out = py
-            .allow_threads(|| self.inner.query_box(lo, hi).map(widen_u32))
-            .map_err(to_py_err)?;
-        Ok(PyArray1::from_vec(py, out))
-    }
-
-    /// Computes all neighbors within closed radius `radius`, returning canonical CSR arrays.
-    fn query_radius<'py>(
-        &self,
-        py: Python<'py>,
-        queries: PyReadonlyArray2<'py, f64>,
-        radius: f64,
-    ) -> PyResult<CsrArrays<'py>> {
-        let view = queries.as_array();
-        let csr = py
-            .allow_threads(|| self.inner.query_radius(view, radius))
-            .map_err(to_py_err)?;
-        Ok(csr_to_py(py, csr))
     }
 
     /// Reorders the node arena into `dfs`, `bfs`, or `veb` cache-oblivious layout.

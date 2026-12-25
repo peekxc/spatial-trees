@@ -130,6 +130,61 @@ pub trait Metric: Clone + Send + Sync {
     fn name(&self) -> String;
 }
 
+/// Emits separable left-fold AABB bound methods (`min_raw_point_aabb`, `max_raw_point_aabb`,
+/// optional `min_raw_aabb_aabb`, and `max_raw_aabb_aabb`) with identical left-fold evaluation.
+macro_rules! separable_aabb_bounds {
+    (@point_and_max |$self:ident, $acc:ident, $g:ident| $fold:expr) => {
+        #[inline]
+        fn min_raw_point_aabb(&$self, point: &[f64], aabb: AabbView<'_>) -> Distance {
+            point.iter().zip(aabb.min.iter()).zip(aabb.max.iter()).fold(
+                0.0_f64,
+                |$acc, ((&x, &lo), &hi)| {
+                    let $g = point_interval_min_gap(x, lo, hi);
+                    $fold
+                },
+            )
+        }
+
+        #[inline]
+        fn max_raw_point_aabb(&$self, point: &[f64], aabb: AabbView<'_>) -> Distance {
+            point.iter().zip(aabb.min.iter()).zip(aabb.max.iter()).fold(
+                0.0_f64,
+                |$acc, ((&x, &lo), &hi)| {
+                    let $g = point_interval_max_gap(x, lo, hi);
+                    $fold
+                },
+            )
+        }
+
+        #[inline]
+        fn max_raw_aabb_aabb(&$self, a: AabbView<'_>, b: AabbView<'_>) -> Distance {
+            a.min
+                .iter()
+                .zip(a.max.iter())
+                .zip(b.min.iter().zip(b.max.iter()))
+                .fold(0.0_f64, |$acc, ((&a_lo, &a_hi), (&b_lo, &b_hi))| {
+                    let $g = interval_max_gap(a_lo, a_hi, b_lo, b_hi);
+                    $fold
+                })
+        }
+    };
+    (all |$self:ident, $acc:ident, $g:ident| $fold:expr) => {
+        separable_aabb_bounds!(@point_and_max |$self, $acc, $g| $fold);
+
+        #[inline]
+        fn min_raw_aabb_aabb(&$self, a: AabbView<'_>, b: AabbView<'_>) -> Distance {
+            a.min
+                .iter()
+                .zip(a.max.iter())
+                .zip(b.min.iter().zip(b.max.iter()))
+                .fold(0.0_f64, |$acc, ((&a_lo, &a_hi), (&b_lo, &b_hi))| {
+                    let $g = interval_min_gap(a_lo, a_hi, b_lo, b_hi);
+                    $fold
+                })
+        }
+    };
+}
+
 /// Standard Euclidean ($L_2$) metric with squared-distance inner-loop fast path.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Euclidean;
@@ -189,27 +244,7 @@ impl Metric for Euclidean {
         Some(LpMetric::Euclidean)
     }
 
-    #[inline]
-    fn min_raw_point_aabb(&self, point: &[f64], aabb: AabbView<'_>) -> Distance {
-        point.iter().zip(aabb.min.iter()).zip(aabb.max.iter()).fold(
-            0.0_f64,
-            |acc, ((&x, &lo), &hi)| {
-                let g = point_interval_min_gap(x, lo, hi);
-                acc + g * g
-            },
-        )
-    }
-
-    #[inline]
-    fn max_raw_point_aabb(&self, point: &[f64], aabb: AabbView<'_>) -> Distance {
-        point.iter().zip(aabb.min.iter()).zip(aabb.max.iter()).fold(
-            0.0_f64,
-            |acc, ((&x, &lo), &hi)| {
-                let g = point_interval_max_gap(x, lo, hi);
-                acc + g * g
-            },
-        )
-    }
+    separable_aabb_bounds!(@point_and_max |self, acc, g| acc + g * g);
 
     #[inline]
     fn min_raw_aabb_aabb(&self, a: AabbView<'_>, b: AabbView<'_>) -> Distance {
@@ -242,18 +277,6 @@ impl Metric for Euclidean {
                     acc + g * g
                 }),
         }
-    }
-
-    #[inline]
-    fn max_raw_aabb_aabb(&self, a: AabbView<'_>, b: AabbView<'_>) -> Distance {
-        a.min
-            .iter()
-            .zip(a.max.iter())
-            .zip(b.min.iter().zip(b.max.iter()))
-            .fold(0.0_f64, |acc, ((&a_lo, &a_hi), (&b_lo, &b_hi))| {
-                let g = interval_max_gap(a_lo, a_hi, b_lo, b_hi);
-                acc + g * g
-            })
     }
 
     fn name(&self) -> String {
@@ -304,49 +327,7 @@ impl Metric for Manhattan {
         Some(LpMetric::Manhattan)
     }
 
-    #[inline]
-    fn min_raw_point_aabb(&self, point: &[f64], aabb: AabbView<'_>) -> Distance {
-        point
-            .iter()
-            .zip(aabb.min.iter())
-            .zip(aabb.max.iter())
-            .fold(0.0_f64, |acc, ((&x, &lo), &hi)| {
-                acc + point_interval_min_gap(x, lo, hi)
-            })
-    }
-
-    #[inline]
-    fn max_raw_point_aabb(&self, point: &[f64], aabb: AabbView<'_>) -> Distance {
-        point
-            .iter()
-            .zip(aabb.min.iter())
-            .zip(aabb.max.iter())
-            .fold(0.0_f64, |acc, ((&x, &lo), &hi)| {
-                acc + point_interval_max_gap(x, lo, hi)
-            })
-    }
-
-    #[inline]
-    fn min_raw_aabb_aabb(&self, a: AabbView<'_>, b: AabbView<'_>) -> Distance {
-        a.min
-            .iter()
-            .zip(a.max.iter())
-            .zip(b.min.iter().zip(b.max.iter()))
-            .fold(0.0_f64, |acc, ((&a_lo, &a_hi), (&b_lo, &b_hi))| {
-                acc + interval_min_gap(a_lo, a_hi, b_lo, b_hi)
-            })
-    }
-
-    #[inline]
-    fn max_raw_aabb_aabb(&self, a: AabbView<'_>, b: AabbView<'_>) -> Distance {
-        a.min
-            .iter()
-            .zip(a.max.iter())
-            .zip(b.min.iter().zip(b.max.iter()))
-            .fold(0.0_f64, |acc, ((&a_lo, &a_hi), (&b_lo, &b_hi))| {
-                acc + interval_max_gap(a_lo, a_hi, b_lo, b_hi)
-            })
-    }
+    separable_aabb_bounds!(all | self, acc, g | acc + g);
 
     fn name(&self) -> String {
         "manhattan".to_string()
@@ -386,49 +367,7 @@ impl Metric for Chebyshev {
         Some(LpMetric::Chebyshev)
     }
 
-    #[inline]
-    fn min_raw_point_aabb(&self, point: &[f64], aabb: AabbView<'_>) -> Distance {
-        point
-            .iter()
-            .zip(aabb.min.iter())
-            .zip(aabb.max.iter())
-            .fold(0.0_f64, |acc, ((&x, &lo), &hi)| {
-                acc.max(point_interval_min_gap(x, lo, hi))
-            })
-    }
-
-    #[inline]
-    fn max_raw_point_aabb(&self, point: &[f64], aabb: AabbView<'_>) -> Distance {
-        point
-            .iter()
-            .zip(aabb.min.iter())
-            .zip(aabb.max.iter())
-            .fold(0.0_f64, |acc, ((&x, &lo), &hi)| {
-                acc.max(point_interval_max_gap(x, lo, hi))
-            })
-    }
-
-    #[inline]
-    fn min_raw_aabb_aabb(&self, a: AabbView<'_>, b: AabbView<'_>) -> Distance {
-        a.min
-            .iter()
-            .zip(a.max.iter())
-            .zip(b.min.iter().zip(b.max.iter()))
-            .fold(0.0_f64, |acc, ((&a_lo, &a_hi), (&b_lo, &b_hi))| {
-                acc.max(interval_min_gap(a_lo, a_hi, b_lo, b_hi))
-            })
-    }
-
-    #[inline]
-    fn max_raw_aabb_aabb(&self, a: AabbView<'_>, b: AabbView<'_>) -> Distance {
-        a.min
-            .iter()
-            .zip(a.max.iter())
-            .zip(b.min.iter().zip(b.max.iter()))
-            .fold(0.0_f64, |acc, ((&a_lo, &a_hi), (&b_lo, &b_hi))| {
-                acc.max(interval_max_gap(a_lo, a_hi, b_lo, b_hi))
-            })
-    }
+    separable_aabb_bounds!(all | self, acc, g | acc.max(g));
 
     fn name(&self) -> String {
         "chebyshev".to_string()
@@ -509,49 +448,7 @@ impl Metric for Minkowski {
         Some(LpMetric::Minkowski(*self))
     }
 
-    #[inline]
-    fn min_raw_point_aabb(&self, point: &[f64], aabb: AabbView<'_>) -> Distance {
-        point
-            .iter()
-            .zip(aabb.min.iter())
-            .zip(aabb.max.iter())
-            .fold(0.0_f64, |acc, ((&x, &lo), &hi)| {
-                acc + point_interval_min_gap(x, lo, hi).powf(self.p)
-            })
-    }
-
-    #[inline]
-    fn max_raw_point_aabb(&self, point: &[f64], aabb: AabbView<'_>) -> Distance {
-        point
-            .iter()
-            .zip(aabb.min.iter())
-            .zip(aabb.max.iter())
-            .fold(0.0_f64, |acc, ((&x, &lo), &hi)| {
-                acc + point_interval_max_gap(x, lo, hi).powf(self.p)
-            })
-    }
-
-    #[inline]
-    fn min_raw_aabb_aabb(&self, a: AabbView<'_>, b: AabbView<'_>) -> Distance {
-        a.min
-            .iter()
-            .zip(a.max.iter())
-            .zip(b.min.iter().zip(b.max.iter()))
-            .fold(0.0_f64, |acc, ((&a_lo, &a_hi), (&b_lo, &b_hi))| {
-                acc + interval_min_gap(a_lo, a_hi, b_lo, b_hi).powf(self.p)
-            })
-    }
-
-    #[inline]
-    fn max_raw_aabb_aabb(&self, a: AabbView<'_>, b: AabbView<'_>) -> Distance {
-        a.min
-            .iter()
-            .zip(a.max.iter())
-            .zip(b.min.iter().zip(b.max.iter()))
-            .fold(0.0_f64, |acc, ((&a_lo, &a_hi), (&b_lo, &b_hi))| {
-                acc + interval_max_gap(a_lo, a_hi, b_lo, b_hi).powf(self.p)
-            })
-    }
+    separable_aabb_bounds!(all | self, acc, g | acc + g.powf(self.p));
 
     fn name(&self) -> String {
         err_msg!("minkowski", "minkowski({})", self.p)

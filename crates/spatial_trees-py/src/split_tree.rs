@@ -2,14 +2,13 @@
 
 use std::sync::Arc;
 
-use numpy::{PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
+use numpy::{PyArray1, PyArray2, PyReadonlyArray2};
 use pyo3::exceptions::PyIndexError;
 use pyo3::prelude::*;
 use spatial_trees_core::{LpMetric, Metric, MetricTree, SplitTree, TreeLayout};
 
 use crate::convert::{
-    BoundsPair, CsrArrays, KnnArrays, csr_to_py, knn_to_py, node_ids_to_i64, to_py_err,
-    to_pyarray2, widen_u32, widen_u32_slice, widen_usize,
+    BoundsPair, detached, impl_py_tree, node_ids_to_i64, to_py_err, to_pyarray2, widen_u32_slice,
 };
 
 type SplitMetaTuple = (usize, usize, usize, u32);
@@ -35,6 +34,15 @@ pub struct PySplitTree {
     pub(crate) inner: Arc<SplitTree<LpMetric>>,
 }
 
+impl_py_tree!(
+    PySplitTree,
+    num_nodes,
+    @knn(query_knn_approx),
+    @radius,
+    @box_query,
+    @verify
+);
+
 #[pymethods]
 impl PySplitTree {
     #[new]
@@ -47,32 +55,10 @@ impl PySplitTree {
     ) -> PyResult<Self> {
         let lp = LpMetric::from_spec(metric, p).map_err(to_py_err)?;
         let view = points.as_array();
-        let tree = py
-            .allow_threads(|| SplitTree::build(view, lp))
-            .map_err(to_py_err)?;
+        let tree = detached(py, || SplitTree::build(view, lp))?;
         Ok(Self {
             inner: Arc::new(tree),
         })
-    }
-
-    #[getter]
-    fn n_points(&self) -> usize {
-        self.inner.num_points()
-    }
-
-    #[getter]
-    fn dim(&self) -> usize {
-        self.inner.dim()
-    }
-
-    #[getter]
-    fn n_nodes(&self) -> usize {
-        self.inner.num_nodes()
-    }
-
-    #[getter]
-    fn height(&self) -> u32 {
-        self.inner.height()
     }
 
     #[getter]
@@ -116,65 +102,6 @@ impl PySplitTree {
         let lay = TreeLayout::from_name(layout).map_err(to_py_err)?;
         py.allow_threads(|| Arc::make_mut(&mut self.inner).compact(lay));
         Ok(())
-    }
-
-    fn verify_invariants(&self) -> PyResult<()> {
-        self.inner.verify_invariants().map_err(to_py_err)
-    }
-
-    #[pyo3(signature = (queries, k=1, eps=0.0))]
-    fn query_knn<'py>(
-        &self,
-        py: Python<'py>,
-        queries: PyReadonlyArray2<'py, f64>,
-        k: usize,
-        eps: f64,
-    ) -> PyResult<KnnArrays<'py>> {
-        let view = queries.as_array();
-        let res = py
-            .allow_threads(|| self.inner.query_knn_approx(view, k, eps))
-            .map_err(to_py_err)?;
-        knn_to_py(py, res)
-    }
-
-    fn query_radius<'py>(
-        &self,
-        py: Python<'py>,
-        queries: PyReadonlyArray2<'py, f64>,
-        radius: f64,
-    ) -> PyResult<CsrArrays<'py>> {
-        let view = queries.as_array();
-        let csr = py
-            .allow_threads(|| self.inner.query_radius(view, radius))
-            .map_err(to_py_err)?;
-        Ok(csr_to_py(py, csr))
-    }
-
-    fn count_radius<'py>(
-        &self,
-        py: Python<'py>,
-        queries: PyReadonlyArray2<'py, f64>,
-        radius: f64,
-    ) -> PyResult<Bound<'py, PyArray1<i64>>> {
-        let view = queries.as_array();
-        let out = py
-            .allow_threads(|| self.inner.count_radius(view, radius).map(widen_usize))
-            .map_err(to_py_err)?;
-        Ok(PyArray1::from_vec(py, out))
-    }
-
-    fn query_box<'py>(
-        &self,
-        py: Python<'py>,
-        low: PyReadonlyArray1<'py, f64>,
-        high: PyReadonlyArray1<'py, f64>,
-    ) -> PyResult<Bound<'py, PyArray1<i64>>> {
-        let lo = low.as_slice()?;
-        let hi = high.as_slice()?;
-        let out = py
-            .allow_threads(|| self.inner.query_box(lo, hi).map(widen_u32))
-            .map_err(to_py_err)?;
-        Ok(PyArray1::from_vec(py, out))
     }
 
     fn structure<'py>(&self, py: Python<'py>) -> PyResult<SplitStructureTuple<'py>> {

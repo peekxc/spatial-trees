@@ -1,13 +1,15 @@
 //! PyO3 bindings for [`spatial_trees_core::CoverTree`].
 
+use std::sync::Arc;
+
 use numpy::{PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use spatial_trees_core::{CoverMetric, CoverTree, MetricTree, PointId, Precomputed};
+use spatial_trees_core::{CoverMetric, CoverTree, MetricTree, PointId};
 
 use crate::convert::{
-    CsrArrays, KnnArrays, csr_to_py, extract_square_matrix, knn_to_py, node_ids_to_i64, to_py_err,
-    to_pyarray2, widen_u32, widen_u32_slice, widen_usize,
+    detached, impl_py_tree, node_ids_to_i64, to_py_err, to_pyarray2, widen_u32, widen_u32_slice,
+    with_condensed_precomputed, with_square_precomputed,
 };
 
 type CoverMetaTuple = (usize, usize, usize, f64);
@@ -24,8 +26,16 @@ type CoverStructureTuple<'py> = (CoverMetaTuple, CoverArrayTuple<'py>);
 /// Compiled Rust Simplified Nearest-Ancestor Cover Tree exposed as `spatial_trees._core._CoverTree`.
 #[pyclass(name = "_CoverTree", module = "spatial_trees._core")]
 pub struct PyCoverTree {
-    pub(crate) inner: CoverTree,
+    pub(crate) inner: Arc<CoverTree>,
 }
+
+impl_py_tree!(
+    PyCoverTree,
+    num_logical_nodes,
+    @knn(query_knn_approx),
+    @radius,
+    @verify
+);
 
 #[pymethods]
 impl PyCoverTree {
@@ -40,23 +50,20 @@ impl PyCoverTree {
     ) -> PyResult<Self> {
         let cm = CoverMetric::from_spec(metric, p).map_err(to_py_err)?;
         let view = points.as_array();
-        let inner = py
-            .allow_threads(|| CoverTree::build(view, cm, base))
-            .map_err(to_py_err)?;
-        Ok(Self { inner })
+        let inner = detached(py, || CoverTree::build(view, cm, base))?;
+        Ok(Self {
+            inner: Arc::new(inner),
+        })
     }
 
     #[staticmethod]
     #[pyo3(signature = (matrix, base=1.3))]
     fn from_square(py: Python<'_>, matrix: PyReadonlyArray2<'_, f64>, base: f64) -> PyResult<Self> {
-        let (n, flat) = extract_square_matrix(matrix)?;
-        let inner = py
-            .allow_threads(|| {
-                let pre = Precomputed::from_square(n, &flat)?;
-                CoverTree::from_precomputed(pre, base)
-            })
-            .map_err(to_py_err)?;
-        Ok(Self { inner })
+        let inner =
+            with_square_precomputed(py, matrix, |pre| CoverTree::from_precomputed(pre, base))?;
+        Ok(Self {
+            inner: Arc::new(inner),
+        })
     }
 
     #[staticmethod]
@@ -67,29 +74,12 @@ impl PyCoverTree {
         condensed: PyReadonlyArray1<'_, f64>,
         base: f64,
     ) -> PyResult<Self> {
-        let vals: Vec<f64> = condensed.as_slice()?.to_vec();
-        let inner = py
-            .allow_threads(|| {
-                let pre = Precomputed::from_condensed(n_points, vals)?;
-                CoverTree::from_precomputed(pre, base)
-            })
-            .map_err(to_py_err)?;
-        Ok(Self { inner })
-    }
-
-    #[getter]
-    fn n_points(&self) -> usize {
-        self.inner.num_points()
-    }
-
-    #[getter]
-    fn dim(&self) -> usize {
-        self.inner.dim()
-    }
-
-    #[getter]
-    fn n_nodes(&self) -> usize {
-        self.inner.num_logical_nodes()
+        let inner = with_condensed_precomputed(py, n_points, condensed, |pre| {
+            CoverTree::from_precomputed(pre, base)
+        })?;
+        Ok(Self {
+            inner: Arc::new(inner),
+        })
     }
 
     #[getter]
@@ -105,11 +95,6 @@ impl PyCoverTree {
     #[getter]
     fn metric(&self) -> String {
         self.inner.metric().name()
-    }
-
-    #[getter]
-    fn height(&self) -> u32 {
-        self.inner.height()
     }
 
     #[getter]
@@ -144,9 +129,7 @@ impl PyCoverTree {
         py: Python<'py>,
         radius: f64,
     ) -> PyResult<Bound<'py, PyArray1<i64>>> {
-        let ids = py
-            .allow_threads(|| self.inner.net_at_radius(radius))
-            .map_err(to_py_err)?;
+        let ids = detached(py, || self.inner.net_at_radius(radius))?;
         Ok(PyArray1::from_vec(py, widen_u32(ids)))
     }
 
@@ -156,9 +139,7 @@ impl PyCoverTree {
         points: PyReadonlyArray2<'py, f64>,
     ) -> PyResult<Bound<'py, PyArray1<i64>>> {
         let view = points.as_array();
-        let ids = py
-            .allow_threads(|| self.inner.insert(view))
-            .map_err(to_py_err)?;
+        let ids = detached(py, || Arc::make_mut(&mut self.inner).insert(view))?;
         Ok(PyArray1::from_vec(py, widen_u32(ids)))
     }
 
@@ -174,58 +155,11 @@ impl PyCoverTree {
             }
             ids.push(idx as PointId);
         }
-        py.allow_threads(|| self.inner.remove(&ids))
-            .map_err(to_py_err)
+        detached(py, || Arc::make_mut(&mut self.inner).remove(&ids))
     }
 
     fn compact(&mut self, py: Python<'_>) {
-        py.allow_threads(|| self.inner.compact());
-    }
-
-    fn verify_invariants(&self, py: Python<'_>) -> PyResult<()> {
-        py.allow_threads(|| self.inner.verify_invariants())
-            .map_err(to_py_err)
-    }
-
-    #[pyo3(signature = (queries, k=1, eps=0.0))]
-    fn query_knn<'py>(
-        &self,
-        py: Python<'py>,
-        queries: PyReadonlyArray2<'py, f64>,
-        k: usize,
-        eps: f64,
-    ) -> PyResult<KnnArrays<'py>> {
-        let view = queries.as_array();
-        let res = py
-            .allow_threads(|| self.inner.query_knn_approx(view, k, eps))
-            .map_err(to_py_err)?;
-        knn_to_py(py, res)
-    }
-
-    fn count_radius<'py>(
-        &self,
-        py: Python<'py>,
-        queries: PyReadonlyArray2<'py, f64>,
-        radius: f64,
-    ) -> PyResult<Bound<'py, PyArray1<i64>>> {
-        let view = queries.as_array();
-        let out = py
-            .allow_threads(|| self.inner.count_radius(view, radius).map(widen_usize))
-            .map_err(to_py_err)?;
-        Ok(PyArray1::from_vec(py, out))
-    }
-
-    fn query_radius<'py>(
-        &self,
-        py: Python<'py>,
-        queries: PyReadonlyArray2<'py, f64>,
-        radius: f64,
-    ) -> PyResult<CsrArrays<'py>> {
-        let view = queries.as_array();
-        let csr = py
-            .allow_threads(|| self.inner.query_radius(view, radius))
-            .map_err(to_py_err)?;
-        Ok(csr_to_py(py, csr))
+        py.allow_threads(|| Arc::make_mut(&mut self.inner).compact());
     }
 
     fn structure<'py>(&self, py: Python<'py>) -> PyResult<CoverStructureTuple<'py>> {

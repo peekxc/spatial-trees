@@ -25,18 +25,21 @@ full = [
     "mst",
     "inspect",
 ]
-kdtree = []
-covertree = []
-greedy-tree = []
+kdtree = ["_knn", "_csr"]
+covertree = ["_knn", "_csr"]
+greedy-tree = ["_knn", "_csr"]
 metric-trees = ["covertree", "greedy-tree", "nndescent"]
-wspd = []
-quadtree = []
+wspd = ["_knn", "_csr", "_mst-result"]
+quadtree = ["_knn", "_csr"]
 kernels = ["quadtree"]
 segment-tree = []
 btree = []
-nndescent = []
-mst = []
+nndescent = ["_knn"]
+mst = ["_mst-result"]
 inspect = []
+_knn = []
+_csr = []
+_mst-result = []
 
 [dependencies]
 spatial_trees-core = { path = "../spatial_trees-core", default-features = false, features = ["compact-errors"] }

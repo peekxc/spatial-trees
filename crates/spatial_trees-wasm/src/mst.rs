@@ -114,24 +114,22 @@ pub fn mst_mutual_reachability(
     }
     let k_eff = k.min(n);
     let name = metric.as_deref().unwrap_or("euclidean");
+    macro_rules! run_mr {
+        ($tree:expr) => {{
+            let tree = $tree;
+            let knn = tree
+                .query_knn_approx_flat(mat, k_eff, 0.0)
+                .map_err(to_js_err)?;
+            let cores = core_distances_from_knn(&knn, n, k_eff);
+            let res = dual_tree_mutual_reachability_mst_dfs(&tree, &cores).map_err(to_js_err)?;
+            Ok(pack_mr_mst(res, cores))
+        }};
+    }
     if let Ok(lp) = LpMetric::from_spec(name, p) {
-        let tree =
-            CoreKdTree::build_flat(mat, lp, 16, SplitRule::SlidingMidpoint).map_err(to_js_err)?;
-        let knn = tree
-            .query_knn_approx_flat(mat, k_eff, 0.0)
-            .map_err(to_js_err)?;
-        let cores = core_distances_from_knn(&knn, n, k_eff);
-        let res = dual_tree_mutual_reachability_mst_dfs(&tree, &cores).map_err(to_js_err)?;
-        Ok(pack_mr_mst(res, cores))
+        run_mr!(CoreKdTree::build_flat(mat, lp, 16, SplitRule::SlidingMidpoint).map_err(to_js_err)?)
     } else {
         let gm = parse_general_metric(name, p)?;
-        let tree = CoreCoverTree::build_flat(mat, CoverMetric::from(gm), 1.3).map_err(to_js_err)?;
-        let knn = tree
-            .query_knn_approx_flat(mat, k_eff, 0.0)
-            .map_err(to_js_err)?;
-        let cores = core_distances_from_knn(&knn, n, k_eff);
-        let res = dual_tree_mutual_reachability_mst_dfs(&tree, &cores).map_err(to_js_err)?;
-        Ok(pack_mr_mst(res, cores))
+        run_mr!(CoreCoverTree::build_flat(mat, CoverMetric::from(gm), 1.3).map_err(to_js_err)?)
     }
 }
 

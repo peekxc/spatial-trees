@@ -198,91 +198,71 @@ impl QuadraticSummary {
     }
 }
 
+pub(crate) trait KernelValue: Copy + Default + Send + Sync {
+    fn add_assign(&mut self, delta: Self);
+}
+
+impl KernelValue for f64 {
+    #[inline(always)]
+    fn add_assign(&mut self, delta: Self) {
+        *self += delta;
+    }
+}
+
+impl KernelValue for [f64; 2] {
+    #[inline(always)]
+    fn add_assign(&mut self, delta: Self) {
+        self[0] += delta[0];
+        self[1] += delta[1];
+    }
+}
+
 macro_rules! impl_kernel_sum {
-    (vec $ty:ty, |$self:ident, $target:ident, $s:ident| $quad_body:block) => {
+    ($out:ty, $ty:ty, |$self:ident, $target:ident, $s:ident| $quad_body:block) => {
         impl KernelSum<CentroidSummary> for $ty {
-            type Output = [f64; 2];
+            type Output = $out;
 
             #[inline]
-            fn direct(&self, target: [f64; 2], src_pos: [f64; 2], value: f64) -> [f64; 2] {
+            fn direct(&self, target: [f64; 2], src_pos: [f64; 2], value: f64) -> $out {
                 self.eval_point(target, src_pos, value)
             }
 
             #[inline]
-            fn far_field(&self, target: [f64; 2], s: &CentroidSummary) -> [f64; 2] {
+            fn far_field(&self, target: [f64; 2], s: &CentroidSummary) -> $out {
                 self.eval_point(target, s.centroid, s.weight)
             }
 
             #[inline]
-            fn accumulate(&self, acc: &mut [f64; 2], delta: [f64; 2]) {
-                acc[0] += delta[0];
-                acc[1] += delta[1];
+            fn accumulate(&self, acc: &mut $out, delta: $out) {
+                KernelValue::add_assign(acc, delta);
             }
         }
 
         impl KernelSum<QuadraticSummary> for $ty {
-            type Output = [f64; 2];
+            type Output = $out;
 
             #[inline]
-            fn direct(&self, target: [f64; 2], src_pos: [f64; 2], value: f64) -> [f64; 2] {
+            fn direct(&self, target: [f64; 2], src_pos: [f64; 2], value: f64) -> $out {
                 self.eval_point(target, src_pos, value)
             }
 
             #[inline]
-            fn far_field(&$self, $target: [f64; 2], $s: &QuadraticSummary) -> [f64; 2] $quad_body
+            fn far_field(&$self, $target: [f64; 2], $s: &QuadraticSummary) -> $out $quad_body
 
             #[inline]
-            fn accumulate(&self, acc: &mut [f64; 2], delta: [f64; 2]) {
-                acc[0] += delta[0];
-                acc[1] += delta[1];
-            }
-        }
-    };
-    (scalar $ty:ty, |$self:ident, $target:ident, $s:ident| $quad_body:block) => {
-        impl KernelSum<CentroidSummary> for $ty {
-            type Output = f64;
-
-            #[inline]
-            fn direct(&self, target: [f64; 2], src_pos: [f64; 2], value: f64) -> f64 {
-                self.eval_point(target, src_pos, value)
-            }
-
-            #[inline]
-            fn far_field(&self, target: [f64; 2], s: &CentroidSummary) -> f64 {
-                self.eval_point(target, s.centroid, s.weight)
-            }
-
-            #[inline]
-            fn accumulate(&self, acc: &mut f64, delta: f64) {
-                *acc += delta;
-            }
-        }
-
-        impl KernelSum<QuadraticSummary> for $ty {
-            type Output = f64;
-
-            #[inline]
-            fn direct(&self, target: [f64; 2], src_pos: [f64; 2], value: f64) -> f64 {
-                self.eval_point(target, src_pos, value)
-            }
-
-            #[inline]
-            fn far_field(&$self, $target: [f64; 2], $s: &QuadraticSummary) -> f64 $quad_body
-
-            #[inline]
-            fn accumulate(&self, acc: &mut f64, delta: f64) {
-                *acc += delta;
+            fn accumulate(&self, acc: &mut $out, delta: $out) {
+                KernelValue::add_assign(acc, delta);
             }
         }
     };
 }
 
 macro_rules! impl_builtin_kernel_enum {
-    ($enum_ty:ty, $out:ty, [$($variant:ident),+ $(,)?], |$acc:ident, $delta:ident| $acc_body:block) => {
-        impl_builtin_kernel_enum!(@one $enum_ty, CentroidSummary, $out, [$($variant),+], |$acc, $delta| $acc_body);
-        impl_builtin_kernel_enum!(@one $enum_ty, QuadraticSummary, $out, [$($variant),+], |$acc, $delta| $acc_body);
+    ($enum_ty:ty, $out:ty, [$($variant:ident),+ $(,)?]) => {
+        impl_builtin_kernel_enum!(@one $enum_ty, CentroidSummary, $out, [$($variant),+]);
+        impl_builtin_kernel_enum!(@one $enum_ty, QuadraticSummary, $out, [$($variant),+]);
     };
-    (@one $enum_ty:ty, $sum:ty, $out:ty, [$($variant:ident),+], |$acc:ident, $delta:ident| $acc_body:block) => {
+    (@one $enum_ty:ty, $sum:ty, $out:ty, [$($variant:ident),+]) => {
         impl KernelSum<$sum> for $enum_ty {
             type Output = $out;
 
@@ -301,7 +281,9 @@ macro_rules! impl_builtin_kernel_enum {
             }
 
             #[inline]
-            fn accumulate(&self, $acc: &mut $out, $delta: $out) $acc_body
+            fn accumulate(&self, acc: &mut $out, delta: $out) {
+                KernelValue::add_assign(acc, delta);
+            }
         }
     };
 }
@@ -333,7 +315,7 @@ impl InverseSquareKernel {
     }
 }
 
-impl_kernel_sum!(vec InverseSquareKernel, |self, target, s| {
+impl_kernel_sum!([f64; 2], InverseSquareKernel, |self, target, s| {
     let rx = target[0] - s.centroid[0];
     let ry = target[1] - s.centroid[1];
     let r2 = rx * rx + ry * ry + self.eps_sq;
@@ -374,7 +356,7 @@ impl InverseDistanceKernel {
     }
 }
 
-impl_kernel_sum!(vec InverseDistanceKernel, |self, target, s| {
+impl_kernel_sum!([f64; 2], InverseDistanceKernel, |self, target, s| {
     let rx = target[0] - s.centroid[0];
     let ry = target[1] - s.centroid[1];
     let r2 = rx * rx + ry * ry + self.eps_sq;
@@ -413,13 +395,19 @@ impl CauchyKernel {
     }
 }
 
-impl_kernel_sum!(vec CauchyKernel, |self, target, s| {
+impl_kernel_sum!([f64; 2], CauchyKernel, |self, target, s| {
     let rx = target[0] - s.centroid[0];
     let ry = target[1] - s.centroid[1];
     let a = self.inv_scale_sq;
     let denom = 1.0 + (rx * rx + ry * ry) * a;
     let inv_d2 = (denom * denom).recip();
-    s.vec_far_field(rx, ry, inv_d2, 2.0 * a * (inv_d2 / denom), 12.0 * a * a * inv_d2 * inv_d2)
+    s.vec_far_field(
+        rx,
+        ry,
+        inv_d2,
+        2.0 * a * (inv_d2 / denom),
+        12.0 * a * a * inv_d2 * inv_d2,
+    )
 });
 
 /// Scalar Gaussian kernel $K(t, s) = \exp(-\|t - s\|^2 / (2 h^2))$ for fast 2D density sums.
@@ -448,7 +436,7 @@ impl GaussianKernel {
     }
 }
 
-impl_kernel_sum!(scalar GaussianKernel, |self, target, s| {
+impl_kernel_sum!(f64, GaussianKernel, |self, target, s| {
     let rx = target[0] - s.centroid[0];
     let ry = target[1] - s.centroid[1];
     let g = (-(rx * rx + ry * ry) * self.half_inv_h2).exp();
@@ -483,7 +471,7 @@ impl LogarithmicKernel {
     }
 }
 
-impl_kernel_sum!(scalar LogarithmicKernel, |self, target, s| {
+impl_kernel_sum!(f64, LogarithmicKernel, |self, target, s| {
     let rx = target[0] - s.centroid[0];
     let ry = target[1] - s.centroid[1];
     let r2 = rx * rx + ry * ry + self.eps_sq;
@@ -518,7 +506,7 @@ impl LaplaceKernel {
     }
 }
 
-impl_kernel_sum!(scalar LaplaceKernel, |self, target, s| {
+impl_kernel_sum!(f64, LaplaceKernel, |self, target, s| {
     let rx = target[0] - s.centroid[0];
     let ry = target[1] - s.centroid[1];
     let r2 = rx * rx + ry * ry;
@@ -559,7 +547,7 @@ impl ScalarCauchyKernel {
     }
 }
 
-impl_kernel_sum!(scalar ScalarCauchyKernel, |self, target, s| {
+impl_kernel_sum!(f64, ScalarCauchyKernel, |self, target, s| {
     let rx = target[0] - s.centroid[0];
     let ry = target[1] - s.centroid[1];
     let a = self.inv_h2;
@@ -599,7 +587,7 @@ impl Matern32Kernel {
     }
 }
 
-impl_kernel_sum!(scalar Matern32Kernel, |self, target, s| {
+impl_kernel_sum!(f64, Matern32Kernel, |self, target, s| {
     let rx = target[0] - s.centroid[0];
     let ry = target[1] - s.centroid[1];
     let r2 = rx * rx + ry * ry;
@@ -628,11 +616,7 @@ pub enum BuiltinVectorKernel {
 impl_builtin_kernel_enum!(
     BuiltinVectorKernel,
     [f64; 2],
-    [InverseSquare, InverseDistance, Cauchy],
-    |acc, delta| {
-        acc[0] += delta[0];
-        acc[1] += delta[1];
-    }
+    [InverseSquare, InverseDistance, Cauchy]
 );
 
 /// Enum-dispatched built-in 2D scalar kernel unifying [`GaussianKernel`], [`LogarithmicKernel`],
@@ -654,10 +638,7 @@ pub enum BuiltinScalarKernel {
 impl_builtin_kernel_enum!(
     BuiltinScalarKernel,
     f64,
-    [Gaussian, Logarithmic, Laplace, ScalarCauchy, Matern32],
-    |acc, delta| {
-        *acc += delta;
-    }
+    [Gaussian, Logarithmic, Laplace, ScalarCauchy, Matern32]
 );
 
 /// Accumulates generic [`CellSummary`] instances bottom-up for every node of `tree`.

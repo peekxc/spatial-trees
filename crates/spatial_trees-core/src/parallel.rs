@@ -20,6 +20,24 @@ pub const fn has_parallel() -> bool {
     cfg!(feature = "parallel")
 }
 
+/// Executes `(a(), b())` in parallel via `rayon::join` when `par` is true and the `parallel`
+/// feature is enabled with multiple worker threads, otherwise runs sequentially.
+#[inline]
+pub(crate) fn join_if<A, B, FA, FB>(par: bool, a: FA, b: FB) -> (A, B)
+where
+    A: Send,
+    B: Send,
+    FA: FnOnce() -> A + Send,
+    FB: FnOnce() -> B + Send,
+{
+    #[cfg(feature = "parallel")]
+    if par && rayon::current_num_threads() > 1 {
+        return rayon::join(a, b);
+    }
+    let _ = par;
+    (a(), b())
+}
+
 /// Maps `0..len` to `Vec<T>` reusing one per-thread scratch state `S`.
 #[inline]
 pub(crate) fn map_with_scratch<T, S, Init, F>(len: usize, init: Init, f: F) -> Vec<T>

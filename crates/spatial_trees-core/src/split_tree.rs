@@ -19,13 +19,12 @@ use crate::inspect::SplitTreeStructure;
 use crate::knn_sink::TopKSink;
 use crate::metrics::{LpMetric, Metric, euclid_dist_sq_unrolled};
 use crate::parallel::{build_csr_with_scratch, fill_knn_with_scratch, map_with_scratch};
-use crate::tree::MetricTree;
+use crate::tree::{MetricTree, aabb_binary_metric_tree_methods, compute_binary_aabb_aux};
 use crate::types::{
     CsrGraph, Distance, FlatMatrix, KnnResult, NULL_NODE, NodeId, PointId, TreeError,
     ensure_all_finite, ensure_eps, ensure_radius, ensure_u32_capacity, flat_rows,
-    inverse_permutation,
 };
-use crate::veb::{TreeLayout, compact_binary_arena};
+use crate::veb::{BinaryArenaNode, TreeLayout, compact_lr_arena};
 
 /// Subset size below which direct in-place fair splitting avoids doubly-linked list overhead.
 const SMALL_DIRECT_CUTOFF: usize = 64;
@@ -53,6 +52,17 @@ pub struct SplitNode {
 }
 
 impl SplitNode {
+    const fn leaf(begin: usize, end: usize) -> Self {
+        Self {
+            left_max: f64::NAN,
+            right_min: f64::NAN,
+            left_or_begin: begin as u32,
+            right_or_end: end as u32,
+            split_dim: u32::MAX,
+            count: (end - begin) as u32,
+        }
+    }
+
     /// Returns `true` when this node is a leaf.
     #[inline]
     #[must_use]
@@ -83,9 +93,29 @@ impl SplitNode {
     }
 }
 
+impl BinaryArenaNode for SplitNode {
+    #[inline]
+    fn is_leaf_node(&self) -> bool {
+        self.is_leaf()
+    }
+    #[inline]
+    fn left_child(&self) -> NodeId {
+        self.left_or_begin
+    }
+    #[inline]
+    fn right_child(&self) -> NodeId {
+        self.right_or_end
+    }
+    #[inline]
+    fn set_children(&mut self, left: NodeId, right: NodeId) {
+        self.left_or_begin = left;
+        self.right_or_end = right;
+    }
+}
+
 /// Lazy bottom-up per-node geometry and parent/point-range maps materialized on demand for WSPD,
 /// dual-tree traversals, and structural inspection.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct SplitGeomAux {
     aabb_mins: Vec<f64>,
     aabb_maxs: Vec<f64>,
@@ -177,29 +207,6 @@ impl<M: Metric> SplitTree<M> {
         if n_points == 0 {
             return Ok(Self::empty(metric, dim));
         }
-        if n_points == 1 {
-            let pt = raw_coords[0..dim].to_vec();
-            return Ok(Self {
-                metric,
-                layout: TreeLayout::Dfs,
-                n_points: 1,
-                dim,
-                height: 0,
-                nodes: vec![SplitNode {
-                    left_max: f64::NAN,
-                    right_min: f64::NAN,
-                    left_or_begin: 0,
-                    right_or_end: 1,
-                    split_dim: u32::MAX,
-                    count: 1,
-                }],
-                root_min: pt.clone(),
-                root_max: pt.clone(),
-                geom_aux: OnceLock::new(),
-                order: vec![0],
-                coords: pt,
-            });
-        }
 
         let mut builder = IntroSplitBuilder::new(raw_coords, n_points, dim);
         builder.build_root();
@@ -226,15 +233,6 @@ impl<M: Metric> SplitTree<M> {
     /// `points_begin`, and `inv_order`.
     #[inline]
     fn geom_aux(&self) -> &SplitGeomAux {
-        if let Some(aux) = self.geom_aux.get() {
-            return aux;
-        }
-        self.init_geom_aux()
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn init_geom_aux(&self) -> &SplitGeomAux {
         self.geom_aux.get_or_init(|| self.compute_geom_aux())
     }
 
@@ -244,98 +242,42 @@ impl<M: Metric> SplitTree<M> {
         let n_nodes = self.nodes.len();
         let d = self.dim;
         if n_nodes == 0 {
-            return SplitGeomAux {
-                aabb_mins: Vec::new(),
-                aabb_maxs: Vec::new(),
-                max_side: Vec::new(),
-                enclosing_radius: Vec::new(),
-                depth: Vec::new(),
-                parent: Vec::new(),
-                points_begin: Vec::new(),
-                inv_order: Vec::new(),
-            };
+            return SplitGeomAux::default();
         }
+        let aux = compute_binary_aabb_aux(
+            &self.nodes,
+            d,
+            &self.order,
+            SplitNode::is_leaf,
+            |n| (n.left_or_begin, n.right_or_end),
+            |pos| self.coord_at_pos(pos),
+        );
 
-        // Compute layout-independent postorder, parents, and depths in one O(n) pass.
-        let mut depth = vec![0u32; n_nodes];
-        let mut parent = vec![NULL_NODE; n_nodes];
-        let mut postorder = Vec::with_capacity(n_nodes);
-        let mut stack = Vec::with_capacity(n_nodes.min(128));
-        stack.push(0u32);
-        while let Some(u) = stack.pop() {
-            postorder.push(u);
-            let node = self.nodes[u as usize];
-            if !node.is_leaf() {
-                let l = node.left_or_begin;
-                let r = node.right_or_end;
-                let nd = depth[u as usize] + 1;
-                depth[l as usize] = nd;
-                depth[r as usize] = nd;
-                parent[l as usize] = u;
-                parent[r as usize] = u;
-                stack.push(l);
-                stack.push(r);
-            }
-        }
-        postorder.reverse();
-
-        let mut aabb_mins = vec![f64::INFINITY; n_nodes * d];
-        let mut aabb_maxs = vec![f64::NEG_INFINITY; n_nodes * d];
         let mut max_side = vec![0.0_f64; n_nodes];
         let mut enclosing_radius = vec![0.0_f64; n_nodes];
-        let mut points_begin = vec![0u32; n_nodes];
-
-        for &nid_u32 in &postorder {
-            let nid = nid_u32 as usize;
-            let node = self.nodes[nid];
+        for nid in 0..n_nodes {
             let base = nid * d;
-            if node.is_leaf() {
-                points_begin[nid] = node.left_or_begin;
-                for pos in node.left_or_begin as usize..node.right_or_end as usize {
-                    let pt = &self.coords[pos * d..(pos + 1) * d];
-                    for j in 0..d {
-                        aabb_mins[base + j] = aabb_mins[base + j].min(pt[j]);
-                        aabb_maxs[base + j] = aabb_maxs[base + j].max(pt[j]);
-                    }
-                }
-            } else {
-                let l = node.left_or_begin as usize;
-                let r = node.right_or_end as usize;
-                points_begin[nid] = points_begin[l];
-                let lb = l * d;
-                let rb = r * d;
-                for j in 0..d {
-                    aabb_mins[base + j] = aabb_mins[lb + j].min(aabb_mins[rb + j]);
-                    aabb_maxs[base + j] = aabb_maxs[lb + j].max(aabb_maxs[rb + j]);
-                }
-            }
+            let mins = &aux.aabb_mins[base..base + d];
+            let maxs = &aux.aabb_maxs[base..base + d];
             let mut ms = 0.0_f64;
             for j in 0..d {
-                let side = aabb_maxs[base + j] - aabb_mins[base + j];
-                if side > ms {
-                    ms = side;
-                }
+                ms = ms.max(maxs[j] - mins[j]);
             }
             max_side[nid] = ms;
             // Enclosing ball radius around each node's bounding-box center: half the box diagonal
             // 0.5 * d(aabb_min, aabb_max), matching the exact Callahan–Kosaraju enclosing ball of R(u).
-            enclosing_radius[nid] = 0.5
-                * self
-                    .metric
-                    .distance(&aabb_mins[base..base + d], &aabb_maxs[base..base + d]);
+            enclosing_radius[nid] = 0.5 * self.metric.distance(mins, maxs);
         }
 
-        let inv_order = inverse_permutation(&self.order);
-
         SplitGeomAux {
-            aabb_mins,
-            aabb_maxs,
+            aabb_mins: aux.aabb_mins,
+            aabb_maxs: aux.aabb_maxs,
             max_side,
             enclosing_radius,
-            depth,
-            parent,
-            points_begin,
-            inv_order,
+            depth: aux.depth,
+            parent: aux.parent,
+            points_begin: aux.points_begin,
+            inv_order: aux.inv_order,
         }
     }
 
@@ -496,26 +438,7 @@ impl<M: Metric> SplitTree<M> {
     /// Reorders the node arena in-place into `layout` (`Dfs`, `Bfs`, or `Veb`) in $O(n)$ time.
     pub fn compact(&mut self, layout: TreeLayout) {
         self.layout = layout;
-        if self.nodes.len() <= 1 {
-            return;
-        }
-        compact_binary_arena(
-            &mut self.nodes,
-            layout,
-            |node| {
-                if node.is_leaf() {
-                    (NULL_NODE, NULL_NODE)
-                } else {
-                    (node.left_or_begin, node.right_or_end)
-                }
-            },
-            |node, old_to_new| {
-                if !node.is_leaf() {
-                    node.left_or_begin = old_to_new[node.left_or_begin as usize];
-                    node.right_or_end = old_to_new[node.right_or_end as usize];
-                }
-            },
-        );
+        compact_lr_arena(&mut self.nodes, layout);
         self.geom_aux = OnceLock::new();
     }
 
@@ -1319,99 +1242,7 @@ impl<M: Metric> SplitTree<M> {
 }
 
 impl<M: Metric> MetricTree for SplitTree<M> {
-    #[inline]
-    fn root(&self) -> NodeId {
-        if self.nodes.is_empty() { NULL_NODE } else { 0 }
-    }
-
-    #[inline]
-    fn parent(&self, node: NodeId) -> NodeId {
-        self.geom_aux().parent[node as usize]
-    }
-
-    #[inline]
-    fn num_points(&self) -> usize {
-        self.n_points
-    }
-
-    #[inline]
-    fn num_nodes(&self) -> usize {
-        self.nodes.len()
-    }
-
-    #[inline]
-    fn dim(&self) -> usize {
-        self.dim
-    }
-
-    #[inline]
-    fn is_leaf(&self, node: NodeId) -> bool {
-        self.nodes[node as usize].is_leaf()
-    }
-
-    #[inline]
-    fn children(&self, node: NodeId, out: &mut Vec<NodeId>) {
-        let n = self.nodes[node as usize];
-        if !n.is_leaf() {
-            out.push(n.left_or_begin);
-            out.push(n.right_or_end);
-        }
-    }
-
-    #[inline]
-    fn point_slice(&self, node: NodeId) -> &[PointId] {
-        let n = self.nodes[node as usize];
-        if n.is_leaf() {
-            &self.order[n.left_or_begin as usize..n.right_or_end as usize]
-        } else {
-            let begin = self.geom_aux().points_begin[node as usize] as usize;
-            &self.order[begin..begin + n.count as usize]
-        }
-    }
-
-    #[inline]
-    fn num_descendants(&self, node: NodeId) -> usize {
-        self.nodes[node as usize].count as usize
-    }
-
-    #[inline]
-    fn furthest_descendant_dist(&self, node: NodeId) -> Distance {
-        self.geom_aux().enclosing_radius[node as usize]
-    }
-
-    #[inline]
-    fn point_distance(&self, self_pt: PointId, other: &Self, other_pt: PointId) -> Distance {
-        self.metric
-            .distance(self.coord_of_point(self_pt), other.coord_of_point(other_pt))
-    }
-
-    #[inline]
-    fn min_distance(&self, self_node: NodeId, other: &Self, other_node: NodeId) -> Distance {
-        self.metric
-            .min_dist_aabb_aabb(self.node_aabb(self_node), other.node_aabb(other_node))
-    }
-
-    #[inline]
-    fn max_distance(&self, self_node: NodeId, other: &Self, other_node: NodeId) -> Distance {
-        self.metric
-            .max_dist_aabb_aabb(self.node_aabb(self_node), other.node_aabb(other_node))
-    }
-
-    #[inline]
-    fn min_distance_point(&self, node: NodeId, point: &[f64]) -> Distance {
-        self.metric.min_dist_point_aabb(point, self.node_aabb(node))
-    }
-
-    #[inline]
-    fn raw_point_distance(&self, self_pt: PointId, other: &Self, other_pt: PointId) -> Distance {
-        let a = self.coord_of_point(self_pt);
-        let b = other.coord_of_point(other_pt);
-        if matches!(self.metric.lp_kind(), Some(LpMetric::Euclidean)) {
-            euclid_dist_sq_unrolled(a, b)
-        } else {
-            self.metric.raw_distance(a, b)
-        }
-    }
+    aabb_binary_metric_tree_methods!(geom_aux, enclosing_radius, coord_of_point);
 
     #[inline]
     fn raw_point_distance_at_leaf_pos(
@@ -1446,22 +1277,6 @@ impl<M: Metric> MetricTree for SplitTree<M> {
         } else {
             self.metric.raw_distance(a, b)
         }
-    }
-
-    #[inline]
-    fn raw_min_distance(&self, self_node: NodeId, other: &Self, other_node: NodeId) -> Distance {
-        self.metric
-            .min_raw_aabb_aabb(self.node_aabb(self_node), other.node_aabb(other_node))
-    }
-
-    #[inline]
-    fn finalize_distance(&self, raw: Distance) -> Distance {
-        self.metric.finalize_distance(raw)
-    }
-
-    #[inline]
-    fn raw_from_distance(&self, dist: Distance) -> Distance {
-        self.metric.raw_from_distance(dist)
     }
 }
 
@@ -1513,19 +1328,17 @@ impl<'a> IntroSplitBuilder<'a> {
     #[inline]
     fn push_leaf(&mut self, begin: usize, end: usize) -> NodeId {
         let id = self.nodes.len() as NodeId;
-        self.nodes.push(SplitNode {
-            left_max: f64::NAN,
-            right_min: f64::NAN,
-            left_or_begin: begin as u32,
-            right_or_end: end as u32,
-            split_dim: u32::MAX,
-            count: (end - begin) as u32,
-        });
+        self.nodes.push(SplitNode::leaf(begin, end));
         id
     }
 
     fn build_root(&mut self) {
         let n = self.order.len();
+        if n == 1 {
+            let pt = self.point_slice(self.order[0]);
+            self.root_min.copy_from_slice(pt);
+            self.root_max.copy_from_slice(pt);
+        }
         self.build_range(0, n, 0, 0);
     }
 
@@ -1716,14 +1529,7 @@ impl<'a> IntroSplitBuilder<'a> {
                             write_cursor += 1;
                         }
                         let le = write_cursor as u32;
-                        self.nodes.push(SplitNode {
-                            left_max: f64::NAN,
-                            right_min: f64::NAN,
-                            left_or_begin: lb,
-                            right_or_end: le,
-                            split_dim: u32::MAX,
-                            count: le - lb,
-                        });
+                        self.nodes.push(SplitNode::leaf(lb as usize, le as usize));
                     } else {
                         let begin_cursor = write_cursor;
                         self.nodes.push(SplitNode {

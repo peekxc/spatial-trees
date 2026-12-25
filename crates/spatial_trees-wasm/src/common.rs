@@ -99,24 +99,9 @@ pub(crate) use impl_tree_meta;
 /// Emits `query_knn`, `query_radius`, and `count_radius` methods on a flat-matrix tree wrapper.
 #[allow(unused_macros)]
 macro_rules! impl_tree_queries {
-    ($ty:ident, $knn_fn:ident) => {
+    (@radius $ty:ident) => {
         #[wasm_bindgen]
         impl $ty {
-            /// Exact or $(1 + \varepsilon)$-approximate $k$-NN query.
-            pub fn query_knn(
-                &self,
-                queries: &[f64],
-                k: usize,
-                eps: Option<f64>,
-            ) -> Result<crate::common::WasmKnnResult, JsError> {
-                let mat = crate::common::flat_2d(queries, self.inner.dim())?;
-                let res = self
-                    .inner
-                    .$knn_fn(mat, k, eps.unwrap_or(0.0))
-                    .map_err(crate::common::to_js_err)?;
-                Ok(crate::common::wrap_knn(res))
-            }
-
             /// Fixed-radius query returning a CSR graph.
             pub fn query_radius(
                 &self,
@@ -141,6 +126,26 @@ macro_rules! impl_tree_queries {
                 Ok(crate::common::usize_to_u32(counts))
             }
         }
+    };
+    ($ty:ident, $knn_fn:ident) => {
+        #[wasm_bindgen]
+        impl $ty {
+            /// Exact or $(1 + \varepsilon)$-approximate $k$-NN query.
+            pub fn query_knn(
+                &self,
+                queries: &[f64],
+                k: usize,
+                eps: Option<f64>,
+            ) -> Result<crate::common::WasmKnnResult, JsError> {
+                let mat = crate::common::flat_2d(queries, self.inner.dim())?;
+                let res = self
+                    .inner
+                    .$knn_fn(mat, k, eps.unwrap_or(0.0))
+                    .map_err(crate::common::to_js_err)?;
+                Ok(crate::common::wrap_knn(res))
+            }
+        }
+        crate::common::impl_tree_queries!(@radius $ty);
     };
 }
 #[allow(unused_imports)]
@@ -176,14 +181,7 @@ pub(crate) use impl_tree_mst;
 // Shared Result Types
 // ---------------------------------------------------------------------------
 
-#[cfg(any(
-    feature = "kdtree",
-    feature = "covertree",
-    feature = "greedy-tree",
-    feature = "wspd",
-    feature = "quadtree",
-    feature = "nndescent"
-))]
+#[cfg(feature = "_knn")]
 mod knn_result {
     use super::*;
 
@@ -216,32 +214,12 @@ mod knn_result {
         }
     }
 }
-#[cfg(any(
-    feature = "kdtree",
-    feature = "covertree",
-    feature = "greedy-tree",
-    feature = "wspd",
-    feature = "quadtree",
-    feature = "nndescent"
-))]
+#[cfg(feature = "_knn")]
 pub use knn_result::WasmKnnResult;
-#[cfg(any(
-    feature = "kdtree",
-    feature = "covertree",
-    feature = "greedy-tree",
-    feature = "wspd",
-    feature = "quadtree",
-    feature = "nndescent"
-))]
+#[cfg(feature = "_knn")]
 pub(crate) use knn_result::wrap_knn;
 
-#[cfg(any(
-    feature = "kdtree",
-    feature = "covertree",
-    feature = "greedy-tree",
-    feature = "wspd",
-    feature = "quadtree"
-))]
+#[cfg(feature = "_csr")]
 mod radius_graph {
     use super::*;
 
@@ -285,24 +263,12 @@ mod radius_graph {
         }
     }
 }
-#[cfg(any(
-    feature = "kdtree",
-    feature = "covertree",
-    feature = "greedy-tree",
-    feature = "wspd",
-    feature = "quadtree"
-))]
+#[cfg(feature = "_csr")]
 pub use radius_graph::WasmRadiusGraph;
-#[cfg(any(
-    feature = "kdtree",
-    feature = "covertree",
-    feature = "greedy-tree",
-    feature = "wspd",
-    feature = "quadtree"
-))]
+#[cfg(feature = "_csr")]
 pub(crate) use radius_graph::wrap_csr;
 
-#[cfg(any(feature = "mst", feature = "wspd"))]
+#[cfg(feature = "_mst-result")]
 mod mst_result {
     use super::*;
 
@@ -342,7 +308,7 @@ mod mst_result {
         }
     }
 }
-#[cfg(any(feature = "mst", feature = "wspd"))]
+#[cfg(feature = "_mst-result")]
 pub use mst_result::WasmMstResult;
-#[cfg(any(feature = "mst", feature = "wspd"))]
+#[cfg(feature = "_mst-result")]
 pub(crate) use mst_result::wrap_mst;

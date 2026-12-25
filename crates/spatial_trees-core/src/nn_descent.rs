@@ -1017,6 +1017,9 @@ impl NNDescent {
             coords = Vec::new();
         }
 
+        let mut iterations = 0u32;
+        let mut total_updates = 0u64;
+
         // Exact small-n fast path when every other vertex belongs to the k-NN graph.
         if n <= k_eff + 1 {
             for u in 0..n {
@@ -1027,216 +1030,167 @@ impl NNDescent {
                     heaps.push(v, u as PointId, d, true);
                 }
             }
-            let neighbor_graph = heaps.into_knn_result(is_euclid);
-            let (search_indptr, search_indices) = build_diversified_search_graph(
-                n,
-                &neighbor_graph,
-                &metric,
-                &prepared,
-                &coords,
-                dim,
-                config.pruning_degree_multiplier,
-                config.diversify_prob,
-                &mut rng,
-            );
-            let stats = NNDescentStats {
-                iterations: 0,
-                distance_evals,
-                graph_updates: 0,
-                n_trees: rp_trees.len(),
-                search_graph_edges: search_indices.len(),
-            };
-            return Ok(Self {
-                n_points: n,
-                dim,
-                k_eff,
-                metric,
-                coords,
-                prepared,
-                neighbor_graph,
-                search_indptr,
-                search_indices,
-                rp_trees,
-                stats,
-                seed: config.seed,
-            });
-        }
-
-        // 2. Fill any remaining unfilled heap slots with random distinct neighbors.
-        for u in 0..n {
-            let mut tries = 0usize;
-            while heaps.worst_dist(u).is_infinite() && tries < k_eff * 8 {
-                tries += 1;
-                let v = rng.next_usize(n);
-                if v == u {
-                    continue;
+        } else {
+            // 2. Fill any remaining unfilled heap slots with random distinct neighbors.
+            for u in 0..n {
+                let mut tries = 0usize;
+                while heaps.worst_dist(u).is_infinite() && tries < k_eff * 8 {
+                    tries += 1;
+                    let v = rng.next_usize(n);
+                    if v == u {
+                        continue;
+                    }
+                    let d = eval_pair_raw(&metric, &prepared, &coords, dim, u, v);
+                    distance_evals += 1;
+                    heaps.push(u, v as PointId, d, true);
                 }
-                let d = eval_pair_raw(&metric, &prepared, &coords, dim, u, v);
-                distance_evals += 1;
-                heaps.push(u, v as PointId, d, true);
             }
-        }
 
-        // 3. Iterative NN-Descent local joins using exact-sized CSR candidate pools.
-        let max_candidates = config
-            .max_candidates
-            .unwrap_or_else(|| (2 * k_eff).clamp(20, 60));
-        let max_iters = config
-            .max_iters
-            .unwrap_or_else(|| ((n as f64).log2().ceil() as usize).max(5));
-        let update_threshold = (config.delta * (n * k_eff) as f64).floor() as u64;
+            // 3. Iterative NN-Descent local joins using exact-sized CSR candidate pools.
+            let max_candidates = config
+                .max_candidates
+                .unwrap_or_else(|| (2 * k_eff).clamp(20, 60));
+            let max_iters = config
+                .max_iters
+                .unwrap_or_else(|| ((n as f64).log2().ceil() as usize).max(5));
+            let update_threshold = (config.delta * (n * k_eff) as f64).floor() as u64;
 
-        let mut pools = CsrCandPools::new(n, max_candidates);
-        let mut iterations = 0u32;
-        let mut total_updates = 0u64;
-
-        #[cfg(feature = "parallel")]
-        let mut worst_snapshot: Vec<Distance> = vec![f64::INFINITY; n];
-
-        for _ in 0..max_iters {
-            iterations += 1;
-            pools.populate_and_mark_old(&mut heaps, &mut rng);
-
-            let mut iter_updates = 0u64;
+            let mut pools = CsrCandPools::new(n, max_candidates);
 
             #[cfg(feature = "parallel")]
-            let use_par = n >= crate::parallel::PAR_THRESHOLD && rayon::current_num_threads() > 1;
-            #[cfg(not(feature = "parallel"))]
-            let use_par = false;
+            let mut worst_snapshot: Vec<Distance> = vec![f64::INFINITY; n];
 
-            if use_par {
+            for _ in 0..max_iters {
+                iterations += 1;
+                pools.populate_and_mark_old(&mut heaps, &mut rng);
+
+                let mut iter_updates = 0u64;
+
                 #[cfg(feature = "parallel")]
-                {
-                    use rayon::prelude::*;
+                let use_par =
+                    n >= crate::parallel::PAR_THRESHOLD && rayon::current_num_threads() > 1;
+                #[cfg(not(feature = "parallel"))]
+                let use_par = false;
 
-                    for (u, w) in worst_snapshot.iter_mut().enumerate() {
-                        *w = heaps.worst_dist(u);
-                    }
-                    // Process vertices in bounded macro-batches so temporary update buffers stay
-                    // small (< 2 MB) and `worst_snapshot` tightens mid-iteration.
-                    const MACRO_BATCH: usize = 4096;
-                    const SUB_CHUNKS: usize = 32;
-                    type JoinChunk = (Vec<(PointId, PointId, Distance)>, u64);
-                    let mut b_start = 0usize;
-                    while b_start < n {
-                        let b_end = (b_start + MACRO_BATCH).min(n);
-                        let b_len = b_end - b_start;
-                        let step = b_len.div_ceil(SUB_CHUNKS).max(1);
-                        let n_chunks = b_len.div_ceil(step);
-                        let chunk_out: Vec<JoinChunk> = (0..n_chunks)
-                            .into_par_iter()
-                            .map(|ci| {
-                                let lo = b_start + ci * step;
-                                let hi = (lo + step).min(b_end);
-                                let mut updates: Vec<(PointId, PointId, Distance)> = Vec::new();
-                                let mut evals = 0u64;
-                                for u in lo..hi {
-                                    let nc = pools.new_row(u);
-                                    let oc = pools.old_row(u);
-                                    for i in 0..nc.len() {
-                                        let p = nc[i];
-                                        let pu = p as usize;
-                                        let wp = worst_snapshot[pu];
-                                        for &q in &nc[i + 1..] {
-                                            if p == q {
-                                                continue;
-                                            }
-                                            let qu = q as usize;
-                                            let d = eval_pair_raw(
-                                                &metric, &prepared, &coords, dim, pu, qu,
-                                            );
-                                            evals += 1;
-                                            if d <= wp || d <= worst_snapshot[qu] {
-                                                updates.push((p, q, d));
-                                            }
-                                        }
-                                        for &q in oc {
-                                            if p == q {
-                                                continue;
-                                            }
-                                            let qu = q as usize;
-                                            let d = eval_pair_raw(
-                                                &metric, &prepared, &coords, dim, pu, qu,
-                                            );
-                                            evals += 1;
-                                            if d <= wp || d <= worst_snapshot[qu] {
-                                                updates.push((p, q, d));
+                if use_par {
+                    #[cfg(feature = "parallel")]
+                    {
+                        use rayon::prelude::*;
+
+                        for (u, w) in worst_snapshot.iter_mut().enumerate() {
+                            *w = heaps.worst_dist(u);
+                        }
+                        // Process vertices in bounded macro-batches so temporary update buffers stay
+                        // small (< 2 MB) and `worst_snapshot` tightens mid-iteration.
+                        const MACRO_BATCH: usize = 4096;
+                        const SUB_CHUNKS: usize = 32;
+                        type JoinChunk = (Vec<(PointId, PointId, Distance)>, u64);
+                        let mut b_start = 0usize;
+                        while b_start < n {
+                            let b_end = (b_start + MACRO_BATCH).min(n);
+                            let b_len = b_end - b_start;
+                            let step = b_len.div_ceil(SUB_CHUNKS).max(1);
+                            let n_chunks = b_len.div_ceil(step);
+                            let chunk_out: Vec<JoinChunk> = (0..n_chunks)
+                                .into_par_iter()
+                                .map(|ci| {
+                                    let lo = b_start + ci * step;
+                                    let hi = (lo + step).min(b_end);
+                                    let mut updates: Vec<(PointId, PointId, Distance)> = Vec::new();
+                                    let mut evals = 0u64;
+                                    for u in lo..hi {
+                                        let nc = pools.new_row(u);
+                                        let oc = pools.old_row(u);
+                                        for i in 0..nc.len() {
+                                            let p = nc[i];
+                                            let pu = p as usize;
+                                            let wp = worst_snapshot[pu];
+                                            for peers in [&nc[i + 1..], oc] {
+                                                for &q in peers {
+                                                    if p == q {
+                                                        continue;
+                                                    }
+                                                    let qu = q as usize;
+                                                    let d = eval_pair_raw(
+                                                        &metric, &prepared, &coords, dim, pu, qu,
+                                                    );
+                                                    evals += 1;
+                                                    if d <= wp || d <= worst_snapshot[qu] {
+                                                        updates.push((p, q, d));
+                                                    }
+                                                }
                                             }
                                         }
                                     }
-                                }
-                                (updates, evals)
-                            })
-                            .collect();
+                                    (updates, evals)
+                                })
+                                .collect();
 
-                        for (updates, evals) in chunk_out {
-                            distance_evals += evals;
-                            for (p, q, d) in updates {
-                                let pu = p as usize;
-                                let qu = q as usize;
-                                if heaps.push(pu, q, d, true) {
-                                    iter_updates += 1;
-                                    worst_snapshot[pu] = heaps.worst_dist(pu);
+                            for (updates, evals) in chunk_out {
+                                distance_evals += evals;
+                                for (p, q, d) in updates {
+                                    let pu = p as usize;
+                                    let qu = q as usize;
+                                    if heaps.push(pu, q, d, true) {
+                                        iter_updates += 1;
+                                        worst_snapshot[pu] = heaps.worst_dist(pu);
+                                    }
+                                    if heaps.push(qu, p, d, true) {
+                                        iter_updates += 1;
+                                        worst_snapshot[qu] = heaps.worst_dist(qu);
+                                    }
                                 }
-                                if heaps.push(qu, p, d, true) {
-                                    iter_updates += 1;
-                                    worst_snapshot[qu] = heaps.worst_dist(qu);
+                            }
+                            b_start = b_end;
+                        }
+                    }
+                } else {
+                    // Zero-allocation sequential local-join path pushing directly into `heaps`,
+                    // hoisting `p`'s heap bound `wp` and coordinate slice outside both inner loops.
+                    for u in 0..n {
+                        let nc = pools.new_row(u);
+                        let oc = pools.old_row(u);
+                        for i in 0..nc.len() {
+                            let p = nc[i];
+                            let pu = p as usize;
+                            let a = if is_euclid {
+                                &coords[pu * dim..(pu + 1) * dim]
+                            } else {
+                                &[]
+                            };
+                            let mut wp = heaps.worst_dist(pu);
+                            for peers in [&nc[i + 1..], oc] {
+                                for &q in peers {
+                                    if p == q {
+                                        continue;
+                                    }
+                                    let qu = q as usize;
+                                    let d = if is_euclid {
+                                        let b = &coords[qu * dim..(qu + 1) * dim];
+                                        euclid_dist_sq_unrolled(a, b)
+                                    } else {
+                                        eval_pair_raw(&metric, &prepared, &coords, dim, pu, qu)
+                                    };
+                                    distance_evals += 1;
+                                    if d <= wp && heaps.push(pu, q, d, true) {
+                                        iter_updates += 1;
+                                        wp = heaps.worst_dist(pu);
+                                    }
+                                    if d <= heaps.worst_dist(qu) && heaps.push(qu, p, d, true) {
+                                        iter_updates += 1;
+                                    }
                                 }
                             }
                         }
-                        b_start = b_end;
                     }
                 }
-            } else {
-                // Zero-allocation sequential local-join path pushing directly into `heaps`,
-                // hoisting `p`'s heap bound `wp` and coordinate slice outside both inner loops.
-                for u in 0..n {
-                    let nc = pools.new_row(u);
-                    let oc = pools.old_row(u);
-                    for i in 0..nc.len() {
-                        let p = nc[i];
-                        let pu = p as usize;
-                        let a = if is_euclid {
-                            &coords[pu * dim..(pu + 1) * dim]
-                        } else {
-                            &[]
-                        };
-                        let mut wp = heaps.worst_dist(pu);
-                        for peers in [&nc[i + 1..], oc] {
-                            for &q in peers {
-                                if p == q {
-                                    continue;
-                                }
-                                let qu = q as usize;
-                                let d = if is_euclid {
-                                    let b = &coords[qu * dim..(qu + 1) * dim];
-                                    euclid_dist_sq_unrolled(a, b)
-                                } else {
-                                    eval_pair_raw(&metric, &prepared, &coords, dim, pu, qu)
-                                };
-                                distance_evals += 1;
-                                if d <= wp && heaps.push(pu, q, d, true) {
-                                    iter_updates += 1;
-                                    wp = heaps.worst_dist(pu);
-                                }
-                                if d <= heaps.worst_dist(qu) && heaps.push(qu, p, d, true) {
-                                    iter_updates += 1;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
 
-            total_updates += iter_updates;
-            if iter_updates <= update_threshold {
-                break;
+                total_updates += iter_updates;
+                if iter_updates <= update_threshold {
+                    break;
+                }
             }
         }
-
-        drop(pools);
-        #[cfg(feature = "parallel")]
-        drop(worst_snapshot);
 
         let neighbor_graph = heaps.into_knn_result(is_euclid);
         let (search_indptr, search_indices) = build_diversified_search_graph(

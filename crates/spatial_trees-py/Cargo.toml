@@ -19,4 +19,4 @@ parallel = ["spatial_trees-core/parallel"]
 ndarray = "0.16"
 numpy = "0.25"
 spatial_trees-core = { path = "../spatial_trees-core" }
-pyo3 = { version = "0.25", features = ["extension-module", "abi3-py312"] }
+pyo3 = { version = "0.25", features = ["extension-module", "abi3-py312", "multiple-pymethods"] }

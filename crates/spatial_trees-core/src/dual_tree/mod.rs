@@ -32,7 +32,7 @@ pub use mst::{
 pub use radius::dual_tree_radius;
 pub use traverser::{traverse_dual, traverse_dual_dfs, traverse_dual_from};
 
-use crate::types::{Distance, NodeId, PointId, TreeError, ensure_eps};
+use crate::types::{Distance, NodeId, TreeError, ensure_eps};
 
 /// Node-pair visit order used by the generic dual-tree traverser.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -128,9 +128,6 @@ impl TraversalStats {
 
 /// Base-case and pruning interface defining a dual-tree algorithm.
 pub trait DualTreeRule {
-    /// Evaluates the pairwise base case between query point `q_pt` and reference point `r_pt`.
-    fn base_case(&mut self, q_pt: PointId, r_pt: PointId) -> Distance;
-
     /// Evaluates all base cases between leaf nodes `q_node` and `r_node`, returning the
     /// number of point-to-point distance computations performed.
     fn eval_leaf_pair(&mut self, q_node: NodeId, r_node: NodeId) -> u64;

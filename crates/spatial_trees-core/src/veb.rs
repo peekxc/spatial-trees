@@ -169,6 +169,37 @@ pub(crate) fn permute_in_place<T>(slice: &mut [T], new_to_old: &mut [NodeId]) {
     }
 }
 
+/// Internal trait for binary tree arena nodes storing `(left, right)` child indices so
+/// [`compact_lr_arena`] can reorder any binary spatial tree arena in place.
+pub(crate) trait BinaryArenaNode {
+    fn is_leaf_node(&self) -> bool;
+    fn left_child(&self) -> NodeId;
+    fn right_child(&self) -> NodeId;
+    fn set_children(&mut self, left: NodeId, right: NodeId);
+}
+
+/// Reorders a [`BinaryArenaNode`] slice in place into `layout` (`Dfs`, `Bfs`, or `Veb`).
+pub(crate) fn compact_lr_arena<N: BinaryArenaNode>(nodes: &mut [N], layout: TreeLayout) {
+    compact_binary_arena(
+        nodes,
+        layout,
+        |node| {
+            if node.is_leaf_node() {
+                (NULL_NODE, NULL_NODE)
+            } else {
+                (node.left_child(), node.right_child())
+            }
+        },
+        |node, old_to_new| {
+            if !node.is_leaf_node() {
+                let l = old_to_new[node.left_child() as usize];
+                let r = old_to_new[node.right_child() as usize];
+                node.set_children(l, r);
+            }
+        },
+    );
+}
+
 /// Reorders a binary-tree node arena in place into `layout` (`Dfs`, `Bfs`, or `Veb`) in $O(n)$
 /// time, remapping internal child indices via `remap_children` before permuting `nodes`.
 pub(crate) fn compact_binary_arena<N>(
