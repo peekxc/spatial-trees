@@ -360,6 +360,188 @@ LIB_META: dict[str, dict[str, Any]] = {
         "marker": "triangle",
         "ours": False,
     },
+    "st_hdbscan": {
+        "label": "spatial-trees HDBSCAN",
+        "color": "#dc2626",
+        "dash": "",
+        "marker": "circle",
+        "ours": True,
+    },
+    "st_mst_mr": {
+        "label": "spatial-trees MR-MST",
+        "color": "#ea580c",
+        "dash": "",
+        "marker": "square",
+        "ours": True,
+    },
+    "sklearn_hdbscan": {
+        "label": "sklearn.HDBSCAN",
+        "color": "#2563eb",
+        "dash": "6 3",
+        "marker": "triangle",
+        "ours": False,
+    },
+    "scipy_dense_mst": {
+        "label": "SciPy dense MST",
+        "color": "#64748b",
+        "dash": "2 3",
+        "marker": "circle",
+        "ours": False,
+    },
+    "fmm_order0": {
+        "label": "FMM order 0",
+        "color": "#0d9488",
+        "dash": "",
+        "marker": "triangle",
+        "ours": True,
+    },
+    "fmm_order1": {
+        "label": "FMM order 1",
+        "color": "#dc2626",
+        "dash": "",
+        "marker": "circle",
+        "ours": True,
+    },
+    "scipy_kde": {
+        "label": "scipy.gaussian_kde",
+        "color": "#64748b",
+        "dash": "2 3",
+        "marker": "circle",
+        "ours": False,
+    },
+    "sklearn_kde": {
+        "label": "sklearn.KernelDensity",
+        "color": "#2563eb",
+        "dash": "6 3",
+        "marker": "square",
+        "ours": False,
+    },
+    "ms_flat_kd": {
+        "label": "KdTree flat-ball MS",
+        "color": "#0d9488",
+        "dash": "",
+        "marker": "triangle",
+        "ours": True,
+    },
+    "ms_blur_gauss": {
+        "label": "Blurring Gaussian MS",
+        "color": "#7c3aed",
+        "dash": "",
+        "marker": "diamond",
+        "ours": True,
+    },
+    "ms_blur_flat": {
+        "label": "Blurring flat-ball MS",
+        "color": "#ea580c",
+        "dash": "",
+        "marker": "square",
+        "ours": True,
+    },
+    "ms_bin_gauss": {
+        "label": "Gaussian MS (binned)",
+        "color": "#dc2626",
+        "dash": "",
+        "marker": "circle",
+        "ours": True,
+    },
+    "ms_bin_flat": {
+        "label": "KdTree flat-ball MS (binned)",
+        "color": "#0d9488",
+        "dash": "",
+        "marker": "triangle",
+        "ours": True,
+    },
+    "sklearn_ms_all": {
+        "label": "sklearn.MeanShift (all)",
+        "color": "#2563eb",
+        "dash": "6 3",
+        "marker": "square",
+        "ours": False,
+    },
+    "sklearn_ms_bin": {
+        "label": "sklearn.MeanShift (binned)",
+        "color": "#2563eb",
+        "dash": "6 3",
+        "marker": "diamond",
+        "ours": False,
+    },
+    "st_greedy_spanner": {
+        "label": "t_spanner (greedy)",
+        "color": "#dc2626",
+        "dash": "",
+        "marker": "circle",
+        "ours": True,
+    },
+    "pruned_spanner": {
+        "label": "t_spanner (pruned)",
+        "color": "#0d9488",
+        "dash": "",
+        "marker": "triangle",
+        "ours": True,
+    },
+    "wspd_spanner": {
+        "label": "t_spanner (wspd)",
+        "color": "#ea580c",
+        "dash": "4 2",
+        "marker": "diamond",
+        "ours": True,
+    },
+    "delaunay_spanner": {
+        "label": "scipy.Delaunay (2D)",
+        "color": "#2563eb",
+        "dash": "6 3",
+        "marker": "square",
+        "ours": False,
+    },
+    "greedy_spanner": {
+        "label": "Naive greedy (Python)",
+        "color": "#64748b",
+        "dash": "2 3",
+        "marker": "square",
+        "ours": False,
+    },
+    "spatial_btree_b16": {
+        "label": "SpatialBTree (B=16)",
+        "color": "#dc2626",
+        "dash": "",
+        "marker": "circle",
+        "ours": True,
+    },
+    "spatial_btree_b32": {
+        "label": "SpatialBTree (B=32)",
+        "color": "#0d9488",
+        "dash": "",
+        "marker": "diamond",
+        "ours": True,
+    },
+    "ckdtree_rebuild": {
+        "label": "scipy.cKDTree rebuild",
+        "color": "#2563eb",
+        "dash": "6 3",
+        "marker": "square",
+        "ours": False,
+    },
+    "greedy_perm_exact": {
+        "label": "greedy_permutation (exact)",
+        "color": "#dc2626",
+        "dash": "",
+        "marker": "circle",
+        "ours": True,
+    },
+    "greedy_perm_approx": {
+        "label": "greedy_permutation (1.1×)",
+        "color": "#0d9488",
+        "dash": "",
+        "marker": "triangle",
+        "ours": True,
+    },
+    "numpy_fps": {
+        "label": "NumPy Gonzalez FPS",
+        "color": "#64748b",
+        "dash": "2 3",
+        "marker": "square",
+        "ours": False,
+    },
 }
 
 
@@ -470,12 +652,24 @@ def _heat_class(val: float, best: float, *, lower_better: bool = True) -> tuple[
     return "", False
 
 
+def render_th(main_html: str, unit_text: str | None = None) -> str:
+    """Render a table header cell with an explicit unit sub-label at the top of the column."""
+    if not unit_text:
+        return f"<th>{main_html}</th>"
+    return (
+        f'<th><span class="bm-th-main">{main_html}</span>'
+        f'<span class="bm-th-unit">{html.escape(unit_text)}</span></th>'
+    )
+
+
 def render_heat_table(
     *,
     row_header: str,
     columns: list[dict[str, Any]],
     rows: list[dict[str, Any]],
     unit: str = "ms",
+    row_unit: str | None = None,
+    col_unit: str | None = None,
     ref_key: str | None = None,
     ref_row_idx: int | None = None,
     ref_label: str = "reference",
@@ -487,12 +681,13 @@ def render_heat_table(
     """Render a compact, tall-friendly heat-shaded HTML table with hover tooltips.
 
     Supports group divider rows (`{"group": "..."}`), library color swatches on row
-    headers, quiet relative comparison arrows (`▲`/`▼`/`≈`), and detailed cell hover
-    tooltips (`row["tips"][col_key]`).
+    headers, explicit per-column unit labels (`col["unit"]` / `col_unit`), quiet
+    relative comparison arrows (`▲`/`▼`/`≈`), and detailed cell hover tooltips
+    (`row["tips"][col_key]`).
     """
     n_cols_total = 1 + len(columns)
     parts = ['<div class="bm-table-wrap"><table class="bm-table"><thead><tr>']
-    parts.append(f"<th>{html.escape(row_header)}</th>")
+    parts.append(render_th(html.escape(row_header), row_unit))
     for col in columns:
         key = col["key"]
         has_swatch = col.get("swatch", orient == "rows")
@@ -509,7 +704,8 @@ def render_heat_table(
             pill_html += f'<span class="bm-pill {p_cls}">{html.escape(col["pill"])}</span>'
         if orient == "rows" and ref_key is not None and key == ref_key:
             pill_html += '<span class="bm-pill bm-pill-ref">ref</span>'
-        parts.append(f"<th>{swatch}{html.escape(label)}{pill_html}</th>")
+        c_unit = col.get("unit", col_unit if col_unit is not None else unit)
+        parts.append(render_th(f"{swatch}{html.escape(label)}{pill_html}", c_unit))
     parts.append("</tr></thead><tbody>")
 
     data_rows = [r for r in rows if "group" not in r]

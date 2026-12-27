@@ -147,14 +147,13 @@ print(render_rust_crates_primary())
     | Timing | 1 warm-up + 5 reps (3 for slow high-$d$), median + IQR | Dampens OS scheduling jitter (hover cells for IQR) |
     | Isolation | Separate subprocesses (`RAYON/OMP=1` vs. all cores; `memray`) | Prevents thread-pool or allocator free-list bleed |
 
-    Regenerate `benchmarks/results/proximity.json`:
+    Reproduce `benchmarks/results/proximity.json`, rebuild tables/plots, or compare against the saved baseline:
 
     ```bash
-    uv run --no-project --refresh-package spatial-trees \
-        --config-settings-package 'spatial-trees:build-args=--features=parallel' \
-        --with-editable . --with scipy --with pykdtree --with scikit-learn \
-        --with pykeops --with pynndescent --with memray \
-        python benchmarks/bench_proximity.py
+    just bench-data proximity                    # Regenerate proximity.json
+    just bench-docs proximity                    # Regenerate proximity.json and rebuild docs tables/figures
+    just bench-tables                            # Rebuild docs tables/figures from existing JSON snapshots
+    just baseline-compare --suite proximity      # Compare against benchmarks/results/baseline.json
     ```
 
 [^env]: Measured on Apple Silicon (macOS arm64, 18 logical cores), Python 3.12, Rust `--release`, `float64`; single-threaded (`1T`) unless marked `MT`. Synthetic clouds isolate individual geometric regimes cleanly, though real embeddings often mix hubs and varying local dimension.

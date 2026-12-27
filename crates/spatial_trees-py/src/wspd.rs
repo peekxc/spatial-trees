@@ -3,9 +3,12 @@
 use std::sync::Arc;
 
 use numpy::{PyArray1, PyArray2};
-use pyo3::exceptions::{PyIndexError, PyTypeError};
+use pyo3::exceptions::{PyIndexError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use spatial_trees_core::{CoverTree, GreedyTree, LpMetric, MetricTree, MstMethod, SplitTree, Wspd};
+use spatial_trees_core::{
+    CoverTree, GreedyTree, LpMetric, MetricTree, MstMethod, SpannerMethod, SpannerResult,
+    SplitTree, Wspd,
+};
 
 use crate::convert::{
     EdgesAndWeights, KnnArrays, MstReturn, knn_to_py, mst_to_py, pairs_u32_to_py, to_py_err,
@@ -44,6 +47,28 @@ macro_rules! dispatch_owner {
     };
 }
 
+fn extract_owner(tree: &Bound<'_, PyAny>) -> PyResult<WspdOwner> {
+    if let Ok(st) = tree.extract::<PyRef<'_, PySplitTree>>() {
+        Ok(WspdOwner::Split(Arc::clone(&st.inner)))
+    } else if let Ok(gt) = tree.extract::<PyRef<'_, PyGreedyTree>>() {
+        Ok(WspdOwner::Greedy(Arc::clone(&gt.inner)))
+    } else if let Ok(ct) = tree.extract::<PyRef<'_, PyCoverTree>>() {
+        Ok(WspdOwner::Cover(Arc::clone(&ct.inner)))
+    } else {
+        Err(PyTypeError::new_err(
+            "_Wspd requires a _SplitTree, _GreedyTree, or _CoverTree",
+        ))
+    }
+}
+
+fn spanner_to_py<'py>(py: Python<'py>, sp: SpannerResult) -> PyResult<SpannerReturn<'py>> {
+    Ok((
+        pairs_u32_to_py(py, &sp.edges)?,
+        PyArray1::from_vec(py, sp.weights),
+        sp.stretch,
+    ))
+}
+
 /// Compiled Rust Well-Separated Pair Decomposition exposed as `spatial_trees._core._Wspd`.
 #[pyclass(name = "_Wspd", module = "spatial_trees._core")]
 pub struct PyWspd {
@@ -55,17 +80,7 @@ pub struct PyWspd {
 impl PyWspd {
     #[new]
     fn new(py: Python<'_>, tree: &Bound<'_, PyAny>, s: f64) -> PyResult<Self> {
-        let owner = if let Ok(st) = tree.extract::<PyRef<'_, PySplitTree>>() {
-            WspdOwner::Split(Arc::clone(&st.inner))
-        } else if let Ok(gt) = tree.extract::<PyRef<'_, PyGreedyTree>>() {
-            WspdOwner::Greedy(Arc::clone(&gt.inner))
-        } else if let Ok(ct) = tree.extract::<PyRef<'_, PyCoverTree>>() {
-            WspdOwner::Cover(Arc::clone(&ct.inner))
-        } else {
-            return Err(PyTypeError::new_err(
-                "_Wspd requires a _SplitTree, _GreedyTree, or _CoverTree",
-            ));
-        };
+        let owner = extract_owner(tree)?;
         let wspd = py
             .allow_threads(|| dispatch_owner!(&owner, |t| Wspd::build(t, s)))
             .map_err(to_py_err)?;
@@ -145,13 +160,32 @@ impl PyWspd {
         Ok((pairs_u32_to_py(py, &pairs)?, PyArray1::from_vec(py, dists)))
     }
 
-    fn spanner<'py>(&self, py: Python<'py>) -> PyResult<SpannerReturn<'py>> {
-        let sp = py.allow_threads(|| dispatch_owner!(&self.owner, |t| self.wspd.spanner(t)));
-        Ok((
-            pairs_u32_to_py(py, &sp.edges)?,
-            PyArray1::from_vec(py, sp.weights),
-            sp.stretch,
-        ))
+    #[pyo3(signature = (method="wspd", t=None))]
+    fn spanner<'py>(
+        &self,
+        py: Python<'py>,
+        method: &str,
+        t: Option<f64>,
+    ) -> PyResult<SpannerReturn<'py>> {
+        let meth = SpannerMethod::from_name(method).map_err(to_py_err)?;
+        let sp = match (meth, t) {
+            (SpannerMethod::Wspd, None) => {
+                py.allow_threads(|| dispatch_owner!(&self.owner, |tr| self.wspd.spanner(tr)))
+            }
+            (_, Some(tv)) => py
+                .allow_threads(|| {
+                    dispatch_owner!(&self.owner, |tr| self
+                        .wspd
+                        .spanner_with_method(tr, tv, meth))
+                })
+                .map_err(to_py_err)?,
+            (_, None) => {
+                return Err(PyValueError::new_err(format!(
+                    "stretch t must be provided when method='{method}'"
+                )));
+            }
+        };
+        spanner_to_py(py, sp)
     }
 
     fn diameter(&self, py: Python<'_>) -> DiameterTuple {
@@ -187,4 +221,21 @@ impl PyWspd {
             .map_err(to_py_err)?;
         mst_to_py(py, res)
     }
+}
+
+/// Builds a geometric $t$-spanner directly from a split, greedy, or cover tree.
+#[pyfunction]
+#[pyo3(name = "wspd_build_spanner", signature = (tree, t=2.0, method="greedy"))]
+pub fn py_wspd_build_spanner<'py>(
+    py: Python<'py>,
+    tree: &Bound<'_, PyAny>,
+    t: f64,
+    method: &str,
+) -> PyResult<SpannerReturn<'py>> {
+    let owner = extract_owner(tree)?;
+    let meth = SpannerMethod::from_name(method).map_err(to_py_err)?;
+    let sp = py
+        .allow_threads(|| dispatch_owner!(&owner, |tr| Wspd::build_spanner(tr, t, meth)))
+        .map_err(to_py_err)?;
+    spanner_to_py(py, sp)
 }

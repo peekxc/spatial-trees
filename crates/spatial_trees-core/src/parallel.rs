@@ -124,6 +124,57 @@ pub(crate) fn fill_knn_into_with_scratch<I, S, Init, F>(
     }
 }
 
+/// Fills flat `(num_queries, width)` row output plus a `(num_queries,)` scalar buffer in place,
+/// reusing one per-thread scratch state `S`.
+#[inline]
+pub(crate) fn fill_rows_and_scalar_with_scratch<S, Init, F>(
+    rows_out: &mut [f64],
+    scalars_out: &mut [f64],
+    num_queries: usize,
+    width: usize,
+    init: Init,
+    f: F,
+) where
+    Init: Fn() -> S + Sync + Send,
+    F: Fn(&mut S, usize, &mut [f64]) -> f64 + Sync,
+{
+    debug_assert_eq!(rows_out.len(), num_queries * width);
+    debug_assert_eq!(scalars_out.len(), num_queries);
+    if num_queries == 0 {
+        return;
+    }
+
+    #[cfg(feature = "parallel")]
+    if num_queries >= PAR_THRESHOLD {
+        use rayon::prelude::*;
+        let chunk_elems = PAR_CHUNK * width;
+        rows_out
+            .par_chunks_mut(chunk_elems)
+            .zip(scalars_out.par_chunks_mut(PAR_CHUNK))
+            .enumerate()
+            .for_each_init(init, |scratch, (chunk_idx, (r_chunk, s_chunk))| {
+                let base_qi = chunk_idx * PAR_CHUNK;
+                for (offset, (row, s_slot)) in r_chunk
+                    .chunks_exact_mut(width)
+                    .zip(s_chunk.iter_mut())
+                    .enumerate()
+                {
+                    *s_slot = f(scratch, base_qi + offset, row);
+                }
+            });
+        return;
+    }
+
+    let mut scratch = init();
+    for (qi, (row, s_slot)) in rows_out
+        .chunks_exact_mut(width)
+        .zip(scalars_out.iter_mut())
+        .enumerate()
+    {
+        *s_slot = f(&mut scratch, qi, row);
+    }
+}
+
 /// Fills flat `(num_queries, k_eff)` k-NN index/distance buffers reusing one per-thread scratch `S`.
 #[inline]
 pub(crate) fn fill_knn_with_scratch<S, Init, F>(

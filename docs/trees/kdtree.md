@@ -102,6 +102,7 @@ $$
 | Construct | Build index over $X \subset \mathbb{R}^d$ | [KdTree][spatial_trees.kdtree.KdTree] |
 | $k$-nearest neighbors | Compute exact or $(1+\varepsilon)$-approx $N_k(q)$ | [KdTree.query_knn][spatial_trees.kdtree.KdTree.query_knn] |
 | Radius search / count | Compute $B(q, r)$ as a CSR graph or count | [KdTree.query_radius][spatial_trees.kdtree.KdTree.query_radius], [KdTree.count_radius][spatial_trees.kdtree.KdTree.count_radius] |
+| Ball centroids / kernels | Compute compact-kernel centroids or sums in $B(q, r)$ | [KdTree.radius_means][spatial_trees.kdtree.KdTree.radius_means], [KdTree.radius_kernel_sum][spatial_trees.kdtree.KdTree.radius_kernel_sum] |
 | Box range search | Return sorted indices in $[l, u] \subset \mathbb{R}^d$ | [KdTree.query_box][spatial_trees.kdtree.KdTree.query_box] |
 | Arena compaction | Reorder nodes into DFS, BFS, or vEB layout | [KdTree.compact][spatial_trees.kdtree.KdTree.compact] |
 | Structure export | Export node topology and AABBs | [KdTree.structure][spatial_trees.kdtree.KdTree.structure] |

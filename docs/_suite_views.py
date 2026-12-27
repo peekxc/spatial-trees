@@ -7,6 +7,7 @@ from docs._bench_charts import (
     render_heat_table,
     render_paired_bar_chart,
     render_scaling_chart,
+    render_th,
 )
 
 
@@ -24,16 +25,17 @@ def render_mst_scaling_2d() -> str:
     """2D clustered scaling chart with Dual-Tree Borůvka vs. Prim table in a drawer."""
     rows = load_results("mst")["scaling_2d"]
     cols = [
-        {"key": "dtb_ms", "label": "KdTree Borůvka", "lib_key": "kdtree"},
+        {"key": "dtb_ms", "label": "KdTree Borůvka", "lib_key": "kdtree", "unit": "ms"},
         {
             "key": "pairs_pct",
-            "label": "Pairs (% n²)",
+            "label": "Pairs evaluated",
+            "unit": "% of n²",
             "swatch": False,
             "heat": False,
             "suffix": "%",
         },
-        {"key": "mreach_ms", "label": "MutualReach (k=5)", "lib_key": "mreach_kd"},
-        {"key": "prim_ms", "label": "prim_mst (O(n²))", "lib_key": "prim_mst"},
+        {"key": "mreach_ms", "label": "MutualReach (k=5)", "lib_key": "mreach_kd", "unit": "ms"},
+        {"key": "prim_ms", "label": "prim_mst (O(n²))", "lib_key": "prim_mst", "unit": "ms"},
     ]
     table_rows = [
         {
@@ -51,10 +53,11 @@ def render_mst_scaling_2d() -> str:
     ]
     tbl = render_heat_table(
         row_header="Size",
+        row_unit="points (n)",
         columns=cols,
         rows=table_rows,
         orient="rows",
-        unit="ms (1T, f64)",
+        unit="ms · % of n² (1T, f64)",
         footnote="12-cluster Gaussian mixture in ℝ²; exact MST weights verified against prim_mst.",
     )
     svg = render_scaling_chart(
@@ -113,9 +116,11 @@ def render_mst_mreach_vs_fh() -> str:
         )
     tbl = render_heat_table(
         row_header="Problem",
+        row_unit="dim d, points n",
         columns=cols,
         rows=table_rows,
         orient="rows",
+        col_unit="ms",
         unit="ms (exact MR-MST)",
         footnote="Equivalent k=6 / min_samples=5 core distances; weights match within 1.4e-8.",
     )
@@ -161,9 +166,11 @@ def render_mst_metrics() -> str:
     ]
     tbl = render_heat_table(
         row_header="Metric",
+        row_unit="domain",
         columns=cols,
         rows=table_rows,
         orient="rows",
+        col_unit="ms",
         unit="ms (1T, n=2,000)",
         footnote="Includes tree build + Dual-Tree Borůvka; total MST weights match prim_mst.",
     )
@@ -185,10 +192,17 @@ def render_mst_dim_crossover() -> str:
     """Ambient dimension sweep (d=2..16) chart with table in a drawer."""
     rows = load_results("mst")["dim_sweep"]
     cols = [
-        {"key": "kd", "label": "KdTree Borůvka", "lib_key": "kdtree"},
-        {"key": "kd_pct", "label": "KdTree pairs", "swatch": False, "heat": False, "suffix": "%"},
-        {"key": "ct", "label": "CoverTree Borůvka", "lib_key": "covertree"},
-        {"key": "pr", "label": "prim_mst (O(n²))", "lib_key": "prim_mst"},
+        {"key": "kd", "label": "KdTree Borůvka", "lib_key": "kdtree", "unit": "ms"},
+        {
+            "key": "kd_pct",
+            "label": "KdTree pairs",
+            "unit": "% of n²",
+            "swatch": False,
+            "heat": False,
+            "suffix": "%",
+        },
+        {"key": "ct", "label": "CoverTree Borůvka", "lib_key": "covertree", "unit": "ms"},
+        {"key": "pr", "label": "prim_mst (O(n²))", "lib_key": "prim_mst", "unit": "ms"},
     ]
     table_rows = [
         {
@@ -205,10 +219,11 @@ def render_mst_dim_crossover() -> str:
     ]
     tbl = render_heat_table(
         row_header="Dim",
+        row_unit="ambient d",
         columns=cols,
         rows=table_rows,
         orient="rows",
-        unit="ms (n=2,500, 1T)",
+        unit="ms · % of n² (n=2,500, 1T)",
         footnote="Clustered Gaussian mixture; box pruning weakens as ambient dimension grows.",
     )
     svg = render_scaling_chart(
@@ -240,6 +255,7 @@ def render_mst_torus() -> str:
     ]
     tbl = render_heat_table(
         row_header="Ambient d",
+        row_unit="dimension",
         columns=[
             {"key": "kd", "label": "KdTree Borůvka", "lib_key": "kdtree"},
             {"key": "ct", "label": "CoverTree Borůvka", "lib_key": "covertree"},
@@ -247,6 +263,7 @@ def render_mst_torus() -> str:
         ],
         rows=table_rows,
         orient="rows",
+        col_unit="ms",
         unit="ms (n=2,500, 1T)",
         footnote="2D torus embedded isometrically in ℝ^d (intrinsic dim = 2).",
     )
@@ -276,9 +293,19 @@ def render_kernel_scaling_direct() -> str:
     """Order-0 and Order-2 Barnes-Hut vs direct O(n²) scaling chart with table in a drawer."""
     rows = load_results("kernel_sums")["scaling_direct"]
     cols = [
-        {"key": "direct", "label": "Direct O(n²)", "lib_key": "direct_o2"},
-        {"key": "o0", "label": "BH order 0", "lib_key": "bh_order0"},
-        {"key": "o2", "label": "BH order 2", "lib_key": "bh_order2"},
+        {"key": "direct", "label": "Direct O(n²)", "lib_key": "direct_o2", "unit": "ms"},
+        {
+            "key": "o0",
+            "label": "BH order 0",
+            "lib_key": "bh_order0",
+            "unit": "ms · rel L₂",
+        },
+        {
+            "key": "o2",
+            "label": "BH order 2",
+            "lib_key": "bh_order2",
+            "unit": "ms · rel L₂",
+        },
     ]
     table_rows = []
     for r in rows:
@@ -296,13 +323,14 @@ def render_kernel_scaling_direct() -> str:
         )
     tbl = render_heat_table(
         row_header="Size",
+        row_unit="points (n)",
         columns=cols,
         rows=table_rows,
         orient="rows",
-        unit="ms (1T, θ=0.5)",
+        unit="ms · rel L₂ error (1T, θ=0.5)",
         footnote=(
             "12-cluster planar cloud, InverseSquare(eps=1e-2); "
-            "muted tag = relative L₂ error vs. exact."
+            "muted tag = dimensionless relative L₂ error vs. exact."
         ),
     )
     svg = render_scaling_chart(
@@ -343,7 +371,9 @@ def render_kernel_accuracy_tradeoff() -> str:
     )
     lines = [
         '<div class="bm-table-wrap"><table class="bm-table"><thead><tr>',
-        "<th>Configuration</th><th>Runtime (ms)</th><th>Relative L₂ error</th>",
+        render_th("Configuration", "order, θ"),
+        render_th("Runtime", "ms"),
+        render_th("Relative L₂ error"),
         "</tr></thead><tbody>",
     ]
     for r in rows:
@@ -371,9 +401,19 @@ def render_kernel_pykeops_crossover() -> str:
         return "<p><em>PyKeOps comparison not recorded in this snapshot.</em></p>"
 
     cols = [
-        {"key": "bh0", "label": "BH order 0", "lib_key": "bh_order0"},
-        {"key": "bh2", "label": "BH order 2", "lib_key": "bh_order2"},
-        {"key": "keops", "label": "PyKeOps CPU (exact)", "lib_key": "pykeops"},
+        {
+            "key": "bh0",
+            "label": "BH order 0",
+            "lib_key": "bh_order0",
+            "unit": "ms · rel L₂",
+        },
+        {
+            "key": "bh2",
+            "label": "BH order 2",
+            "lib_key": "bh_order2",
+            "unit": "ms · rel L₂",
+        },
+        {"key": "keops", "label": "PyKeOps CPU (exact)", "lib_key": "pykeops", "unit": "ms"},
     ]
     table_rows = [
         {
@@ -389,11 +429,12 @@ def render_kernel_pykeops_crossover() -> str:
         for r in ker_rows
     ]
     tbl = render_heat_table(
-        row_header="Kernel (σ=1.5)",
+        row_header="Kernel",
+        row_unit="σ = 1.5",
         columns=cols,
         rows=table_rows,
         orient="rows",
-        unit="ms (5k → 5k, 1T)",
+        unit="ms · rel L₂ error (5k → 5k, 1T)",
         footnote=(
             "Weighted 2D sums (θ=0.5); PyKeOps is exact O(n²) timed after C++ JIT compilation."
         ),
@@ -442,8 +483,10 @@ def render_ordered_1d_numpy() -> str:
     )
     lines = [
         '<div class="bm-table-wrap"><table class="bm-table"><thead><tr>',
-        "<th>n</th><th>SegmentTree / NumPy (ms)</th><th>IntervalTree / NumPy (ms)</th>"
-        "<th>BTree scan / count / bisect (ms)</th>",
+        render_th("Size n", "count"),
+        render_th("SegmentTree / NumPy", "ms"),
+        render_th("IntervalTree / NumPy", "ms"),
+        render_th("BTree scan / count / bisect", "ms"),
         "</tr></thead><tbody>",
     ]
     for r in one_d:
@@ -489,9 +532,10 @@ def render_ordered_1d_pypi() -> str:
     )
     e_lines = [
         '<div class="bm-table-wrap"><table class="bm-table"><thead><tr>',
-        "<th>n</th><th>IntervalTree build / PyPI (ms)</th>"
-        "<th>IntervalTree stab / PyPI (ms)</th>"
-        "<th>BTree scan / SortedList (ms)</th>",
+        render_th("Size n", "count"),
+        render_th("IntervalTree build / PyPI", "ms"),
+        render_th("IntervalTree stab / PyPI", "ms"),
+        render_th("BTree scan / SortedList", "ms"),
         "</tr></thead><tbody>",
     ]
     for r in eco:
@@ -551,9 +595,11 @@ def render_ordered_box_2d() -> str:
     ]
     tbl = render_heat_table(
         row_header="Size",
+        row_unit="points (n)",
         columns=cols,
         rows=table_rows,
         orient="rows",
+        col_unit="ms",
         unit="ms (200 boxes, 1T)",
         footnote="Uniform points in [0, 100]²; exact hit sets verified across all four methods.",
     )
@@ -571,8 +617,8 @@ def render_ordered_rust_crates() -> str:
         width=680,
     )
     cols = [
-        {"key": "build_ms", "label": "Build (ms)", "swatch": False},
-        {"key": "query_ms", "label": "500 box queries (ms)", "swatch": False},
+        {"key": "build_ms", "label": "Build", "unit": "ms", "swatch": False},
+        {"key": "query_ms", "label": "500 box queries", "unit": "ms", "swatch": False},
     ]
     table_rows = [
         {
@@ -585,6 +631,7 @@ def render_ordered_rust_crates() -> str:
     ]
     tbl = render_heat_table(
         row_header="Crate",
+        row_unit="coordinate domain",
         columns=cols,
         rows=table_rows,
         orient="cols",

@@ -121,6 +121,8 @@ struct SplitGeomAux {
     aabb_maxs: Vec<f64>,
     max_side: Vec<f64>,
     enclosing_radius: Vec<Distance>,
+    rep_pos: Vec<u32>,
+    rep_radius: Vec<Distance>,
     depth: Vec<u32>,
     parent: Vec<NodeId>,
     points_begin: Vec<u32>,
@@ -255,18 +257,89 @@ impl<M: Metric> SplitTree<M> {
 
         let mut max_side = vec![0.0_f64; n_nodes];
         let mut enclosing_radius = vec![0.0_f64; n_nodes];
-        for nid in 0..n_nodes {
+        let mut rep_pos = vec![0u32; n_nodes];
+        let mut rep_radius = vec![0.0_f64; n_nodes];
+
+        // Collect topological traversal order from root 0 so bottom-up bounds work for any layout.
+        let mut order_nodes = Vec::with_capacity(n_nodes);
+        let mut stack = Vec::with_capacity(64);
+        stack.push(0usize);
+        while let Some(nid) = stack.pop() {
+            order_nodes.push(nid);
+            let node = self.nodes[nid];
+            if !node.is_leaf() {
+                stack.push(node.left_or_begin as usize);
+                stack.push(node.right_or_end as usize);
+            }
+        }
+
+        let mut center = vec![0.0_f64; d];
+        let mut child_c = vec![0.0_f64; d];
+        for &nid in order_nodes.iter().rev() {
             let base = nid * d;
             let mins = &aux.aabb_mins[base..base + d];
             let maxs = &aux.aabb_maxs[base..base + d];
             let mut ms = 0.0_f64;
             for j in 0..d {
                 ms = ms.max(maxs[j] - mins[j]);
+                center[j] = 0.5 * (mins[j] + maxs[j]);
             }
             max_side[nid] = ms;
-            // Enclosing ball radius around each node's bounding-box center: half the box diagonal
-            // 0.5 * d(aabb_min, aabb_max), matching the exact Callahan–Kosaraju enclosing ball of R(u).
-            enclosing_radius[nid] = 0.5 * self.metric.distance(mins, maxs);
+            let node = self.nodes[nid];
+            if node.is_leaf() {
+                rep_pos[nid] = aux.points_begin[nid];
+                rep_radius[nid] = 0.0;
+                enclosing_radius[nid] = 0.0;
+            } else {
+                let l = node.left_or_begin as usize;
+                let r = node.right_or_end as usize;
+                let box_r = 0.5 * self.metric.distance(mins, maxs);
+
+                // Tight O(d) bottom-up enclosing radius around AABB center.
+                let mut tri_encl = 0.0_f64;
+                for ch in [l, r] {
+                    let cb = ch * d;
+                    for j in 0..d {
+                        child_c[j] = 0.5 * (aux.aabb_mins[cb + j] + aux.aabb_maxs[cb + j]);
+                    }
+                    let d_ch = self.metric.distance(&center, &child_c) + enclosing_radius[ch];
+                    if d_ch > tri_encl {
+                        tri_encl = d_ch;
+                    }
+                }
+                enclosing_radius[nid] = box_r.min(tri_encl);
+
+                // Pick whichever child's representative lies closer to the AABB center.
+                let pl = rep_pos[l];
+                let pr = rep_pos[r];
+                let dl = self
+                    .metric
+                    .distance(self.coord_at_pos(pl as usize), &center);
+                let dr = self
+                    .metric
+                    .distance(self.coord_at_pos(pr as usize), &center);
+                let chosen = if dl <= dr { pl } else { pr };
+                rep_pos[nid] = chosen;
+
+                let chosen_pt = self.coord_at_pos(chosen as usize);
+                let aabb_ub = self
+                    .metric
+                    .max_dist_point_aabb(chosen_pt, AabbView::new(mins, maxs));
+                let tri_rep = if chosen == pl {
+                    rep_radius[l].max(
+                        self.metric
+                            .distance(chosen_pt, self.coord_at_pos(pr as usize))
+                            + rep_radius[r],
+                    )
+                } else {
+                    rep_radius[r].max(
+                        self.metric
+                            .distance(chosen_pt, self.coord_at_pos(pl as usize))
+                            + rep_radius[l],
+                    )
+                };
+                rep_radius[nid] = aabb_ub.min(tri_rep);
+            }
         }
 
         SplitGeomAux {
@@ -274,6 +347,8 @@ impl<M: Metric> SplitTree<M> {
             aabb_maxs: aux.aabb_maxs,
             max_side,
             enclosing_radius,
+            rep_pos,
+            rep_radius,
             depth: aux.depth,
             parent: aux.parent,
             points_begin: aux.points_begin,
@@ -320,15 +395,22 @@ impl<M: Metric> SplitTree<M> {
         if self.nodes.is_empty() {
             0.0
         } else {
-            0.5 * self.metric.distance(&self.root_min, &self.root_max)
+            self.enclosing_radius(0)
         }
     }
 
-    /// Returns the tight enclosing ball radius $\rho_u = \max_{p \in S_u} d(p, c_u)$ of `node`.
+    /// Returns the tight enclosing ball radius $\rho_u$ of `node` around its AABB midpoint.
     #[inline]
     #[must_use]
     pub fn enclosing_radius(&self, node: NodeId) -> Distance {
         self.geom_aux().enclosing_radius[node as usize]
+    }
+
+    /// Returns a sound upper bound on $\max_{p \in S_u} d(p, \mathrm{rep}(u))$ for `node`.
+    #[inline]
+    #[must_use]
+    pub(crate) fn rep_radius(&self, node: NodeId) -> Distance {
+        self.geom_aux().rep_radius[node as usize]
     }
 
     /// Returns the metric distance between the bounding-box centers of nodes `u` and `v`.
@@ -395,11 +477,11 @@ impl<M: Metric> SplitTree<M> {
         self.coord_at_pos(pos)
     }
 
-    /// Returns a canonical representative point ID for `node` without branching on leaf status.
+    /// Returns a center-nearest canonical representative point ID for `node`.
     #[inline]
     #[must_use]
     pub(crate) fn representative_point(&self, node: NodeId) -> PointId {
-        let pos = self.geom_aux().points_begin[node as usize] as usize;
+        let pos = self.geom_aux().rep_pos[node as usize] as usize;
         self.order[pos]
     }
 
@@ -413,8 +495,8 @@ impl<M: Metric> SplitTree<M> {
         v: NodeId,
     ) -> (PointId, PointId, Distance) {
         let aux = self.geom_aux();
-        let pos_u = aux.points_begin[u as usize] as usize;
-        let pos_v = aux.points_begin[v as usize] as usize;
+        let pos_u = aux.rep_pos[u as usize] as usize;
+        let pos_v = aux.rep_pos[v as usize] as usize;
         let pu = self.order[pos_u];
         let pv = self.order[pos_v];
         let dist = self

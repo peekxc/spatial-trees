@@ -26,14 +26,33 @@ use crate::types::{
 /// Spatial or metric tree supporting Well-Separated Pair Decompositions.
 ///
 /// Extends [`MetricTree`] with node enclosing-ball geometry (`enclosing_radius`,
-/// `center_distance`) and a monotone split measure (`split_measure`) controlling which
-/// node of an unseparated pair is expanded during `find_pairs`.
+/// `center_distance`, `separation_distance`) and a monotone split measure (`split_measure`)
+/// controlling which node of an unseparated pair is expanded during `find_pairs`.
 pub trait WspdTree: MetricTree {
-    /// Returns the enclosing ball radius $\rho_u$ of `node` around its representative center.
+    /// Returns the enclosing ball radius $\rho_u$ of `node` around its geometric center.
     fn enclosing_radius(&self, node: NodeId) -> Distance;
+
+    /// Returns a sound upper bound on $\max_{p \in S_u} d(p, \mathrm{rep}(u))$ for `node`.
+    #[inline]
+    fn representative_radius(&self, node: NodeId) -> Distance {
+        self.enclosing_radius(node)
+    }
+
+    /// Returns `true` when `representative(u)` is the exact center of `enclosing_radius(u)`
+    /// (allowing the tighter $s = 2(t + 1) / (t - 1)$ spanner separation bound).
+    #[inline]
+    fn representative_is_center(&self) -> bool {
+        true
+    }
 
     /// Returns the distance between the enclosing-ball centers of nodes `u` and `v`.
     fn center_distance(&self, u: NodeId, v: NodeId) -> Distance;
+
+    /// Returns a sound lower bound on $\min_{p \in S_u, q \in S_v} d(p, q)$.
+    #[inline]
+    fn separation_distance(&self, u: NodeId, v: NodeId) -> Distance {
+        (self.center_distance(u, v) - self.enclosing_radius(u) - self.enclosing_radius(v)).max(0.0)
+    }
 
     /// Returns the non-negative split priority measure of `node` (e.g., $L_{\max}(R(u))$ for
     /// [`SplitTree`] or ball radius $\rho_u$ for metric trees).
@@ -54,11 +73,11 @@ pub trait WspdTree: MetricTree {
     }
 
     /// Returns `true` when nodes `u` and `v` are $s$-well-separated:
-    /// $d(c_u, c_v) \ge (s + 2) \max(\rho_u, \rho_v)$.
+    /// $d_{\mathrm{sep}}(u, v) \ge s \cdot \max(\rho_u, \rho_v)$.
     #[inline]
     fn is_well_separated(&self, u: NodeId, v: NodeId, s: f64) -> bool {
         let r = self.enclosing_radius(u).max(self.enclosing_radius(v));
-        self.center_distance(u, v) >= (s + 2.0) * r
+        self.separation_distance(u, v) >= s * r
     }
 }
 
@@ -69,8 +88,27 @@ impl<M: Metric> WspdTree for SplitTree<M> {
     }
 
     #[inline]
+    fn representative_radius(&self, node: NodeId) -> Distance {
+        self.rep_radius(node)
+    }
+
+    #[inline]
+    fn representative_is_center(&self) -> bool {
+        false
+    }
+
+    #[inline]
     fn center_distance(&self, u: NodeId, v: NodeId) -> Distance {
         SplitTree::center_distance(self, u, v)
+    }
+
+    #[inline]
+    fn separation_distance(&self, u: NodeId, v: NodeId) -> Distance {
+        let ball_sep = (SplitTree::center_distance(self, u, v)
+            - SplitTree::enclosing_radius(self, u)
+            - SplitTree::enclosing_radius(self, v))
+        .max(0.0);
+        self.min_distance(u, self, v).max(ball_sep)
     }
 
     #[inline]
@@ -160,6 +198,34 @@ impl MstMethod {
     }
 }
 
+/// Strategy used to construct a geometric $t$-spanner from a [`WspdTree`] or [`Wspd`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SpannerMethod {
+    /// Linear-space WSPD-backed exact greedy $t$-spanner (Alewijnse–Bouts–ten Brink–Buchin 2013/2015;
+    /// Bouts–ten Brink–Buchin 2014) using node-pair pruning and admissible metric A\* checks.
+    #[default]
+    Greedy,
+    /// Two-stage WSPD-pruned $t$-spanner: extracts a $\sqrt{t}$-spanner WSPD and prunes its
+    /// representative edges with bounded A\* at threshold $\sqrt{t}$, certifying stretch $\le t$.
+    Pruned,
+    /// Direct Callahan–Kosaraju WSPD representative spanner (one edge per well-separated pair).
+    Wspd,
+}
+
+impl SpannerMethod {
+    /// Parses a canonical spanner construction method (`"greedy"`, `"pruned"`, or `"wspd"`).
+    pub fn from_name(name: &str) -> Result<Self, TreeError> {
+        match name {
+            "greedy" => Ok(Self::Greedy),
+            "pruned" => Ok(Self::Pruned),
+            "wspd" => Ok(Self::Wspd),
+            other => Err(TreeError::InvalidParameter(format!(
+                "method must be 'greedy', 'pruned', or 'wspd', got '{other}'"
+            ))),
+        }
+    }
+}
+
 /// Geometric $t$-spanner graph extracted from a WSPD.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpannerResult {
@@ -167,7 +233,7 @@ pub struct SpannerResult {
     pub edges: Vec<[PointId; 2]>,
     /// Edge lengths matching `edges` one-to-one.
     pub weights: Vec<Distance>,
-    /// Certified worst-case stretch bound $(s + 4) / (s - 4)$ when $s > 4$, else `f64::INFINITY`.
+    /// Certified worst-case stretch bound ($\le t$).
     pub stretch: f64,
 }
 
@@ -332,10 +398,10 @@ impl Wspd {
                 )));
             }
             let r = tree.enclosing_radius(u).max(tree.enclosing_radius(v));
-            let dc = tree.center_distance(u, v);
-            if dc + tol * (1.0 + dc) < (self.s + 2.0) * r {
+            let d_sep = tree.separation_distance(u, v);
+            if d_sep + tol * (1.0 + d_sep) < self.s * r {
                 return Err(TreeError::InvalidParameter(format!(
-                    "WSPD pair {pair_idx} ({u}, {v}) violates separation: dc={dc} < ({}+2)*{r}",
+                    "WSPD pair {pair_idx} ({u}, {v}) violates separation: d_sep={d_sep} < {}*{r}",
                     self.s
                 )));
             }
@@ -507,17 +573,45 @@ impl Wspd {
         out
     }
 
-    /// Extracts the representative geometric $t$-spanner graph of this WSPD.
-    ///
-    /// When $s > 4$, the returned graph is a certified $t$-spanner with
-    /// $t = (s + 4) / (s - 4)$.
+    /// Returns the certified raw WSPD spanner stretch for separation `s` on `tree`.
+    #[inline]
     #[must_use]
-    pub fn spanner<T: WspdTree>(&self, tree: &T) -> SpannerResult {
-        let stretch = if self.s > 4.0 {
-            (self.s + 4.0) / (self.s - 4.0)
+    pub fn certified_wspd_stretch<T: WspdTree>(tree: &T, s: f64) -> f64 {
+        let c = if tree.representative_is_center() {
+            2.0
+        } else {
+            4.0
+        };
+        if s > c {
+            (s + c) / (s - c)
         } else {
             f64::INFINITY
+        }
+    }
+
+    /// Returns the minimum WSPD separation $s$ certifying raw representative stretch $\le t$.
+    ///
+    /// Uses $s = 2(t + 1)/(t - 1)$ when node representatives are ball centers (`GreedyTree`,
+    /// `CoverTree`) and $s = 4(t + 1)/(t - 1)$ for general box-centered representatives
+    /// (`SplitTree`).
+    #[inline]
+    #[must_use]
+    pub fn required_spanner_separation<T: WspdTree>(tree: &T, t: f64) -> f64 {
+        let c = if tree.representative_is_center() {
+            2.0
+        } else {
+            4.0
         };
+        c * (t + 1.0) / (t - 1.0)
+    }
+
+    /// Extracts the direct representative geometric $t$-spanner graph of this WSPD.
+    ///
+    /// Certified stretch is $(s + 2) / (s - 2)$ for center-representative trees ($s > 2$)
+    /// and $(s + 4) / (s - 4)$ for general trees ($s > 4$).
+    #[must_use]
+    pub fn spanner<T: WspdTree>(&self, tree: &T) -> SpannerResult {
+        let stretch = Self::certified_wspd_stretch(tree, self.s);
         if self.n_points <= 1 {
             return SpannerResult {
                 edges: Vec::new(),
@@ -533,24 +627,164 @@ impl Wspd {
             let [lo, hi] = ordered_pair(pu, pv);
             raw.push((d, lo, hi));
         }
-        raw.sort_unstable_by(|a, b| {
-            a.1.cmp(&b.1)
-                .then_with(|| a.2.cmp(&b.2))
-                .then_with(|| a.0.total_cmp(&b.0))
-        });
-        raw.dedup_by(|a, b| a.1 == b.1 && a.2 == b.2);
-        raw.sort_unstable_by(|a, b| {
-            a.0.total_cmp(&b.0)
-                .then_with(|| a.1.cmp(&b.1))
-                .then_with(|| a.2.cmp(&b.2))
-        });
-        let edges = raw.iter().map(|&(_, u, v)| [u, v]).collect();
-        let weights = raw.iter().map(|&(w, _, _)| w).collect();
-        SpannerResult {
-            edges,
-            weights,
-            stretch,
+        finalize_spanner_edges(raw, stretch)
+    }
+
+    /// Computes a certified geometric $t$-spanner directly over `tree` using `method`.
+    ///
+    /// - [`SpannerMethod::Greedy`]: linear-space WSPD-backed exact greedy $t$-spanner
+    ///   (Alewijnse–Bouts–ten Brink–Buchin 2013/2015; Bouts–ten Brink–Buchin 2014).
+    /// - [`SpannerMethod::Pruned`]: two-stage WSPD ($\sqrt{t}$) + bounded A\* greedy pruning ($\sqrt{t}$).
+    /// - [`SpannerMethod::Wspd`]: direct Callahan–Kosaraju representative WSPD edges.
+    ///
+    /// # Errors
+    /// Returns [`TreeError::InvalidParameter`] if `t` is not finite or `t <= 1.0`.
+    pub fn build_spanner<T: WspdTree>(
+        tree: &T,
+        t: f64,
+        method: SpannerMethod,
+    ) -> Result<SpannerResult, TreeError> {
+        validate_stretch(t)?;
+        match method {
+            SpannerMethod::Greedy => Self::greedy_spanner(tree, t),
+            SpannerMethod::Pruned => Self::pruned_spanner(tree, t),
+            SpannerMethod::Wspd => {
+                let s = Self::required_spanner_separation(tree, t);
+                let w = Self::build(tree, s)?;
+                Ok(w.spanner(tree))
+            }
         }
+    }
+
+    /// Computes a geometric $t$-spanner from this prebuilt WSPD using `method`.
+    ///
+    /// - [`SpannerMethod::Greedy`]: exact greedy $t$-spanner seeded from `self.pairs` (valid for any $s > 0$).
+    /// - [`SpannerMethod::Pruned`]: prunes `self`'s representative edges at threshold $t_2 = t / t_1$
+    ///   when `self` certifies $t_1 < t$ (else returns an error).
+    /// - [`SpannerMethod::Wspd`]: returns `self.spanner(tree)` directly when certified stretch $\le t$.
+    ///
+    /// # Errors
+    /// Returns [`TreeError::InvalidParameter`] if `t <= 1.0` or `self.s` is too small for `method`.
+    pub fn spanner_with_method<T: WspdTree>(
+        &self,
+        tree: &T,
+        t: f64,
+        method: SpannerMethod,
+    ) -> Result<SpannerResult, TreeError> {
+        validate_stretch(t)?;
+        match method {
+            SpannerMethod::Greedy => Ok(greedy_spanner_from_seeds(
+                tree,
+                t,
+                &self.duplicate_leaves,
+                &self.pairs,
+            )),
+            SpannerMethod::Pruned => {
+                let t1 = Self::certified_wspd_stretch(tree, self.s);
+                if !t1.is_finite() || t1 >= t {
+                    return Err(TreeError::InvalidParameter(err_msg!(
+                        "prebuilt WSPD stretch must be strictly less than target t for pruned spanner",
+                        "prebuilt WSPD stretch {t1:.4} must be strictly less than target t={t} for pruned spanner"
+                    )));
+                }
+                let t2 = t / t1;
+                let base = self.spanner(tree);
+                Ok(prune_candidate_edges(
+                    tree,
+                    &base.edges,
+                    &base.weights,
+                    t2,
+                    t,
+                ))
+            }
+            SpannerMethod::Wspd => {
+                let cert = Self::certified_wspd_stretch(tree, self.s);
+                if cert > t + 1e-12 {
+                    return Err(TreeError::InvalidParameter(err_msg!(
+                        "prebuilt WSPD separation is too small for target stretch t",
+                        "prebuilt WSPD s={} certifies stretch {cert:.4} > target t={t}",
+                        self.s
+                    )));
+                }
+                Ok(self.spanner(tree))
+            }
+        }
+    }
+
+    /// Linear-space exact greedy $t$-spanner using WSPD subtree-pair pruning and metric A\*.
+    ///
+    /// Implements the WSPD-backed linear-space framework of Alewijnse, Bouts, ten Brink, and
+    /// Buchin (*ESA* 2013 / *Algorithmica* 2015) and Bouts, ten Brink, and Buchin (*ALENEX* 2014):
+    /// internal node child pairs partition $\binom{n}{2}$ in $O(n)$ space, pairs are popped in
+    /// ascending lower-bound distance order, and any well-separated node pair $(u, v)$ whose
+    /// representatives already satisfy $\delta_G(\mathrm{rep}_u, \mathrm{rep}_v) \le t \cdot (d_{\min}(u, v) - r_u - r_v)$
+    /// is pruned in its entirety without ever enumerating its point pairs.
+    ///
+    /// # Errors
+    /// Returns [`TreeError::InvalidParameter`] if `t` is not finite or `t <= 1.0`.
+    pub fn greedy_spanner<T: WspdTree>(tree: &T, t: f64) -> Result<SpannerResult, TreeError> {
+        validate_stretch(t)?;
+        let n_points = tree.num_points();
+        let n_nodes = tree.num_nodes();
+        if n_points <= 1 || n_nodes == 0 {
+            return Ok(SpannerResult {
+                edges: Vec::new(),
+                weights: Vec::new(),
+                stretch: t,
+            });
+        }
+        let mut duplicate_leaves = Vec::new();
+        let mut seeds = Vec::with_capacity(n_nodes);
+        let mut child_buf = Vec::with_capacity(8);
+        for nid in 0..n_nodes as NodeId {
+            if tree.is_leaf(nid) {
+                if tree.num_descendants(nid) >= 2 {
+                    duplicate_leaves.push(nid);
+                }
+                continue;
+            }
+            child_buf.clear();
+            tree.children(nid, &mut child_buf);
+            for i in 0..child_buf.len() {
+                for j in (i + 1)..child_buf.len() {
+                    seeds.push([child_buf[i], child_buf[j]]);
+                }
+            }
+        }
+        Ok(greedy_spanner_from_seeds(
+            tree,
+            t,
+            &duplicate_leaves,
+            &seeds,
+        ))
+    }
+
+    /// Two-stage WSPD-pruned $t$-spanner: builds a $\sqrt{t}$-WSPD and prunes with bounded A\*.
+    ///
+    /// # Errors
+    /// Returns [`TreeError::InvalidParameter`] if `t` is not finite or `t <= 1.0`.
+    pub fn pruned_spanner<T: WspdTree>(tree: &T, t: f64) -> Result<SpannerResult, TreeError> {
+        validate_stretch(t)?;
+        let n_points = tree.num_points();
+        if n_points <= 1 || tree.num_nodes() == 0 {
+            return Ok(SpannerResult {
+                edges: Vec::new(),
+                weights: Vec::new(),
+                stretch: t,
+            });
+        }
+        let t1 = t.sqrt();
+        let t2 = t / t1;
+        let s1 = Self::required_spanner_separation(tree, t1);
+        let w = Self::build(tree, s1)?;
+        let base = w.spanner(tree);
+        Ok(prune_candidate_edges(
+            tree,
+            &base.edges,
+            &base.weights,
+            t2,
+            t,
+        ))
     }
 
     /// Computes a $(1 - 4/s)$-approximate diameter and certified upper bound in $O(|\mathcal{W}|)$ time.
@@ -931,6 +1165,346 @@ fn push_duplicate_star_edges<T: WspdTree>(
 #[inline]
 fn ordered_pair(a: PointId, b: PointId) -> [PointId; 2] {
     if a <= b { [a, b] } else { [b, a] }
+}
+
+fn validate_stretch(t: f64) -> Result<(), TreeError> {
+    if !t.is_finite() || t <= 1.0 {
+        return Err(TreeError::InvalidParameter(err_msg!(
+            "stretch t must be finite and > 1",
+            "stretch t must be finite and > 1, got {t}"
+        )));
+    }
+    Ok(())
+}
+
+fn finalize_spanner_edges(
+    mut raw: Vec<(Distance, PointId, PointId)>,
+    stretch: f64,
+) -> SpannerResult {
+    raw.sort_unstable_by(|a, b| {
+        a.1.cmp(&b.1)
+            .then_with(|| a.2.cmp(&b.2))
+            .then_with(|| a.0.total_cmp(&b.0))
+    });
+    raw.dedup_by(|a, b| a.1 == b.1 && a.2 == b.2);
+    raw.sort_unstable_by(|a, b| {
+        a.0.total_cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    let edges = raw.iter().map(|&(_, u, v)| [u, v]).collect();
+    let weights = raw.iter().map(|&(w, _, _)| w).collect();
+    SpannerResult {
+        edges,
+        weights,
+        stretch,
+    }
+}
+
+const MAX_HUBS: usize = 8;
+
+/// Reusable epoch-stamped scratch buffers for bounded admissible metric A\* path queries,
+/// accelerated by an $O(n)$-space ring buffer of single-source shortest-path hub vectors.
+///
+/// Because spanner graphs only ever add edges, any previously computed shortest-path vector
+/// $\tilde{D}_h$ from hub $h$ yields a permanently sound upper bound
+/// $\delta_G(u, v) \le \tilde{D}_h[u] + \tilde{D}_h[v]$ checked in $O(1)$ before invoking A\*.
+struct AStarScratch {
+    dist: Vec<Distance>,
+    f_score: Vec<Distance>,
+    epoch: Vec<u32>,
+    cur_epoch: u32,
+    heap: BinaryHeap<PairHeapItem>,
+    hubs: Vec<Vec<Distance>>,
+    next_hub_slot: usize,
+    pops_since_hub: usize,
+}
+
+impl AStarScratch {
+    fn new(n: usize) -> Self {
+        Self {
+            dist: vec![f64::INFINITY; n],
+            f_score: vec![f64::INFINITY; n],
+            epoch: vec![0u32; n],
+            cur_epoch: 0,
+            heap: BinaryHeap::with_capacity(64),
+            hubs: Vec::new(),
+            next_hub_slot: 0,
+            pops_since_hub: 0,
+        }
+    }
+
+    /// Computes and caches one single-source Dijkstra vector from `hub` in the current graph.
+    fn record_hub(&mut self, adj: &[Vec<(PointId, Distance)>], hub: PointId) {
+        let n = adj.len();
+        let slot = if self.hubs.len() < MAX_HUBS {
+            self.hubs.push(vec![f64::INFINITY; n]);
+            self.hubs.len() - 1
+        } else {
+            let s = self.next_hub_slot;
+            self.next_hub_slot = (s + 1) % MAX_HUBS;
+            self.hubs[s].fill(f64::INFINITY);
+            s
+        };
+        let hdist = &mut self.hubs[slot];
+        self.heap.clear();
+        hdist[hub as usize] = 0.0;
+        self.heap.push(PairHeapItem::node_pair(0.0, hub, 0));
+        while let Some(item) = self.heap.pop() {
+            let u = item.a as usize;
+            if item.dist > hdist[u] {
+                continue;
+            }
+            for &(nb, w) in &adj[u] {
+                let nd = item.dist + w;
+                let v = nb as usize;
+                if nd < hdist[v] {
+                    hdist[v] = nd;
+                    self.heap.push(PairHeapItem::node_pair(nd, nb, 0));
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn next_epoch(&mut self) -> u32 {
+        if self.cur_epoch == u32::MAX {
+            self.epoch.fill(0);
+            self.cur_epoch = 1;
+        } else {
+            self.cur_epoch += 1;
+        }
+        self.cur_epoch
+    }
+
+    /// Returns `true` iff `adj` contains a path from `src` to `dst` of total weight `<= budget`.
+    ///
+    /// Uses metric distance $h(x) = d(x, \mathrm{dst})$ as an admissible, consistent A\* heuristic.
+    fn has_short_path<T: WspdTree>(
+        &mut self,
+        tree: &T,
+        adj: &[Vec<(PointId, Distance)>],
+        dsu: &mut DisjointSet,
+        src: PointId,
+        dst: PointId,
+        budget: Distance,
+    ) -> bool {
+        if src == dst {
+            return budget >= 0.0;
+        }
+        if dsu.find(src) != dsu.find(dst) {
+            return false;
+        }
+        // Sound O(1) hub upper-bound check: edges are only added, so cached SSSP vectors
+        // always satisfy delta_G(src, dst) <= hdist[src] + hdist[dst].
+        let (su, du) = (src as usize, dst as usize);
+        for hdist in &self.hubs {
+            if hdist[su] + hdist[du] <= budget {
+                return true;
+            }
+        }
+        let h0 = tree.point_distance(src, tree, dst);
+        if h0 > budget {
+            return false;
+        }
+        let ep = self.next_epoch();
+        self.heap.clear();
+        self.epoch[su] = ep;
+        self.dist[su] = 0.0;
+        self.f_score[su] = h0;
+        self.heap.push(PairHeapItem::node_pair(h0, src, 0));
+        let mut pops = 0usize;
+        while let Some(item) = self.heap.pop() {
+            if item.dist > budget {
+                self.pops_since_hub += pops;
+                return false;
+            }
+            if item.a == dst {
+                self.pops_since_hub += pops;
+                if pops >= 64 && self.pops_since_hub >= (adj.len() / 2).max(128) {
+                    self.pops_since_hub = 0;
+                    self.record_hub(adj, src);
+                }
+                return true;
+            }
+            let u = item.a as usize;
+            if item.dist > self.f_score[u] {
+                continue;
+            }
+            pops += 1;
+            let g_u = self.dist[u];
+            for &(nb, w) in &adj[u] {
+                let ng = g_u + w;
+                let v = nb as usize;
+                let prev = if self.epoch[v] == ep {
+                    self.dist[v]
+                } else {
+                    f64::INFINITY
+                };
+                if ng < prev {
+                    let h = if nb == dst {
+                        0.0
+                    } else {
+                        tree.point_distance(nb, tree, dst)
+                    };
+                    let nf = ng + h;
+                    if nf <= budget {
+                        self.epoch[v] = ep;
+                        self.dist[v] = ng;
+                        self.f_score[v] = nf;
+                        self.heap.push(PairHeapItem::node_pair(nf, nb, 0));
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+fn prune_candidate_edges<T: WspdTree>(
+    tree: &T,
+    edges: &[[PointId; 2]],
+    weights: &[Distance],
+    t_prune: f64,
+    cert_stretch: f64,
+) -> SpannerResult {
+    let n = tree.num_points();
+    let mut adj: Vec<Vec<(PointId, Distance)>> = vec![Vec::new(); n];
+    let mut dsu = DisjointSet::new(n);
+    let mut scratch = AStarScratch::new(n);
+    let mut kept_e = Vec::with_capacity(n.saturating_mul(3));
+    let mut kept_w = Vec::with_capacity(n.saturating_mul(3));
+    for (&[u, v], &w) in edges.iter().zip(weights.iter()) {
+        if w == 0.0 || !scratch.has_short_path(tree, &adj, &mut dsu, u, v, t_prune * w) {
+            adj[u as usize].push((v, w));
+            adj[v as usize].push((u, w));
+            dsu.union(u, v);
+            kept_e.push([u, v]);
+            kept_w.push(w);
+        }
+    }
+    SpannerResult {
+        edges: kept_e,
+        weights: kept_w,
+        stretch: cert_stretch,
+    }
+}
+
+fn greedy_spanner_from_seeds<T: WspdTree>(
+    tree: &T,
+    t: f64,
+    duplicate_leaves: &[NodeId],
+    seeds: &[[NodeId; 2]],
+) -> SpannerResult {
+    let n = tree.num_points();
+    if n <= 1 {
+        return SpannerResult {
+            edges: Vec::new(),
+            weights: Vec::new(),
+            stretch: t,
+        };
+    }
+    let mut adj: Vec<Vec<(PointId, Distance)>> = vec![Vec::new(); n];
+    let mut dsu = DisjointSet::new(n);
+    let mut out_edges: Vec<[PointId; 2]> = Vec::with_capacity(n.saturating_mul(3));
+    let mut out_weights: Vec<Distance> = Vec::with_capacity(n.saturating_mul(3));
+
+    // Coincident points have zero distance and connect via a zero-weight star first.
+    let mut dup_raw = Vec::new();
+    push_duplicate_star_edges(tree, duplicate_leaves, &mut dup_raw);
+    for (w, u, v) in dup_raw {
+        adj[u as usize].push((v, w));
+        adj[v as usize].push((u, w));
+        dsu.union(u, v);
+        out_edges.push([u, v]);
+        out_weights.push(w);
+    }
+
+    let mut heap: BinaryHeap<PairHeapItem> = BinaryHeap::with_capacity(seeds.len().max(64));
+    for &[u, v] in seeds {
+        let lb = tree.min_distance(u, tree, v);
+        heap.push(PairHeapItem::node_pair(lb, u, v));
+    }
+
+    let mut scratch = AStarScratch::new(n);
+    let mut child_buf: Vec<NodeId> = Vec::with_capacity(8);
+
+    while let Some(item) = heap.pop() {
+        if item.is_point_pair {
+            let (u, v, w) = (item.a, item.b, item.dist);
+            if !scratch.has_short_path(tree, &adj, &mut dsu, u, v, t * w) {
+                adj[u as usize].push((v, w));
+                adj[v as usize].push((u, w));
+                dsu.union(u, v);
+                out_edges.push([u, v]);
+                out_weights.push(w);
+            }
+            continue;
+        }
+
+        let (u, v, lb) = (item.a, item.b, item.dist);
+        let u_leaf = tree.is_leaf(u);
+        let v_leaf = tree.is_leaf(v);
+        if u_leaf && v_leaf {
+            let pts_u = tree.point_slice(u);
+            let pts_v = tree.point_slice(v);
+            if pts_u.len() == 1 && pts_v.len() == 1 {
+                let [lo, hi] = ordered_pair(pts_u[0], pts_v[0]);
+                let w = tree.point_distance(lo, tree, hi);
+                if !scratch.has_short_path(tree, &adj, &mut dsu, lo, hi, t * w) {
+                    adj[lo as usize].push((hi, w));
+                    adj[hi as usize].push((lo, w));
+                    dsu.union(lo, hi);
+                    out_edges.push([lo, hi]);
+                    out_weights.push(w);
+                }
+            } else {
+                for &p in pts_u {
+                    for &q in pts_v {
+                        let [lo, hi] = ordered_pair(p, q);
+                        let w = tree.point_distance(lo, tree, hi);
+                        heap.push(PairHeapItem::point_pair(w, lo, hi));
+                    }
+                }
+            }
+            continue;
+        }
+
+        // Alewijnse–Bouts–ten Brink–Buchin / Bouts–ten Brink–Buchin subtree-pair pruning:
+        // when lb > r_u + r_v, every intra-subtree pair (p, rep_u) and (q, rep_v) has already
+        // been processed (since d <= r < lb), so delta_G(rep_u, rep_v) <= t * (lb - r_u - r_v)
+        // certifies delta_G(p, q) <= t * lb <= t * d(p, q) for ALL (p, q) in u x v.
+        let r_sum = tree.representative_radius(u) + tree.representative_radius(v);
+        if lb > r_sum {
+            let budget = t * (lb - r_sum) * (1.0 - 1e-12);
+            let (rep_u, rep_v, d_rep) = tree.representative_distance(u, v);
+            if d_rep <= budget && scratch.has_short_path(tree, &adj, &mut dsu, rep_u, rep_v, budget)
+            {
+                continue;
+            }
+        }
+
+        child_buf.clear();
+        if expand_first(tree, u, v, u_leaf, v_leaf) {
+            tree.children(u, &mut child_buf);
+            for &c in &child_buf {
+                let c_lb = tree.min_distance(c, tree, v);
+                heap.push(PairHeapItem::node_pair(c_lb, c, v));
+            }
+        } else {
+            tree.children(v, &mut child_buf);
+            for &c in &child_buf {
+                let c_lb = tree.min_distance(u, tree, c);
+                heap.push(PairHeapItem::node_pair(c_lb, u, c));
+            }
+        }
+    }
+
+    SpannerResult {
+        edges: out_edges,
+        weights: out_weights,
+        stretch: t,
+    }
 }
 
 /// Min-heap entry for best-first pair refinement (reversed ordering for `BinaryHeap`).

@@ -50,6 +50,23 @@ type GreedyMethodName = Literal["auto", "gonzalez", "clarkson", "fvm"]
 type WspdMstMethod = Literal["approx", "bcp"]
 """Spanning-tree extraction method over a well-separated pair decomposition."""
 
+type SpannerMethod = Literal["greedy", "pruned", "wspd"]
+"""Geometric $t$-spanner construction method (linear-space greedy, pruned WSPD, or raw WSPD)."""
+
+type CompactKernelName = Literal[
+    "uniform",
+    "boxcar",
+    "flat",
+    "triangular",
+    "epanechnikov",
+    "biweight",
+    "quartic",
+    "triweight",
+    "tricube",
+    "cosine",
+]
+"""Compactly supported radial kernel identifiers on $u = d(q, x) / h \\in [0, 1]$."""
+
 
 @dataclass(frozen=True)
 class TraversalStats:
@@ -522,7 +539,9 @@ class SpannerResult:
     Attributes:
         edges: ``(e, 2)`` deduplicated undirected edges with ``u < v``.
         weights: ``(e,)`` exact edge lengths matching ``edges``.
-        stretch: Certified worst-case stretch $(s + 4) / (s - 4)$ when $s > 4$, else ``inf``.
+        stretch: Certified worst-case stretch bound (at most $t$ for greedy and pruned spanners,
+            or $(s + c) / (s - c)$ for raw WSPD spanners with $c = 2$ on center-representative
+            trees and $c = 4$ on split trees).
         points: Optional ``(n, d)`` vertex coordinates attached for planar rendering.
     """
 

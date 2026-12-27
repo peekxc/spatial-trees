@@ -95,6 +95,7 @@ def _build_dim_table(
         columns=cols,
         rows=table_rows,
         orient="cols",
+        col_unit="query ms",
         ref_row_idx=ref_idx,
         ref_label=ref_label,
         unit="ms (query)",
@@ -150,9 +151,9 @@ def render_torus_primary() -> str:
     sub_rows = [r for r in rows_raw if r["d"] in dims]
     by_d = {r["d"]: r for r in sub_rows}
     n_val, m_val = sub_rows[0]["n"], sub_rows[0]["m"]
-    cols = [{"key": f"d{d}", "label": f"d = {d}", "swatch": False} for d in dims] + [
-        {"key": "b100", "label": "d=100 build", "swatch": False, "heat": False}
-    ]
+    cols = [
+        {"key": f"d{d}", "label": f"d = {d}", "unit": "query ms", "swatch": False} for d in dims
+    ] + [{"key": "b100", "label": "d = 100", "unit": "build ms", "swatch": False, "heat": False}]
 
     groups = (
         ("Metric-space trees (intrinsic scaling)", ("greedytree", "covertree", "sklearn_balltree")),
@@ -266,9 +267,11 @@ def render_non_lp_primary() -> str:
         )
     tbl = render_heat_table(
         row_header="Metric",
+        row_unit="domain",
         columns=cols,
         rows=table_rows,
         orient="rows",
+        col_unit="ms",
         unit="ms (build & query)",
         footnote="n=4,000, m=256, k=10 (1T); bold marks fastest query per metric.",
     )
@@ -327,9 +330,10 @@ def render_radius_primary() -> str:
         columns=cols,
         rows=table_rows,
         orient="cols",
+        col_unit="query ms",
         ref_row_idx=ref_idx,
         ref_label="scipy.cKDTree",
-        unit="ms",
+        unit="ms (query)",
         footnote=f"Calibrated radii: {deg_note}; spatial-trees returns sorted CSR arrays.",
     )
     r3 = by_d[dims[1]]["methods"]
@@ -404,10 +408,11 @@ def render_threading_primary() -> str:
         columns=cols,
         rows=table_rows,
         orient="cols",
+        col_unit="ms · × speedup",
         ref_row_idx=ref_idx,
         ref_label="scipy.cKDTree (MT)",
-        unit="ms (MT)",
-        footnote="n=25,000, m=2,048, k=16; muted tag = speedup vs. own 1T run.",
+        unit="ms (MT) · speedup vs. 1T",
+        footnote="n=25,000, m=2,048, k=16; muted tag = dimensionless speedup vs. own 1T run.",
     )
     r6 = by_d.get(6, rows_raw[-1])
     pair_rows = [
@@ -429,7 +434,16 @@ def _threading_metric_table(rows_raw: list[dict[str, Any]]) -> str:
     """Metric-tree multi-threaded table paired inside the threading data drawer."""
     by_d = {r["d"]: r for r in rows_raw}
     dims = [r["d"] for r in rows_raw]
-    cols = [{"key": f"d{d}", "label": f"d = {d}", "swatch": False} for d in dims]
+    cols = [
+        {
+            "key": f"d{d}",
+            "label": f"d = {d}",
+            "swatch": False,
+            "pill": "MT",
+            "pill_class": "bm-pill-mt",
+        }
+        for d in dims
+    ]
     table_rows: list[dict[str, Any]] = []
     for k in ("covertree", "greedytree"):
         vals = {f"d{d}": by_d[d]["MT"].get(k) for d in dims}
@@ -451,7 +465,8 @@ def _threading_metric_table(rows_raw: list[dict[str, Any]]) -> str:
         columns=cols,
         rows=table_rows,
         orient="cols",
-        unit="ms (MT)",
+        col_unit="ms · × speedup",
+        unit="ms (MT) · speedup vs. 1T",
         footnote="Same n=25,000, m=2,048, k=16 workload; Rayon scales metric trees 9×–12×.",
     )
 
@@ -485,9 +500,11 @@ def render_layout_leaf_primary() -> str:
         )
     tbl = render_heat_table(
         row_header="Leaf Size",
+        row_unit="max points",
         columns=cols,
         rows=table_rows,
         orient="rows",
+        col_unit="query ms",
         ref_key="dfs",
         ref_label="dfs",
         unit="ms (query)",
@@ -522,8 +539,8 @@ def render_memory_primary(regime_key: str) -> str:
     input_mb = next(iter(methods.values()))["input_mb"]
 
     cols = [
-        {"key": "peak_mb", "label": "Peak memory (MB)", "swatch": False},
-        {"key": "query_ms", "label": "Query (ms)", "swatch": False, "pill": "1T"},
+        {"key": "peak_mb", "label": "Peak memory", "unit": "MB", "swatch": False},
+        {"key": "query_ms", "label": "Query", "unit": "ms", "swatch": False, "pill": "1T"},
     ]
     table_rows: list[dict[str, Any]] = []
     ref_idx: int | None = None
@@ -613,10 +630,11 @@ def render_approx_tab(dim: int) -> str:
     )
 
     cols = [
-        {"key": "query_ms", "label": "Query (ms)", "swatch": False, "lower_better": True},
+        {"key": "query_ms", "label": "Query", "unit": "ms", "swatch": False, "lower_better": True},
         {
             "key": "recall_pct",
             "label": "Recall@10",
+            "unit": "%",
             "swatch": False,
             "lower_better": False,
             "precision": 1,
@@ -625,7 +643,8 @@ def render_approx_tab(dim: int) -> str:
         },
         {
             "key": "build_ms",
-            "label": "Build (ms)",
+            "label": "Build",
+            "unit": "ms",
             "swatch": False,
             "lower_better": True,
             "show_rel": False,
@@ -734,6 +753,7 @@ def render_rust_crates_primary() -> str:
         columns=cols,
         rows=table_rows,
         orient="cols",
+        col_unit="ms",
         ref_row_idx=1,
         ref_label="kiddo 5.3",
         unit="ms (build & query)",

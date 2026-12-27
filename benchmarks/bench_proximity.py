@@ -3,11 +3,9 @@
 Generates `benchmarks/results/proximity.json`, the single source of truth rendered by
 `docs/benchmarks/proximity.md`.
 
-Run in an isolated environment without modifying `pyproject.toml`:
+Run via the standalone `just` recipe (isolated `uv` environment, no changes to `pyproject.toml`):
 
-    uv run --no-project --with-editable . --with scipy --with pykdtree \\
-        --with scikit-learn --with pykeops --with pynndescent --with memray \\
-        python benchmarks/bench_proximity.py
+    just bench-data proximity
 """
 
 from __future__ import annotations

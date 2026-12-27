@@ -9,6 +9,7 @@ extra_css = [
 ]
 extra_javascript = [
     "javascripts/katex.js",
+    "javascripts/app-widgets.js",
     "https://unpkg.com/katex@0/dist/katex.min.js",
     "https://unpkg.com/katex@0/dist/contrib/auto-render.min.js",
 ]
@@ -37,7 +38,14 @@ nav = [
         {"NN-Descent" = "algorithms/nn_descent.md"},
     ]},
     {"Applications" = [
+        "applications/index.md",
         {"Force-Directed Layout" = "applications/force_directed.md"},
+        {"HDBSCAN & RSL" = "applications/hdbscan.md"},
+        {"Kernel Density" = "applications/kde.md"},
+        {"Mean-Shift" = "applications/mean_shift.md"},
+        {"Geometric Spanners" = "applications/geometric_spanners.md"},
+        {"Dynamic Culling" = "applications/spatial_coverage.md"},
+        {"Metric Coresets" = "applications/coresets.md"},
     ]},
     {"Benchmarks" = [
         "benchmarks/index.md",
@@ -60,7 +68,11 @@ nav = [
         {"Dual-Tree" = "api/dual_tree.md"},
         {"WSPD" = "api/wspd.md"},
         {"MST" = "api/mst.md"},
+        {"Clustering & FOSC" = "api/cluster.md"},
+        {"Kernel Density" = "api/kde.md"},
+        {"Mean-Shift" = "api/meanshift.md"},
         {"NN-Descent" = "api/nn_descent.md"},
+        {"Synthetic Data" = "api/data.md"},
         {"Types" = "api/types.md"},
         {"Display" = "api/display.md"},
         {"Utility" = "api/utility.md"},

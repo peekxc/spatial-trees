@@ -1,6 +1,8 @@
 //! WebAssembly bindings for [`spatial_trees_core::KdTree`].
 
-use spatial_trees_core::{KdTree as CoreKdTree, LpMetric, MetricTree, SplitRule, TreeLayout};
+use spatial_trees_core::{
+    CompactKernel, KdTree as CoreKdTree, LpMetric, MetricTree, SplitRule, TreeLayout,
+};
 use wasm_bindgen::prelude::*;
 
 use crate::common::{
@@ -74,6 +76,22 @@ impl KdTree {
     /// Returns sorted point indices inside closed box `[low, high]`.
     pub fn query_box(&self, low: &[f64], high: &[f64]) -> Result<Vec<u32>, JsError> {
         self.inner.query_box(low, high).map_err(to_js_err)
+    }
+
+    /// Evaluates exact compactly supported radial kernel sums within closed radius `radius`.
+    pub fn radius_kernel_sum(
+        &self,
+        queries: &[f64],
+        radius: f64,
+        kernel: Option<String>,
+        weights: Option<Vec<f64>>,
+    ) -> Result<Vec<f64>, JsError> {
+        let mat = flat_2d(queries, self.inner.dim())?;
+        let kern =
+            CompactKernel::from_name(kernel.as_deref().unwrap_or("uniform")).map_err(to_js_err)?;
+        self.inner
+            .radius_kernel_sum_flat(mat, radius, kern, weights.as_deref())
+            .map_err(to_js_err)
     }
 
     /// Returns a flat structural snapshot for canvas/SVG visualization.

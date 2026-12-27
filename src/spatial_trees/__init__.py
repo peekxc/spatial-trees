@@ -10,6 +10,7 @@ try:
 except importlib.metadata.PackageNotFoundError:
     __version__ = "0.1.0"
 
+from . import data
 from ._core import has_parallel
 from .btree import (
     BTree,
@@ -19,11 +20,31 @@ from .btree import (
     morton_decode,
     morton_encode,
 )
+from .cluster import (
+    ClusterHierarchy,
+    ClusterResult,
+    CondensedNode,
+    CondensedTree,
+    CondensedTreeLayout,
+    DendrogramLayout,
+    DensityClusterTree,
+    cluster_tree,
+    density_cluster_tree,
+    eom_stability,
+    fosc,
+    hdbscan,
+    leaf_objective,
+    merge_distortion,
+    merge_heights,
+    rsl,
+)
 from .covertree import CoverTree
 from .display import register_ipython_display, to_html, to_svg
 from .dual_tree import dual_kernel_sum, dual_knn, dual_radius_graph
 from .greedy_tree import GreedyTree, greedy_permutation
+from .kde import kde, nadaraya_watson, scott_cholesky, silverman_cholesky
 from .kdtree import KdTree
+from .meanshift import MeanShiftResult, mean_shift
 from .metrics import Minkowski, MutualReachability
 from .mst import mst, prim_mst
 from .nn_descent import NNDescent, nn_descent
@@ -82,10 +103,18 @@ __all__ = [
     "BarnesHutResult",
     "Cauchy",
     "ClosestPairsResult",
+    "ClusterHierarchy",
+    "ClusterResult",
+    "CondensedNode",
+    "CondensedTree",
+    "CondensedTreeLayout",
     "CoverTree",
     "CoverTreeStructure",
+    "DendrogramLayout",
+    "DensityClusterTree",
     "DiameterResult",
     "DualKernelResult",
+    "MeanShiftResult",
     "MstResult",
     "NNDescent",
     "NNDescentStats",
@@ -121,10 +150,22 @@ __all__ = [
     "approx_diameter",
     "approx_mst",
     "closest_pair",
+    "cluster_tree",
+    "data",
+    "density_cluster_tree",
     "dual_kernel_sum",
     "dual_knn",
     "dual_radius_graph",
+    "eom_stability",
+    "fosc",
+    "hdbscan",
+    "kde",
+    "leaf_objective",
+    "mean_shift",
+    "merge_distortion",
+    "merge_heights",
     "mst",
+    "nadaraya_watson",
     "nn_descent",
     "ensure",
     "greedy_permutation",
@@ -135,6 +176,9 @@ __all__ = [
     "morton_decode",
     "morton_encode",
     "prim_mst",
+    "rsl",
+    "scott_cholesky",
+    "silverman_cholesky",
     "t_spanner",
     "to_html",
     "to_svg",

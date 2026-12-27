@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use spatial_trees_core::{
-    LpMetric, MetricTree, MstMethod, SplitTree as CoreSplitTree, TreeLayout, Wspd as CoreWspd,
+    LpMetric, MetricTree, MstMethod, SpannerMethod, SpannerResult as CoreSpannerResult,
+    SplitTree as CoreSplitTree, TreeLayout, Wspd as CoreWspd,
 };
 use wasm_bindgen::prelude::*;
 
@@ -19,9 +20,17 @@ use crate::common::{
 pub struct WasmSpannerResult {
     edges: Vec<u32>,
     weights: Vec<f64>,
-    /// Certified worst-case stretch bound $(s + 4) / (s - 4)$ when $s > 4$.
+    /// Certified worst-case stretch bound ($\le t$).
     #[wasm_bindgen(readonly)]
     pub stretch: f64,
+}
+
+fn wrap_spanner(sp: CoreSpannerResult) -> WasmSpannerResult {
+    WasmSpannerResult {
+        edges: sp.edges.into_flattened(),
+        weights: sp.weights,
+        stretch: sp.stretch,
+    }
 }
 
 #[wasm_bindgen]
@@ -183,6 +192,19 @@ impl SplitTree {
         self.inner.query_box(low, high).map_err(to_js_err)
     }
 
+    /// Computes a certified geometric $t$-spanner (`"greedy"` default, `"pruned"`, or `"wspd"`).
+    pub fn spanner(
+        &self,
+        t: Option<f64>,
+        method: Option<String>,
+    ) -> Result<WasmSpannerResult, JsError> {
+        let meth =
+            SpannerMethod::from_name(method.as_deref().unwrap_or("greedy")).map_err(to_js_err)?;
+        let sp = CoreWspd::build_spanner(self.inner.as_ref(), t.unwrap_or(2.0), meth)
+            .map_err(to_js_err)?;
+        Ok(wrap_spanner(sp))
+    }
+
     /// Returns a flat structural snapshot of split hyperplanes, boxes, and enclosing radii.
     #[cfg(feature = "inspect")]
     pub fn structure_flat(&self) -> WasmSplitStructure {
@@ -268,14 +290,27 @@ impl Wspd {
         }
     }
 
-    /// Representative geometric $t$-spanner graph.
-    pub fn spanner(&self) -> WasmSpannerResult {
-        let sp = self.wspd.spanner(self.tree.as_ref());
-        WasmSpannerResult {
-            edges: sp.edges.into_flattened(),
-            weights: sp.weights,
-            stretch: sp.stretch,
-        }
+    /// Geometric $t$-spanner graph (`"wspd"` default, `"pruned"`, or `"greedy"`).
+    pub fn spanner(
+        &self,
+        method: Option<String>,
+        t: Option<f64>,
+    ) -> Result<WasmSpannerResult, JsError> {
+        let meth =
+            SpannerMethod::from_name(method.as_deref().unwrap_or("wspd")).map_err(to_js_err)?;
+        let sp = match (meth, t) {
+            (SpannerMethod::Wspd, None) => self.wspd.spanner(self.tree.as_ref()),
+            (_, Some(tv)) => self
+                .wspd
+                .spanner_with_method(self.tree.as_ref(), tv, meth)
+                .map_err(to_js_err)?,
+            (_, None) => {
+                return Err(JsError::new(
+                    "stretch t must be provided when method is not 'wspd'",
+                ));
+            }
+        };
+        Ok(wrap_spanner(sp))
     }
 
     /// $(1 - 4/s)$-approximate diameter and certified upper bound.

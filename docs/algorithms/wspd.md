@@ -4,7 +4,7 @@
 
 <p class="mt-page-badges">
   <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/wspd.rs" title="Rust module spatial_trees_core::wspd"><span class="mt-badge-key">rust</span><span class="mt-badge-val">wspd</span></a>
-  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/wspd (45.7 KB gz)"><span class="mt-badge-key">wasm/wspd</span><span class="mt-badge-val">45.7 KB gz</span></a>
+  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/wspd (57.6 KB gz)"><span class="mt-badge-key">wasm/wspd</span><span class="mt-badge-val">57.6 KB gz</span></a>
 </p>
 
 Given a finite metric space $S$ and a separation factor $s > 0$, two disjoint subsets $A, B \subseteq S$ are $s$-well-separated if they can be enclosed by balls $B(c_A, \rho)$ and $B(c_B, \rho)$ of equal radius $\rho = \max(\rho_A, \rho_B)$ separated by at least $s\rho$:
@@ -56,8 +56,13 @@ For any pair $(A, B) \in \mathcal{W}$ and any points $a, a' \in A$ and $b, b' \i
     ```python exec="on" source="material-block" session="wspd-apps"
     from spatial_trees import t_spanner
 
-    sp = t_spanner(st, t=2.0)
-    print(f"edges={len(sp.edges)}, certified stretch<={sp.stretch:.2f}")
+    sp_greedy = t_spanner(st, t=2.0)  # default: method="greedy" (linear-space exact greedy)
+    sp_pruned = t_spanner(st, t=2.0, method="pruned")
+    sp_wspd = t_spanner(st, t=2.0, method="wspd")
+    print(
+        f"edges (n=200, t=2.0): greedy={len(sp_greedy.edges)}, "
+        f"pruned={len(sp_pruned.edges)}, wspd={len(sp_wspd.edges)}"
+    )
     ```
 
 === "$(1 - \varepsilon)$-Diameter"
@@ -116,10 +121,20 @@ print(
 |---|---|---|---|
 | Exact closest pair | $s > 2$ | Exact global minimum | [closest_pair][spatial_trees.wspd.closest_pair] |
 | Exact $k$-closest pairs | $s > 0$ | Exact sorted $k$ pairs | [k_closest_pairs][spatial_trees.wspd.k_closest_pairs] |
-| Geometric $t$-spanner | $s = 4(t + 1) / (t - 1)$ | Graph stretch $\le t$ | [t_spanner][spatial_trees.wspd.t_spanner] |
+| Geometric $t$-spanner (`greedy`) | Any $s > 0$ (or direct tree) | Exact greedy $t$-spanner, $O(n)$ space | [t_spanner][spatial_trees.wspd.t_spanner] |
+| Geometric $t$-spanner (`pruned`) | $s_1 = c(\sqrt{t} + 1)/(\sqrt{t} - 1)$ | Certified stretch $\le t$, pruned via A\* | `t_spanner(..., method="pruned")` |
+| Geometric $t$-spanner (`wspd`) | $s = c(t + 1) / (t - 1)$ ($c = 2$ center, $4$ box) | Certified stretch $\le t$ | `t_spanner(..., method="wspd")` |
 | All-nearest neighbors | $s > 2$ | Exact or $(1 + 2/s)$-approx | [Wspd.all_nearest_neighbors][spatial_trees.wspd.Wspd.all_nearest_neighbors] |
 | $(1 - \varepsilon)$-diameter | $s = 4 / \varepsilon$ | $(1 - \varepsilon)D \le \hat{D} \le D \le U$ | [approx_diameter][spatial_trees.wspd.approx_diameter] |
 | $(1 + \varepsilon)$-MST | $s = \max(4/\varepsilon, 2.05)$ | Weight $\le (1 + \varepsilon) w(\mathrm{MST})$ | [approx_mst][spatial_trees.wspd.approx_mst] |
 | Exact MST (BCP) | $s > 2$ | Exact MST weight | `wspd.mst(method="bcp")` |
 
+??? info "Why `t_spanner` defaults to linear-space WSPD-backed greedy (`method=\"greedy\"`)"
+    Direct Callahan–Kosaraju representative WSPD spanners (`method="wspd"`) emit one edge per well-separated pair at separation $s = c(t + 1)/(t - 1)$ ($c = 2$ for ball-center trees `GreedyTree` and `CoverTree`; $c = 4$ for `SplitTree`). Because the number of pairs scales as $O(s^d n)$, raw WSPD $2$-spanners in 2D routinely contain $50n$–$100n$ edges, far denser than greedy spanners or Delaunay triangulations[^4].
+
+    To obtain near-minimal edge counts in $O(n)$ memory across arbitrary dimensions and metric spaces, `t_spanner` defaults to the WSPD-backed exact greedy framework of Alewijnse, Bouts, ten Brink, and Buchin[^2] and Bouts, ten Brink, and Buchin[^3]. The solver seeds internal child-node pairs from the hierarchy in $O(n)$ space, pops pairs in ascending lower-bound distance order, and prunes any well-separated subtree pair $(u, v)$ in its entirety once an admissible metric A\* search (accelerated by an $O(n)$-space cache of single-source shortest-path hubs) certifies $\delta_G(\mathrm{rep}_u, \mathrm{rep}_v) \le t \cdot (d_{\min}(u, v) - r_u - r_v)$. This produces the exact greedy $t$-spanner (`~1.4n` edges in 2D at $t = 2.0$) without ever materializing $\binom{n}{2}$ pairs.
+
 [^1]: Callahan, P. B., & Kosaraju, S. R. (1995). *A decomposition of multidimensional point sets with applications to $k$-nearest-neighbors and $n$-body potential fields*. Journal of the ACM, 42(1), 67–90.
+[^2]: Alewijnse, S. P. A., Bouts, Q. W., ten Brink, A. P., & Buchin, K. (2015). *Computing the greedy spanner in linear space*. Algorithmica, 73(3), 589–606 (preliminary version in *ESA* 2013).
+[^3]: Bouts, Q. W., ten Brink, A. P., & Buchin, K. (2014). *A framework for computing the greedy spanner*. Proceedings of the 16th Workshop on Algorithm Engineering and Experiments (*ALENEX* 2014), 11–19.
+[^4]: Farshi, M., & Gudmundsson, J. (2009). *Experimental study of geometric $t$-spanners*. ACM Journal of Experimental Algorithmics, 14(1.3).

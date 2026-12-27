@@ -52,7 +52,7 @@ pub use inspect::{
     BTreeStructure, CoverTreeStructure, GreedyTreeStructure, IntervalTreeStructure,
     KdTreeStructure, QuadTreeStructure, SegmentTreeStructure, SplitTreeStructure,
 };
-pub use kdtree::{KdNode, KdTree, SplitRule};
+pub use kdtree::{CompactKernel, KdNode, KdTree, SplitRule};
 pub use metrics::{
     Angular, Canberra, Chebyshev, Euclidean, GeneralMetric, Hamming, Haversine, Hellinger, Jaccard,
     JensenShannon, LpMetric, Manhattan, Metric, Minkowski, Precomputed,
@@ -68,7 +68,7 @@ pub use split_tree::{SplitNode, SplitTree};
 pub use tree::{BaseTreeMetric, MetricTree, TreeMetric};
 pub use types::{CsrGraph, Distance, FlatMatrix, KnnResult, NULL_NODE, NodeId, PointId, TreeError};
 pub use veb::{TreeLayout, compute_bfs_order, compute_veb_order};
-pub use wspd::{DiameterResult, MstMethod, SpannerResult, Wspd, WspdTree};
+pub use wspd::{DiameterResult, MstMethod, SpannerMethod, SpannerResult, Wspd, WspdTree};
 
 #[cfg(test)]
 mod tests {
@@ -1645,49 +1645,97 @@ mod tests {
             assert!(approx_ann.distances[i] <= (1.0 + 2.0 / 2.5) * exact_nn_dist[i] + 1e-11);
         }
 
-        // 3. t-Spanner verified via all-pairs shortest paths (Dijkstra).
+        // 3. t-Spanner verified via all-pairs shortest paths (Dijkstra) across all 3 methods,
+        // plus exact equivalence of WSPD-backed greedy spanner against brute-force greedy oracle.
         let target_t = 2.0_f64;
-        let s_span = 4.0 * (target_t + 1.0) / (target_t - 1.0);
+        let s_span = Wspd::required_spanner_separation(&st, target_t);
         let w_span = Wspd::build(&st, s_span).expect("span wspd");
         w_span.verify_invariants(&st).expect("span invariants");
-        let sp = w_span.spanner(&st);
-        assert!((sp.stretch - target_t).abs() <= 1e-12);
-        let mut adj: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
-        for (&[u, v], &wt) in sp.edges.iter().zip(sp.weights.iter()) {
-            adj[u as usize].push((v as usize, wt));
-            adj[v as usize].push((u as usize, wt));
-        }
-        // Check shortest-path stretch from first 15 sources to all targets.
-        for src in 0..15 {
+        let sp_wspd = w_span.spanner(&st);
+        assert!((sp_wspd.stretch - target_t).abs() <= 1e-12);
+        let sp_pruned = Wspd::build_spanner(&st, target_t, SpannerMethod::Pruned).expect("pruned");
+        let sp_greedy = Wspd::build_spanner(&st, target_t, SpannerMethod::Greedy).expect("greedy");
+        assert!(sp_greedy.edges.len() * 5 < sp_wspd.edges.len());
+        assert!(sp_pruned.edges.len() * 5 < sp_wspd.edges.len());
+
+        // Exact O(n^2) greedy spanner oracle over `all_pairs`.
+        let mut oracle_adj: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
+        let mut oracle_edges: Vec<[PointId; 2]> = Vec::new();
+        for &(w_e, u, v) in &all_pairs {
             let mut dist = vec![f64::INFINITY; n];
             let mut used = vec![false; n];
-            dist[src] = 0.0;
+            dist[u as usize] = 0.0;
             for _ in 0..n {
-                let mut u = usize::MAX;
+                let mut cur = usize::MAX;
                 let mut best = f64::INFINITY;
                 for i in 0..n {
                     if !used[i] && dist[i] < best {
                         best = dist[i];
-                        u = i;
+                        cur = i;
                     }
                 }
-                if u == usize::MAX {
+                if cur == usize::MAX || best > target_t * w_e {
                     break;
                 }
-                used[u] = true;
-                for &(v, wt) in &adj[u] {
-                    if dist[u] + wt < dist[v] {
-                        dist[v] = dist[u] + wt;
+                if cur == v as usize {
+                    break;
+                }
+                used[cur] = true;
+                for &(nb, ew) in &oracle_adj[cur] {
+                    if dist[cur] + ew < dist[nb] {
+                        dist[nb] = dist[cur] + ew;
                     }
                 }
             }
-            for (dst, &g_d) in dist.iter().enumerate() {
-                if dst != src {
-                    let eu = Euclidean.distance(row_slice(&pts, src), row_slice(&pts, dst));
-                    assert!(
-                        g_d <= target_t * eu + 1e-10,
-                        "stretch exceeded: {g_d} > {target_t} * {eu}"
-                    );
+            if dist[v as usize] > target_t * w_e {
+                oracle_adj[u as usize].push((v as usize, w_e));
+                oracle_adj[v as usize].push((u as usize, w_e));
+                oracle_edges.push([u, v]);
+            }
+        }
+        assert_eq!(
+            sp_greedy.edges, oracle_edges,
+            "WSPD-backed greedy spanner must match exact O(n^2) greedy spanner identically"
+        );
+
+        for sp in [&sp_wspd, &sp_pruned, &sp_greedy] {
+            let mut adj: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
+            for (&[u, v], &wt) in sp.edges.iter().zip(sp.weights.iter()) {
+                adj[u as usize].push((v as usize, wt));
+                adj[v as usize].push((u as usize, wt));
+            }
+            // Check shortest-path stretch from first 15 sources to all targets.
+            for src in 0..15 {
+                let mut dist = vec![f64::INFINITY; n];
+                let mut used = vec![false; n];
+                dist[src] = 0.0;
+                for _ in 0..n {
+                    let mut u = usize::MAX;
+                    let mut best = f64::INFINITY;
+                    for i in 0..n {
+                        if !used[i] && dist[i] < best {
+                            best = dist[i];
+                            u = i;
+                        }
+                    }
+                    if u == usize::MAX {
+                        break;
+                    }
+                    used[u] = true;
+                    for &(v, wt) in &adj[u] {
+                        if dist[u] + wt < dist[v] {
+                            dist[v] = dist[u] + wt;
+                        }
+                    }
+                }
+                for (dst, &g_d) in dist.iter().enumerate() {
+                    if dst != src {
+                        let eu = Euclidean.distance(row_slice(&pts, src), row_slice(&pts, dst));
+                        assert!(
+                            g_d <= target_t * eu + 1e-10,
+                            "stretch exceeded: {g_d} > {target_t} * {eu}"
+                        );
+                    }
                 }
             }
         }
@@ -2660,6 +2708,63 @@ mod tests {
         }
         for (g, e) in qt_res.distances.iter().zip(exp.distances.iter()) {
             assert!((g - e).abs() <= 1e-11);
+        }
+    }
+
+    #[test]
+    fn kdtree_compact_kernels_radius_means_and_sums_match_oracle() {
+        let mut rng = Rng(0x51A7_BEEFu64);
+        let kernels = [
+            CompactKernel::Uniform,
+            CompactKernel::Triangular,
+            CompactKernel::Epanechnikov,
+            CompactKernel::Biweight,
+            CompactKernel::Triweight,
+            CompactKernel::Tricube,
+            CompactKernel::Cosine,
+        ];
+        for &dim in &[1usize, 2, 4] {
+            let pts = rng.uniform_matrix(90, dim);
+            let queries = rng.uniform_matrix(15, dim);
+            let weights: Vec<f64> = (0..90).map(|i| (i as f64 * 0.13).sin()).collect();
+            let radius = if dim == 1 { 4.0 } else { 9.0 };
+            for metric in [LpMetric::Euclidean, LpMetric::Manhattan] {
+                let mut tree =
+                    KdTree::build(pts.view(), metric, 8, SplitRule::SlidingMidpoint).expect("kd");
+                tree.compact(TreeLayout::Veb);
+                for &kern in &kernels {
+                    let (means, wsums) = tree
+                        .radius_means(queries.view(), radius, kern)
+                        .expect("means");
+                    let ksums = tree
+                        .radius_kernel_sum(queries.view(), radius, kern, Some(&weights))
+                        .expect("ksums");
+                    for qi in 0..queries.nrows() {
+                        let q = row_slice(&queries, qi);
+                        let mut acc = vec![0.0_f64; dim];
+                        let mut w_tot = 0.0_f64;
+                        let mut w_sum_sig = 0.0_f64;
+                        for (pi, &wp) in weights.iter().enumerate() {
+                            let p = row_slice(&pts, pi);
+                            let d = metric.distance(q, p);
+                            if d <= radius {
+                                let kv = kern.eval_u(d / radius);
+                                w_tot += kv;
+                                for j in 0..dim {
+                                    acc[j] += kv * p[j];
+                                }
+                                w_sum_sig += wp * kv;
+                            }
+                        }
+                        assert!((wsums[qi] - w_tot).abs() <= 1e-10);
+                        assert!((ksums[qi] - w_sum_sig).abs() <= 1e-10);
+                        for j in 0..dim {
+                            let exp_m = if w_tot > 0.0 { acc[j] / w_tot } else { q[j] };
+                            assert!((means[qi * dim + j] - exp_m).abs() <= 1e-10);
+                        }
+                    }
+                }
+            }
         }
     }
 }

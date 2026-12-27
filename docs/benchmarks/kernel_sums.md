@@ -56,13 +56,13 @@ print(render_kernel_pykeops_crossover())
 ??? info "Benchmark setup & reproduction"
     All runs evaluate single-threaded `float64` planar sums on 12-cluster Gaussian clouds, reporting verified relative $L_2$ error against exact $O(n^2)$ summation.
 
-    Regenerate `benchmarks/results/kernel_sums.json`:
+    Reproduce `benchmarks/results/kernel_sums.json`, rebuild tables/plots, or compare against the saved baseline:
 
     ```bash
-    uv run --no-project --refresh-package spatial-trees \
-        --config-settings-package 'spatial-trees:build-args=--features=parallel' \
-        --with-editable . --with pykeops \
-        python benchmarks/bench_other_suites.py --only kernels
+    just bench-data kernels                    # Regenerate kernel_sums.json
+    just bench-docs kernels                    # Regenerate kernel_sums.json and rebuild docs tables/figures
+    just bench-tables                          # Rebuild docs tables/figures from existing JSON snapshots
+    just baseline-compare --suite kernels      # Compare against benchmarks/results/baseline.json
     ```
 
 [^env]: Measured on Apple Silicon (macOS arm64, 18 logical cores), Python 3.12, Rust `--release`; single-threaded CPU execution rendered from `benchmarks/results/kernel_sums.json`.

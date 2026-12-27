@@ -67,12 +67,13 @@ print(render_ordered_rust_crates())
 ??? info "Benchmark setup & reproduction"
     All query workloads verify exact output equivalence against reference scans before recording timings (`q = 1,000` for 1D queries, `200` rectangles for Python 2D box queries, `500` rectangles for Rust crate benchmarks).
 
-    Regenerate `benchmarks/results/ordered.json`:
+    Reproduce `benchmarks/results/ordered.json`, rebuild tables/plots, or compare against the saved baseline:
 
     ```bash
-    uv run --no-project --refresh-package spatial-trees \
-        --with-editable . --with intervaltree --with sortedcontainers \
-        python benchmarks/bench_other_suites.py --only ordered
+    just bench-data ordered                    # Regenerate ordered.json
+    just bench-docs ordered                    # Regenerate ordered.json and rebuild docs tables/figures
+    just bench-tables                          # Rebuild docs tables/figures from existing JSON snapshots
+    just baseline-compare --suite ordered      # Compare against benchmarks/results/baseline.json
     ```
 
 [^env]: Measured on Apple Silicon (macOS arm64, 18 logical cores), Python 3.12, Rust `--release`; single-threaded execution rendered from `benchmarks/results/ordered.json`.

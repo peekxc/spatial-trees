@@ -151,6 +151,19 @@ class _KdTree:
         queries: NDArray[np.float64],
         radius: float,
     ) -> NDArray[np.int64]: ...
+    def radius_means(
+        self,
+        queries: NDArray[np.float64],
+        radius: float,
+        kernel: str = "uniform",
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+    def radius_kernel_sum(
+        self,
+        queries: NDArray[np.float64],
+        radius: float,
+        kernel: str = "uniform",
+        weights: NDArray[np.float64] | None = None,
+    ) -> NDArray[np.float64]: ...
     def query_box(
         self,
         low: NDArray[np.float64],
@@ -698,7 +711,11 @@ class _Wspd:
     def verify_invariants(self) -> None: ...
     def closest_pair(self) -> tuple[int, int, float] | None: ...
     def k_closest_pairs(self, k: int) -> tuple[NDArray[np.int64], NDArray[np.float64]]: ...
-    def spanner(self) -> tuple[NDArray[np.int64], NDArray[np.float64], float]: ...
+    def spanner(
+        self,
+        method: str = "wspd",
+        t: float | None = None,
+    ) -> tuple[NDArray[np.int64], NDArray[np.float64], float]: ...
     def diameter(self) -> tuple[int, int, float, float, float]: ...
     def all_nearest_neighbors(
         self,
@@ -708,6 +725,12 @@ class _Wspd:
         self,
         method: str = "approx",
     ) -> tuple[NDArray[np.int64], NDArray[np.float64], StatsTuple]: ...
+
+def wspd_build_spanner(
+    tree: _SplitTree | _GreedyTree | _CoverTree,
+    t: float = 2.0,
+    method: str = "greedy",
+) -> tuple[NDArray[np.int64], NDArray[np.float64], float]: ...
 
 type NNDescentConfigTuple = tuple[
     int,

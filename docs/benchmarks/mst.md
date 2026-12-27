@@ -74,13 +74,13 @@ Tree-based MST solvers accelerate spaces with low intrinsic dimension—includin
 ??? info "Benchmark setup & reproduction"
     All MST runs use `float64` in `spatial-trees` (`fast-hdbscan` uses `float32`, with total tree weights verified within $1.4 \times 10^{-8}$ relative difference), matching `MutualReachability(k=6)` against `fast-hdbscan(..., min_samples=5)`. Single-threaded (`1T`) and all-core (`MT`) runs execute in isolated subprocesses.
 
-    Regenerate `benchmarks/results/mst.json`:
+    Reproduce `benchmarks/results/mst.json`, rebuild tables/plots, or compare against the saved baseline:
 
     ```bash
-    uv run --no-project --refresh-package spatial-trees \
-        --config-settings-package 'spatial-trees:build-args=--features=parallel' \
-        --with-editable . --with fast-hdbscan \
-        python benchmarks/bench_other_suites.py --only mst
+    just bench-data mst                    # Regenerate mst.json
+    just bench-docs mst                    # Regenerate mst.json and rebuild docs tables/figures
+    just bench-tables                      # Rebuild docs tables/figures from existing JSON snapshots
+    just baseline-compare --suite mst      # Compare against benchmarks/results/baseline.json
     ```
 
 [^env]: Measured on Apple Silicon (macOS arm64, 18 logical cores), Python 3.12, Rust `--release`; rendered from `benchmarks/results/mst.json`.

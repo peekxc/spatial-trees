@@ -6,7 +6,7 @@
  *   1. Trees & Live Proximity (`KdTree`, `SplitTree`, `CoverTree`, `GreedyTree`, `QuadTree`, `SpatialBTree`)
  *   2. Well-Separated Pair Decomposition (`Wspd`: t-spanner, pairs, k-closest, diameter, all-NN)
  *   3. Minimum Spanning Trees (Dual-Tree Boruvka across metrics, WSPD BCP / approx)
- *   4. Kernel Sums (single-tree Barnes-Hut vs. dual-tree Taylor FMM across all 8 kernels)
+ *   4. Kernel Sums (Barnes-Hut, Dual-Tree Taylor FMM, & exact compact-support KdTree kernels)
  *   5. Interval Tree (1D) (centered `IntervalTree` stabbing and draggable overlap window)
  *   6. Segment Tree (1D) (Lee's 2m - 1 elementary-interval partition & lazy range aggregates)
  */
@@ -34,6 +34,20 @@ function loadWasmSubmodule(name) {
   return wasmPromises.get(name);
 }
 
+const COMPACT_KERNELS = new Set([
+  "uniform",
+  "triangular",
+  "epanechnikov",
+  "biweight",
+  "triweight",
+  "tricube",
+  "cosine",
+]);
+
+function isCompactKernel(kernel) {
+  return COMPACT_KERNELS.has(kernel);
+}
+
 function requiredSubmoduleForState(s) {
   if (s.tab === "trees") {
     if (s.treeKind === "kdtree") return "kdtree";
@@ -46,7 +60,9 @@ function requiredSubmoduleForState(s) {
   if (s.tab === "mst") {
     return s.mstMode === "wspd_bcp" || s.mstMode === "wspd_approx" ? "wspd" : "mst";
   }
-  if (s.tab === "barnes_hut") return "kernels";
+  if (s.tab === "barnes_hut") {
+    return isCompactKernel(s.bhKernel) ? "kdtree" : "kernels";
+  }
   return "segment-tree";
 }
 
@@ -514,6 +530,18 @@ function buildPythonSnippet(state) {
   }
 
   if (state.tab === "barnes_hut") {
+    if (isCompactKernel(state.bhKernel)) {
+      return [
+        "from spatial_trees import KdTree, kde",
+        "",
+        "# Exact compact-support kernel sum via KdTree (any dimension d)",
+        "tree = KdTree(points, leaf_size=16)",
+        `raw = tree.radius_kernel_sum(targets, radius=${state.bhParam.toFixed(3)}, kernel="${state.bhKernel}")`,
+        "",
+        "# Normalized kernel density estimate",
+        `density = kde(points, targets, bandwidth=${state.bhParam.toFixed(3)}, kernel="${state.bhKernel}")`,
+      ].join("\n");
+    }
     const kernelExpr = {
       gaussian: `Gaussian(bandwidth=${state.bhParam.toFixed(3)})`,
       laplace: `Laplace(bandwidth=${state.bhParam.toFixed(3)})`,
@@ -1112,6 +1140,45 @@ class SpatialPlayground {
     }
 
     if (s.tab === "barnes_hut") {
+      if (isCompactKernel(s.bhKernel)) {
+        const tree = new mod.KdTree(pts, 2, "euclidean", null, 8, "sliding_midpoint");
+        const st = tree.structure_flat();
+        const tEval = performance.now();
+        tree.radius_kernel_sum(pts, s.bhParam, s.bhKernel, null);
+        const evalMs = performance.now() - tEval;
+
+        const gridN = 34;
+        const targets = new Float64Array(gridN * gridN * 2);
+        for (let gy = 0; gy < gridN; gy++) {
+          const wy = (gy + 0.5) / gridN;
+          for (let gx = 0; gx < gridN; gx++) {
+            const wx = (gx + 0.5) / gridN;
+            const idx = (gy * gridN + gx) * 2;
+            targets[idx] = wx;
+            targets[idx + 1] = wy;
+          }
+        }
+        const gridVals = tree.radius_kernel_sum(targets, s.bhParam, s.bhKernel, null);
+
+        this.cache = {
+          _ready: true,
+          tree,
+          isCompact: true,
+          isVector: false,
+          gridN,
+          gridVals,
+          relL2: 0,
+          evalMs,
+          nNodes: st.n_nodes,
+          splitDim: st.split_dim(),
+          aabbMins: st.aabb_mins(),
+          aabbMaxs: st.aabb_maxs(),
+        };
+        st.free();
+        this.rebuildHeatmapBitmap();
+        return;
+      }
+
       const tree = new mod.QuadTree(pts, null, 6, 16);
       const st = tree.structure_flat();
       const isVector =
@@ -1317,12 +1384,22 @@ class SpatialPlayground {
       const sel = document.createElement("select");
       sel.className = "sp-select";
       sel.disabled = disabled;
-      for (const [val, text] of options) {
+      const appendOpt = (parent, val, text) => {
         const opt = document.createElement("option");
         opt.value = val;
         opt.textContent = text;
         if (val === value) opt.selected = true;
-        sel.appendChild(opt);
+        parent.appendChild(opt);
+      };
+      for (const entry of options) {
+        if (Array.isArray(entry)) {
+          appendOpt(sel, entry[0], entry[1]);
+        } else {
+          const og = document.createElement("optgroup");
+          og.label = entry.group;
+          for (const [val, text] of entry.options) appendOpt(og, val, text);
+          sel.appendChild(og);
+        }
       }
       sel.addEventListener("change", () => onChange(sel.value));
       f.appendChild(l);
@@ -1792,135 +1869,167 @@ class SpatialPlayground {
     }
 
     if (s.tab === "barnes_hut") {
-      addTitle("Traversal Method");
-      addBtnGroup([
-        {
-          label: "Barnes-Hut (Single)",
-          active: s.bhMethod === "barnes_hut",
-          onClick: () => {
-            s.bhMethod = "barnes_hut";
-            this.rebuildActiveCache();
-            this.renderControls();
-            this.updateCodeDrawer();
-            this.draw();
-          },
-        },
-        {
-          label: "Dual-Tree FMM",
-          active: s.bhMethod === "dual_tree",
-          onClick: () => {
-            s.bhMethod = "dual_tree";
-            this.rebuildActiveCache();
-            this.renderControls();
-            this.updateCodeDrawer();
-            this.draw();
-          },
-        },
-      ]);
-
-      addTitle("Kernel & Expansion");
+      const compact = isCompactKernel(s.bhKernel);
+      addTitle("Kernel");
       addSelect(
         "Kernel",
         s.bhKernel,
         [
-          ["gaussian", "Gaussian (scalar RBF)"],
-          ["laplace", "Laplace / Exponential (scalar)"],
-          ["scalar_cauchy", "Scalar Cauchy (scalar)"],
-          ["matern32", "Matern-3/2 (scalar)"],
-          ["logarithmic", "Logarithmic potential (scalar)"],
-          ["inverse_square", "Inverse Square (vector field)"],
-          ["inverse_distance", "Inverse Distance (vector field)"],
-          ["cauchy", "Cauchy 1/(1+r^2/h^2)^2 (vector)"],
+          {
+            group: "Kernel Density (Scalar)",
+            options: [
+              ["gaussian", "Gaussian"],
+              ["epanechnikov", "Epanechnikov"],
+              ["uniform", "Uniform (Boxcar / Flat)"],
+              ["triangular", "Triangular"],
+              ["laplace", "Laplace (Exponential)"],
+            ],
+          },
+          {
+            group: "Potentials & Vector Fields",
+            options: [
+              ["logarithmic", "Logarithmic potential (scalar)"],
+              ["inverse_square", "Inverse Square (vector field)"],
+              ["inverse_distance", "Inverse Distance (vector field)"],
+              ["cauchy", "Cauchy 1/(1+r^2/h^2)^2 (vector)"],
+            ],
+          },
         ],
         (v) => {
+          const wasCompact = isCompactKernel(s.bhKernel);
           s.bhKernel = v;
+          if (wasCompact !== isCompactKernel(v)) {
+            this.activateStateAndRender();
+          } else {
+            this.rebuildActiveCache();
+            this.updateCodeDrawer();
+            this.draw();
+          }
+        }
+      );
+
+      if (!compact) {
+        addTitle("Traversal & Expansion");
+        addBtnGroup([
+          {
+            label: "Barnes-Hut (Single)",
+            active: s.bhMethod === "barnes_hut",
+            onClick: () => {
+              s.bhMethod = "barnes_hut";
+              this.rebuildActiveCache();
+              this.renderControls();
+              this.updateCodeDrawer();
+              this.draw();
+            },
+          },
+          {
+            label: "Dual-Tree FMM",
+            active: s.bhMethod === "dual_tree",
+            onClick: () => {
+              s.bhMethod = "dual_tree";
+              this.rebuildActiveCache();
+              this.renderControls();
+              this.updateCodeDrawer();
+              this.draw();
+            },
+          },
+        ]);
+
+        addSlider("Opening theta", s.bhTheta, 0.0, 1.2, 0.05, (v) => v.toFixed(2), (v) => {
+          s.bhTheta = v;
+          this.rebuildActiveCache();
+          this.updateCodeDrawer();
+          this.draw();
+        });
+
+        if (s.bhMethod === "barnes_hut") {
+          addBtnGroup([
+            {
+              label: "Order 0 (Centroid)",
+              active: s.bhOrder === 0,
+              onClick: () => {
+                s.bhOrder = 0;
+                this.rebuildActiveCache();
+                this.renderControls();
+                this.updateCodeDrawer();
+                this.draw();
+              },
+            },
+            {
+              label: "Order 2 (Quadratic)",
+              active: s.bhOrder === 2,
+              onClick: () => {
+                s.bhOrder = 2;
+                this.rebuildActiveCache();
+                this.renderControls();
+                this.updateCodeDrawer();
+                this.draw();
+              },
+            },
+          ]);
+        } else {
+          addBtnGroup([
+            {
+              label: "Order 0 (Constant)",
+              active: s.fmmOrder === 0,
+              onClick: () => {
+                s.fmmOrder = 0;
+                this.rebuildActiveCache();
+                this.renderControls();
+                this.updateCodeDrawer();
+                this.draw();
+              },
+            },
+            {
+              label: "Order 1 (Linear)",
+              active: s.fmmOrder === 1,
+              onClick: () => {
+                s.fmmOrder = 1;
+                this.rebuildActiveCache();
+                this.renderControls();
+                this.updateCodeDrawer();
+                this.draw();
+              },
+            },
+          ]);
+          addSlider("M2P leaf cutoff", s.fmmM2p, 0, 8, 1, (v) => (v === 0 ? "0 (pure M2L)" : String(v)), (v) => {
+            s.fmmM2p = v;
+            this.rebuildActiveCache();
+            this.updateCodeDrawer();
+            this.draw();
+          });
+        }
+      }
+
+      addSlider(
+        compact ? "Bandwidth / radius h" : "Scale / softening",
+        s.bhParam,
+        0.02,
+        0.45,
+        0.01,
+        (v) => v.toFixed(2),
+        (v) => {
+          s.bhParam = v;
           this.rebuildActiveCache();
           this.updateCodeDrawer();
           this.draw();
         }
       );
 
-      addSlider("Opening theta", s.bhTheta, 0.0, 1.2, 0.05, (v) => v.toFixed(2), (v) => {
-        s.bhTheta = v;
-        this.rebuildActiveCache();
-        this.updateCodeDrawer();
-        this.draw();
-      });
-
-      if (s.bhMethod === "barnes_hut") {
-        addBtnGroup([
-          {
-            label: "Order 0 (Centroid)",
-            active: s.bhOrder === 0,
-            onClick: () => {
-              s.bhOrder = 0;
-              this.rebuildActiveCache();
-              this.renderControls();
-              this.updateCodeDrawer();
-              this.draw();
-            },
-          },
-          {
-            label: "Order 2 (Quadratic)",
-            active: s.bhOrder === 2,
-            onClick: () => {
-              s.bhOrder = 2;
-              this.rebuildActiveCache();
-              this.renderControls();
-              this.updateCodeDrawer();
-              this.draw();
-            },
-          },
-        ]);
-      } else {
-        addBtnGroup([
-          {
-            label: "Order 0 (Constant)",
-            active: s.fmmOrder === 0,
-            onClick: () => {
-              s.fmmOrder = 0;
-              this.rebuildActiveCache();
-              this.renderControls();
-              this.updateCodeDrawer();
-              this.draw();
-            },
-          },
-          {
-            label: "Order 1 (Linear)",
-            active: s.fmmOrder === 1,
-            onClick: () => {
-              s.fmmOrder = 1;
-              this.rebuildActiveCache();
-              this.renderControls();
-              this.updateCodeDrawer();
-              this.draw();
-            },
-          },
-        ]);
-        addSlider("M2P leaf cutoff", s.fmmM2p, 0, 8, 1, (v) => (v === 0 ? "0 (pure M2L)" : String(v)), (v) => {
-          s.fmmM2p = v;
-          this.rebuildActiveCache();
-          this.updateCodeDrawer();
+      addCheck(
+        compact ? "Inspect support ball & KdTree leaves" : "Inspect hovered cell opening",
+        s.bhShowCells,
+        (c) => {
+          s.bhShowCells = c;
           this.draw();
-        });
-      }
-
-      addSlider("Scale / softening", s.bhParam, 0.02, 0.35, 0.01, (v) => v.toFixed(2), (v) => {
-        s.bhParam = v;
-        this.rebuildActiveCache();
-        this.updateCodeDrawer();
-        this.draw();
-      });
-
-      addCheck("Inspect hovered cell opening", s.bhShowCells, (c) => {
-        s.bhShowCells = c;
-        this.draw();
-      });
+        }
+      );
 
       const note = document.createElement("p");
       note.className = "sp-note";
-      note.textContent =
-        s.bhMethod === "dual_tree"
+      note.textContent = compact
+        ? "Exact compact-support kernel sum via KdTree.radius_kernel_sum (u = r/h <= 1). Hover to inspect support ball B(t, h), fully enclosed leaves (teal), and intersecting leaves (amber)."
+        : s.bhMethod === "dual_tree"
           ? "Hover a target cell (crimson): teal source cells satisfy (s_u + s_v)/d < theta (M2L translation); amber leaves evaluate exact P2P."
           : "Move pointer across the canvas: teal cells satisfy side/dist < theta (far-field summary); amber cells are opened directly.";
       el.appendChild(note);
@@ -2450,8 +2559,9 @@ class SpatialPlayground {
       this.hintOverlay.textContent = "Click to add · Drag points to watch MST rewire live";
       this.drawMstTab(ctx, pal);
     } else if (this.state.tab === "barnes_hut") {
-      this.hintOverlay.textContent =
-        this.state.bhMethod === "dual_tree"
+      this.hintOverlay.textContent = isCompactKernel(this.state.bhKernel)
+        ? "Hover to inspect exact KdTree support ball B(t, h) · Click/drag points"
+        : this.state.bhMethod === "dual_tree"
           ? "Hover to inspect dual-tree M2L/P2P cell pairs · Click/drag points"
           : "Hover to inspect Barnes-Hut cell opening · Click/drag points";
       this.drawBarnesHutTab(ctx, pal);
@@ -3013,6 +3123,103 @@ class SpatialPlayground {
           drawArrow(ctx, px - dx * 0.4, py - dy * 0.4, px + dx * 0.6, py + dy * 0.6, 4.5);
         }
       }
+    }
+
+    // 2. Compact-support KdTree hover inspection & exact telemetry
+    if (c.isCompact) {
+      const [tx, ty] = s.hoverWorld;
+      const [tpx, tpy] = worldToPx(box, tx, ty);
+      const r = s.bhParam;
+      const r2 = r * r;
+      let hoverEnclosed = 0;
+      let hoverOverlap = 0;
+      let hoverPruned = 0;
+
+      if (c.nNodes > 0) {
+        if (s.bhShowCells) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(box.x0, box.y0, box.size, box.size);
+          ctx.clip();
+        }
+        for (let u = 0; u < c.nNodes; u++) {
+          if (c.splitDim[u] >= 0) continue;
+          const xLo = c.aabbMins[2 * u];
+          const yLo = c.aabbMins[2 * u + 1];
+          const xHi = c.aabbMaxs[2 * u];
+          const yHi = c.aabbMaxs[2 * u + 1];
+          const dxMin = tx < xLo ? xLo - tx : tx > xHi ? tx - xHi : 0;
+          const dyMin = ty < yLo ? yLo - ty : ty > yHi ? ty - yHi : 0;
+          const minD2 = dxMin * dxMin + dyMin * dyMin;
+          const dxMax = Math.max(Math.abs(tx - xLo), Math.abs(tx - xHi));
+          const dyMax = Math.max(Math.abs(ty - yLo), Math.abs(ty - yHi));
+          const maxD2 = dxMax * dxMax + dyMax * dyMax;
+
+          if (maxD2 <= r2) {
+            hoverEnclosed++;
+            if (s.bhShowCells) {
+              const [x0, y1] = worldToPx(box, xLo, yLo);
+              const [x1, y0] = worldToPx(box, xHi, yHi);
+              ctx.fillStyle = pal.tealFill;
+              ctx.fillRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
+              ctx.strokeStyle = pal.teal;
+              ctx.lineWidth = 1.25;
+              ctx.strokeRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
+            }
+          } else if (minD2 <= r2) {
+            hoverOverlap++;
+            if (s.bhShowCells) {
+              const [x0, y1] = worldToPx(box, xLo, yLo);
+              const [x1, y0] = worldToPx(box, xHi, yHi);
+              ctx.fillStyle = pal.amberFill;
+              ctx.fillRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
+              ctx.strokeStyle = pal.amber;
+              ctx.lineWidth = 1.25;
+              ctx.strokeRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
+            }
+          } else {
+            hoverPruned++;
+          }
+        }
+        if (s.bhShowCells) {
+          ctx.restore();
+          drawLpBall(ctx, box, tx, ty, r, "euclidean", pal.primary, pal.primaryFill, true);
+          ctx.beginPath();
+          ctx.arc(tpx, tpy, 5.2, 0, Math.PI * 2);
+          ctx.fillStyle = pal.primary;
+          ctx.fill();
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+      }
+
+      const qFlat = new Float64Array([tx, ty]);
+      const hoverSum = c.tree.radius_kernel_sum(qFlat, r, s.bhKernel, null)[0] || 0;
+      const hoverHits = c.tree.count_radius(qFlat, r)[0] || 0;
+
+      let hlMap = null;
+      if (s.bhShowCells) {
+        hlMap = new Map();
+        const nPts = pts.length / 2;
+        for (let i = 0; i < nPts; i++) {
+          const dx = pts[2 * i] - tx;
+          const dy = pts[2 * i + 1] - ty;
+          if (dx * dx + dy * dy <= r2) {
+            hlMap.set(i, { color: pal.primary, r: 4.1 });
+          }
+        }
+      }
+      drawPoints(ctx, box, pts, pal, hlMap, 3.0);
+
+      this.setTelemetry([
+        ["Backend", "KdTree (exact)"],
+        ["Rel L2 error", "0 (exact)"],
+        ["Support pts", `${hoverHits} (Φ = ${hoverSum.toFixed(2)})`],
+        ["Leaves", `${hoverPruned} pruned · ${hoverOverlap} hit · ${hoverEnclosed} full`],
+        ["Eval", `${c.evalMs.toFixed(2)} ms`],
+      ]);
+      return;
     }
 
     // 2. Hover cell-opening visualization on cached QuadTree structure

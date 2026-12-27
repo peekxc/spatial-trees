@@ -7,6 +7,7 @@ from numpy.typing import ArrayLike
 from ._core import _KdTree
 from .metrics import MetricSpec, normalize_lp_metric
 from .types import (
+    CompactKernelName,
     Distances,
     Indices,
     KdTreeStructure,
@@ -16,12 +17,13 @@ from .types import (
     RadiusGraph,
     SplitRuleName,
     as_box_bounds,
+    as_float_1d,
     as_points,
     knn_search,
     radius_search,
     validate_choice,
 )
-from .utility import ensure
+from .utility import ensure, validate_radius
 
 
 class KdTree:
@@ -204,6 +206,57 @@ class KdTree:
             ``(m,)`` ``int64`` array of neighbor counts per query row.
         """
         return radius_search(self._core.count_radius, queries, radius, self.dim)
+
+    def radius_means(
+        self,
+        queries: ArrayLike,
+        radius: float,
+        *,
+        kernel: CompactKernelName = "uniform",
+    ) -> tuple[Points, Distances]:
+        """Compute kernel-weighted ball centroids and weight sums within closed ``radius``.
+
+        This method accumulates coordinates directly inside the Rust tree traversal without
+        materializing CSR neighbor arrays, accepting fully enclosed subtrees in $O(1)$ time
+        for ``kernel="uniform"`` (``"boxcar"`` / ``"flat"``).
+
+        Args:
+            queries: ``(m, d)`` query coordinates matching the tree's dimensionality.
+            radius: Non-negative closed search radius $r \\ge 0$ (may be ``math.inf``).
+            kernel: Compactly supported radial kernel on $u = d(q, x) / r \\in [0, 1]$.
+
+        Returns:
+            Tuple ``(means, weight_sums)`` of shapes ``(m, d)`` and ``(m,)``.
+        """
+        r = validate_radius(radius)
+        validate_choice(kernel, CompactKernelName, "kernel")
+        q = as_points(queries, name="queries", dim=self.dim)
+        return self._core.radius_means(q, r, kernel)
+
+    def radius_kernel_sum(
+        self,
+        queries: ArrayLike,
+        radius: float,
+        *,
+        kernel: CompactKernelName = "uniform",
+        weights: ArrayLike | None = None,
+    ) -> Distances:
+        """Evaluate exact compactly supported radial kernel sums within closed ``radius``.
+
+        Args:
+            queries: ``(m, d)`` query coordinates matching the tree's dimensionality.
+            radius: Non-negative closed search radius $r \\ge 0$ (may be ``math.inf``).
+            kernel: Compactly supported radial kernel on $u = d(q, x) / r \\in [0, 1]$.
+            weights: Optional ``(n,)`` per-point weights in caller point order.
+
+        Returns:
+            ``(m,)`` evaluated kernel sums per query row.
+        """
+        r = validate_radius(radius)
+        validate_choice(kernel, CompactKernelName, "kernel")
+        q = as_points(queries, name="queries", dim=self.dim)
+        w = None if weights is None else as_float_1d(weights, name="weights", length=self.n_points)
+        return self._core.radius_kernel_sum(q, r, kernel, w)
 
     def query_box(self, low: ArrayLike, high: ArrayLike) -> Indices:
         """Return sorted indices of points inside the closed box ``[low, high]``.

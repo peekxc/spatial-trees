@@ -1,9 +1,9 @@
 //! PyO3 bindings for [`spatial_trees_core::KdTree`].
 
-use numpy::{PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray2};
+use numpy::{PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use spatial_trees_core::{KdTree, LpMetric, Metric, MetricTree, SplitRule};
+use spatial_trees_core::{CompactKernel, KdTree, LpMetric, Metric, MetricTree, SplitRule};
 
 use crate::convert::{
     BoundsPair, KnnArrays, detached, impl_py_tree, node_ids_to_i64, to_py_err, to_pyarray2,
@@ -45,6 +45,7 @@ type ArrayTuple<'py> = (
     Bound<'py, PyArray2<f64>>,
 );
 type StructureTuple<'py> = (MetaTuple, ArrayTuple<'py>);
+type RadiusMeansTuple<'py> = (Bound<'py, PyArray2<f64>>, Bound<'py, PyArray1<f64>>);
 
 /// Compiled Rust $k$-d tree exposed to Python as `spatial_trees._core._KdTree`.
 #[pyclass(name = "_KdTree", module = "spatial_trees._core")]
@@ -170,6 +171,45 @@ impl PyKdTree {
                 .query_knn_approx_into_i64(view, k, eps, out_idx, out_dist)
         })?;
         Ok((idx_arr, dist_arr))
+    }
+
+    /// Computes kernel-weighted ball centroids and weight sums within closed radius `radius`.
+    #[pyo3(signature = (queries, radius, kernel="uniform"))]
+    fn radius_means<'py>(
+        &self,
+        py: Python<'py>,
+        queries: PyReadonlyArray2<'py, f64>,
+        radius: f64,
+        kernel: &str,
+    ) -> PyResult<RadiusMeansTuple<'py>> {
+        let kern = CompactKernel::from_name(kernel).map_err(to_py_err)?;
+        let view = queries.as_array();
+        let num_queries = view.nrows();
+        let (means, weights) = detached(py, || self.inner.radius_means(view, radius, kern))?;
+        Ok((
+            to_pyarray2(py, num_queries, self.inner.dim(), means)?,
+            PyArray1::from_vec(py, weights),
+        ))
+    }
+
+    /// Evaluates exact compactly supported radial kernel sums within closed radius `radius`.
+    #[pyo3(signature = (queries, radius, kernel="uniform", weights=None))]
+    fn radius_kernel_sum<'py>(
+        &self,
+        py: Python<'py>,
+        queries: PyReadonlyArray2<'py, f64>,
+        radius: f64,
+        kernel: &str,
+        weights: Option<PyReadonlyArray1<'py, f64>>,
+    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
+        let kern = CompactKernel::from_name(kernel).map_err(to_py_err)?;
+        let view = queries.as_array();
+        let w_owned: Option<Vec<f64>> = weights.map(|w| w.as_array().to_vec());
+        let sums = detached(py, || {
+            self.inner
+                .radius_kernel_sum(view, radius, kern, w_owned.as_deref())
+        })?;
+        Ok(PyArray1::from_vec(py, sums))
     }
 
     /// Reorders the node arena into `dfs`, `bfs`, or `veb` cache-oblivious layout.

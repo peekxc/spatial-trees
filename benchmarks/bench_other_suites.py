@@ -6,13 +6,9 @@ Produces:
 - `benchmarks/results/ordered.json`
 
 Every benchmark validates output equivalence against its reference baseline before
-recording median wall-clock milliseconds. Run via:
+recording median wall-clock milliseconds. Run via the standalone `just` recipe:
 
-    uv run --no-project --refresh-package spatial-trees \\
-        --config-settings-package 'spatial-trees:build-args=--features=parallel' \\
-        --with-editable . --with scipy --with pykeops --with intervaltree \\
-        --with sortedcontainers --with fast-hdbscan \\
-        python benchmarks/bench_other_suites.py
+    just bench-data other    # or: just bench-data mst | kernels | ordered
 """
 
 from __future__ import annotations

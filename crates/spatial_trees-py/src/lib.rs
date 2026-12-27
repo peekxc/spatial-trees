@@ -54,6 +54,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m
     )?)?;
     m.add_function(wrap_pyfunction!(greedy_tree::py_greedy_permutation, m)?)?;
+    m.add_function(wrap_pyfunction!(wspd::py_wspd_build_spanner, m)?)?;
     m.add_function(wrap_pyfunction!(dual_tree::prim_coords_mst, m)?)?;
     m.add_function(wrap_pyfunction!(dual_tree::prim_square_mst, m)?)?;
     m.add_function(wrap_pyfunction!(dual_tree::prim_condensed_mst, m)?)?;

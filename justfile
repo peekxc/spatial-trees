@@ -76,7 +76,30 @@ baseline *args:
         uv run --no-project --with-editable . --with memray python benchmarks/bench_baseline.py "$@"; \
     fi
 
-# Regenerate verified docs benchmark JSON snapshots in benchmarks/results/ (suite: all|proximity|mst|kernels|ordered).
+# Run the fast (<60s) baseline suite and save/overwrite benchmarks/results/baseline.json.
+baseline-save *args:
+    just baseline --save "$@"
+
+# Compare current performance & peak memory against baseline JSON (or diff two JSONs: `just baseline-compare old.json new.json`).
+baseline-compare *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ "$#" -eq 0 ]; then
+        just baseline --compare benchmarks/results/baseline.json
+    elif [[ "$1" == -* ]]; then
+        just baseline --compare benchmarks/results/baseline.json "$@"
+    elif [ "$#" -ge 2 ] && [ -f "$1" ] && [ -f "$2" ]; then
+        old="$1"
+        new="$2"
+        shift 2
+        just baseline --compare "$old" --from-json "$new" "$@"
+    else
+        target="$1"
+        shift
+        just baseline --compare "$target" "$@"
+    fi
+
+# Regenerate verified docs benchmark JSON snapshots in benchmarks/results/ (suite: all|proximity|mst|kernels|ordered|apps|ecosystem).
 bench-data suite="all" *args:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -110,18 +133,30 @@ bench-data suite="all" *args:
         esac
         local refresh=()
         if [ -n "$refresh_flag" ]; then
-            refresh=(--refresh-package spatial-trees)
+            refresh=(--reinstall-package spatial-trees)
         fi
         "${uv_base[@]}" ${refresh[@]+"${refresh[@]}"} "${deps[@]}" \
             python benchmarks/bench_other_suites.py --only "$only" ${1+"$@"}
     }
+    run_apps() {
+        local refresh_flag="$1"
+        shift
+        local refresh=()
+        if [ -n "$refresh_flag" ]; then
+            refresh=(--reinstall-package spatial-trees)
+        fi
+        "${uv_base[@]}" ${refresh[@]+"${refresh[@]}"} \
+            --with scipy --with scikit-learn --with networkx \
+            python benchmarks/bench_applications.py ${1+"$@"}
+    }
     case "$suite" in
         all)
-            run_proximity "--refresh-package=spatial-trees"
+            run_proximity "--reinstall-package=spatial-trees"
             run_other all ""
+            run_apps ""
             ;;
         proximity)
-            run_proximity "--refresh-package=spatial-trees" ${1+"$@"}
+            run_proximity "--reinstall-package=spatial-trees" ${1+"$@"}
             ;;
         mst|kernels|ordered)
             run_other "$suite" "refresh" ${1+"$@"}
@@ -129,20 +164,34 @@ bench-data suite="all" *args:
         other)
             run_other all "refresh" ${1+"$@"}
             ;;
+        apps)
+            run_apps "refresh" ${1+"$@"}
+            ;;
+        ecosystem)
+            "${uv_base[@]}" --reinstall-package spatial-trees \
+                --with scipy --with pykdtree --with scikit-learn --with pykeops \
+                --with intervaltree --with sortedcontainers --with fast-hdbscan \
+                python benchmarks/bench_ecosystem.py ${1+"$@"}
+            ;;
         *)
-            echo "Error: suite must be one of all, proximity, mst, kernels, ordered, other (got '${suite}')" >&2
+            echo "Error: suite must be one of all, proximity, mst, kernels, ordered, other, apps, ecosystem (got '${suite}')" >&2
             exit 1
             ;;
     esac
 
-# Regenerate benchmark JSON snapshots and rebuild the Zensical docs pages/figures (suite: all|proximity|mst|kernels|ordered).
+# Rebuild Zensical benchmark tables and SVG figures from existing benchmarks/results/*.json snapshots.
+bench-tables:
+    rm -rf .cache/[0-9]*
+    just docs
+
+# Regenerate benchmark JSON snapshots and rebuild Zensical docs pages, tables, and figures (suite: all|proximity|mst|kernels|ordered).
 bench-docs suite="all" *args:
     #!/usr/bin/env bash
     set -euo pipefail
     suite="$1"
     shift
     just bench-data "$suite" ${1+"$@"}
-    just docs
+    just bench-tables
 
 # Run all Rust checks (fmt, clippy, and core unit tests).
 rust-check: rust-lint rust-test

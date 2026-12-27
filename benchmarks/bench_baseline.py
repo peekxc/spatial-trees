@@ -1280,11 +1280,11 @@ def _fmt_opt(val: float | None, width: int = 8, prec: int = 2) -> str:
     return f"{val:{width}.{prec}f}"
 
 
-def _fmt_delta(cur: float | None, prev: float | None) -> str:
+def _fmt_delta(cur: float | None, prev: float | None, width: int = 8) -> str:
     if cur is None or prev is None or prev <= 0.0:
-        return f"{'—':>7s}"
+        return f"{'—':>{width}s}"
     pct = 100.0 * (cur - prev) / prev
-    return f"{pct:+6.1f}%"
+    return f"{pct:+{width - 1}.1f}%"
 
 
 def _print_report(
@@ -1303,11 +1303,11 @@ def _print_report(
 
     has_cmp = prev_map is not None
     hdr = (
-        f"{'Algorithm':24s} {'Workload':26s} {'Build':>8s} {'Query':>8s} {'Total':>8s} "
-        f"{'PeakMB':>7s} {'RetMB':>7s} {'QPeakKB':>8s} {'B/pt':>7s} {'Allocs':>10s}"
+        f"{'Algorithm':24s} {'Workload':26s} {'Build(ms)':>9s} {'Query(ms)':>9s} {'Total(ms)':>9s} "
+        f"{'Peak(MB)':>8s} {'Ret(MB)':>7s} {'QPeak(KB)':>9s} {'B/pt':>7s} {'Allocs(B/Q)':>11s}"
     )
     if has_cmp:
-        hdr += f" {'ΔQuery':>7s} {'ΔTotal':>7s} {'ΔPeak':>7s}"
+        hdr += f" {'ΔQry(%)':>8s} {'ΔTot(%)':>8s} {'ΔPeak(%)':>8s}"
 
     by_suite: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
@@ -1322,7 +1322,7 @@ def _print_report(
         print("-" * len(hdr))
         for r in items:
             alloc_str = f"{r['build_allocs']}/{r['query_allocs']}"
-            if len(alloc_str) > 10:
+            if len(alloc_str) > 11:
                 b_a = (
                     f"{r['build_allocs'] / 1000.0:.0f}k"
                     if r["build_allocs"] >= 10_000
@@ -1336,9 +1336,10 @@ def _print_report(
                 alloc_str = f"{b_a}/{q_a}"
             line = (
                 f"{r['name']:24s} {r['workload']:26s} "
-                f"{_fmt_opt(r['build_ms'])} {_fmt_opt(r['query_ms'])} {r['total_ms']:8.2f} "
-                f"{r['overall_peak_kb'] / 1024.0:7.2f} {r['retained_kb'] / 1024.0:7.2f} "
-                f"{r['query_peak_kb']:8.1f} {r['bytes_per_point']:7.1f} {alloc_str:>10s}"
+                f"{_fmt_opt(r['build_ms'], 9, 2)} {_fmt_opt(r['query_ms'], 9, 2)} "
+                f"{r['total_ms']:9.2f} "
+                f"{r['overall_peak_kb'] / 1024.0:8.2f} {r['retained_kb'] / 1024.0:7.2f} "
+                f"{r['query_peak_kb']:9.1f} {r['bytes_per_point']:7.1f} {alloc_str:>11s}"
             )
             if has_cmp and prev_map is not None:
                 prev = prev_map.get(r["name"])
@@ -1350,8 +1351,8 @@ def _print_report(
 
     print("\n=== Suite Summary ===")
     shdr = (
-        f"{'Suite':12s} {'Cases':>5s} {'Sum ms':>9s} "
-        f"{'GM Total':>9s} {'GM Query':>9s} {'Max MB':>8s} {'GM MB':>8s}"
+        f"{'Suite':12s} {'Cases(#)':>8s} {'Sum(ms)':>10s} "
+        f"{'GM Tot(ms)':>10s} {'GM Qry(ms)':>10s} {'Max(MB)':>8s} {'GM(MB)':>8s}"
     )
     print(shdr)
     print("-" * len(shdr))
@@ -1360,15 +1361,15 @@ def _print_report(
         if not s:
             continue
         print(
-            f"{suite:12s} {s['cases']:5d} {s['sum_total_ms']:9.2f} "
-            f"{s['geomean_total_ms']:9.3f} {_fmt_opt(s['geomean_query_ms'], 9, 3)} "
+            f"{suite:12s} {s['cases']:8d} {s['sum_total_ms']:10.2f} "
+            f"{s['geomean_total_ms']:10.3f} {_fmt_opt(s['geomean_query_ms'], 10, 3)} "
             f"{s['max_peak_mb']:8.2f} {s['geomean_peak_mb']:8.3f}"
         )
     ov = summary["overall"]
     print("-" * len(shdr))
     print(
-        f"{'OVERALL':12s} {ov['cases']:5d} {ov['sum_total_ms']:9.2f} "
-        f"{ov['geomean_total_ms']:9.3f} {_fmt_opt(ov['geomean_query_ms'], 9, 3)} "
+        f"{'OVERALL':12s} {ov['cases']:8d} {ov['sum_total_ms']:10.2f} "
+        f"{ov['geomean_total_ms']:10.3f} {_fmt_opt(ov['geomean_query_ms'], 10, 3)} "
         f"{ov['max_peak_mb']:8.2f} {ov['geomean_peak_mb']:8.3f}"
     )
 
@@ -1431,6 +1432,12 @@ def main() -> None:
         help="Explicit baseline JSON path to compare against.",
     )
     parser.add_argument(
+        "--from-json",
+        type=Path,
+        default=None,
+        help="Compare an existing candidate JSON snapshot against --compare without re-running.",
+    )
+    parser.add_argument(
         "--threads",
         type=str,
         default=_THREAD_MODE,
@@ -1439,6 +1446,17 @@ def main() -> None:
     args = parser.parse_args()
 
     selected = set(args.suite) if args.suite else {"all"}
+    if args.from_json is not None:
+        cand = json.loads(args.from_json.read_text(encoding="utf-8"))
+        rows = [r for r in cand.get("cases", []) if "all" in selected or r["suite"] in selected]
+        summary = _summarize_suites(rows)
+        meta = cand["metadata"]
+        cmp_path = args.compare if args.compare is not None else args.out
+        prev_data = json.loads(cmp_path.read_text(encoding="utf-8"))
+        prev_map = {r["name"]: r for r in prev_data.get("cases", [])}
+        _print_report(meta, rows, summary, prev_map)
+        return
+
     t_wall0 = time.perf_counter()
     use_memray = _has_memray()
 
@@ -1484,7 +1502,7 @@ def main() -> None:
         args.out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         print(f"\nSaved baseline snapshot to {args.out} (elapsed {elapsed_s:.2f}s)")
     else:
-        print(f"\nElapsed: {elapsed_s:.2f}s (pass --save to update {args.out})")
+        print(f"\nElapsed: {elapsed_s:.2f}s (run `just baseline-save` to update {args.out})")
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 
 from .btree import BTree
+from .cluster import ClusterHierarchy, ClusterResult, CondensedTree, DensityClusterTree
 from .covertree import CoverTree
 from .greedy_tree import GreedyTree
 from .kdtree import KdTree
@@ -46,6 +47,10 @@ type Displayable = (
     | BTree
     | Wspd
     | MstResult
+    | ClusterHierarchy
+    | CondensedTree
+    | ClusterResult
+    | DensityClusterTree
     | NNDescent
     | RadiusGraph
 )
@@ -1432,6 +1437,379 @@ def _render_wspd_svg(wspd: Wspd, opts: _SvgOpts) -> str:
     return _close_svg(parts)
 
 
+def _render_cluster_hierarchy_svg(h: ClusterHierarchy, opts: _SvgOpts) -> str:
+    header = "ClusterHierarchy"
+    sub = f"n={h.n_points:,} · merges={max(0, h.n_points - 1):,}"
+    if h.n_points <= 1:
+        return _render_empty_svg(header, sub, opts.width)
+    layout = h.to_dendrogram()
+    parts, body = _open_card(opts, header, sub)
+    _panel_bg(parts, body)
+    x0, y0, w, hh = body
+    pad_x, pad_top, pad_bot = 26.0, 18.0, 22.0
+    max_x = max(float(h.n_points - 1), 1.0)
+    max_h = max(float(np.max(layout.heights)), 1e-12)
+    us_w, us_h = max(w - 2.0 * pad_x, 1.0), max(hh - pad_top - pad_bot, 1.0)
+    for ic, dc in zip(layout.icoord, layout.dcoord, strict=True):
+        pts_s = " ".join(
+            f"{x0 + pad_x + (float(xv) / max_x) * us_w:.1f},"
+            f"{y0 + pad_top + (1.0 - float(yv) / max_h) * us_h:.1f}"
+            for xv, yv in zip(ic, dc, strict=True)
+        )
+        parts.append(
+            f'<polyline points="{pts_s}" fill="none" stroke="#334155" '
+            'stroke-width="1.15" stroke-opacity="0.82"/>'
+        )
+    return _close_svg(parts)
+
+
+def _condensed_size_color(frac: float) -> str:
+    """Map normalized cluster size in [0, 1] onto a perceptual teal-to-amber-to-crimson ramp."""
+    stops = (
+        (148, 163, 184),
+        (45, 168, 154),
+        (245, 158, 11),
+        (220, 38, 38),
+    )
+    t = max(0.0, min(1.0, frac)) * (len(stops) - 1)
+    idx = min(len(stops) - 2, int(t))
+    f = t - idx
+    a, b = stops[idx], stops[idx + 1]
+    r = round(a[0] + (b[0] - a[0]) * f)
+    g = round(a[1] + (b[1] - a[1]) * f)
+    bl = round(a[2] + (b[2] - a[2]) * f)
+    return f"rgb({r},{g},{bl})"
+
+
+def _draw_condensed_panel(
+    parts: list[str],
+    tree: CondensedTree,
+    rect: _Rect,
+    selected: tuple[int, ...] = (),
+) -> None:
+    """Draw an HDBSCAN condensed-tree icicle/ribbon plot with optional selection ovals."""
+    _panel_bg(parts, rect)
+    layout = tree.to_layout()
+    x0, y0, w, hh = rect
+    pad_l, pad_r, pad_t, pad_b = 44.0, 22.0, 20.0, 20.0
+    us_w = max(w - pad_l - pad_r, 10.0)
+    us_h = max(hh - pad_t - pad_b, 10.0)
+    max_lam = max(layout.max_lambda, 1e-12)
+    max_sz = max(int(np.max(layout.sizes)), 1)
+    max_half_w = min(22.0, 0.36 * us_w / max(len(tree.nodes), 1) + 9.0)
+
+    def _mx(xv: float) -> float:
+        return x0 + pad_l + xv * us_w
+
+    def _my(lv: float) -> float:
+        return y0 + pad_t + min(1.0, lv / max_lam) * us_h
+
+    # Left vertical lambda axis
+    ax_x = x0 + pad_l - 8.0
+    _line(parts, ax_x, y0 + pad_t, ax_x, y0 + pad_t + us_h, 'stroke="#94a3b8" stroke-width="1"')
+    for frac in (0.0, 0.5, 1.0):
+        lv = frac * max_lam
+        py = _my(lv)
+        _line(parts, ax_x - 3.0, py, ax_x, py, 'stroke="#94a3b8" stroke-width="1"')
+        _text(parts, ax_x - 6.0, py + 3.0, f"{lv:.2g}", "mt-sub", ' text-anchor="end"')
+    _text(parts, x0 + 10.0, y0 + 13.0, "λ = 1/d ↓", "mt-sub")
+
+    for xl, xr, slam in layout.split_bars:
+        py = _my(float(slam))
+        _line(parts, _mx(float(xl)), py, _mx(float(xr)), py, 'stroke="#475569" stroke-width="1.4"')
+
+    sel_map = {cid: idx for idx, cid in enumerate(selected)}
+    for cid, prof in enumerate(layout.profiles):
+        cx = _mx(float(layout.x_centers[cid]))
+        left_pts = [
+            f"{cx - max(1.6, (float(sz) / max_sz) * max_half_w):.1f},{_my(float(lv)):.1f}"
+            for lv, sz in prof
+        ]
+        right_pts = [
+            f"{cx + max(1.6, (float(sz) / max_sz) * max_half_w):.1f},{_my(float(lv)):.1f}"
+            for lv, sz in reversed(prof)
+        ]
+        col = _condensed_size_color(float(layout.sizes[cid]) / max_sz)
+        poly = " ".join(left_pts + right_pts)
+        parts.append(
+            f'<polygon points="{poly}" fill="{col}" fill-opacity="0.82" '
+            'stroke="#ffffff" stroke-width="0.6"/>'
+        )
+        if cid in sel_map:
+            y_top = _my(float(layout.birth_lambdas[cid]))
+            y_bot = _my(float(layout.death_lambdas[cid]))
+            ry = max(8.0, 0.5 * (y_bot - y_top) + 4.0)
+            rx = max(10.0, (float(layout.sizes[cid]) / max_sz) * max_half_w + 5.0)
+            ring = _axis_color(sel_map[cid])
+            parts.append(
+                f'<ellipse cx="{cx:.1f}" cy="{0.5 * (y_top + y_bot):.1f}" '
+                f'rx="{rx:.1f}" ry="{ry:.1f}" fill="none" stroke="{ring}" '
+                'stroke-width="2.0"/>'
+            )
+
+
+def _render_condensed_tree_svg(tree: CondensedTree, opts: _SvgOpts) -> str:
+    header = f"CondensedTree (min_cluster_size={tree.min_cluster_size})"
+    sub = f"n={tree.n_points:,} · condensed_clusters={len(tree.nodes)}"
+    if not tree.nodes:
+        return _render_empty_svg(header, f"empty condensed tree ({sub})", opts.width)
+    parts, body = _open_card(opts, header, sub)
+    _draw_condensed_panel(parts, tree, body)
+    return _close_svg(parts)
+
+
+def _render_cluster_result_svg(res: ClusterResult, opts: _SvgOpts) -> str:
+    n_noise = int(np.count_nonzero(res.labels == -1))
+    header = "ClusterResult (FOSC / HDBSCAN)"
+    sub = (
+        f"n={res.condensed.n_points:,} · clusters={res.n_clusters} · "
+        f"noise={n_noise} · min_cluster_size={res.condensed.min_cluster_size}"
+    )
+    if not res.condensed.nodes:
+        return _render_empty_svg(header, sub, opts.width)
+    parts, body = _open_card(opts, header, sub)
+    pts = res.condensed.points
+    if pts is not None and pts.shape[0] == res.labels.size and pts.shape[1] == 2:
+        left, right = _split_rect(body)
+        _panel_bg(parts, left)
+        xf = _Transform2D.from_points(left, pts, isotropic=True)
+        step = max(1, pts.shape[0] // opts.max_points) if pts.shape[0] > opts.max_points else 1
+        for idx in range(0, pts.shape[0], step):
+            lbl = int(res.labels[idx])
+            col = "#94a3b8" if lbl < 0 else _axis_color(lbl)
+            r = 2.0 if lbl < 0 else 2.8
+            _circle(parts, *xf.at(pts, idx), r, f'fill="{col}" opacity="0.85"')
+        _draw_condensed_panel(parts, res.condensed, right, res.selected_clusters)
+    else:
+        _draw_condensed_panel(parts, res.condensed, body, res.selected_clusters)
+    return _close_svg(parts)
+
+
+def _draw_density_caps(
+    parts: list[str],
+    dct: DensityClusterTree,
+    level: float,
+    mx: Callable[[float], float],
+    my: Callable[[float], float],
+    y_bot: float,
+) -> list[tuple[float, float, str]]:
+    """Fill each high-density cap of L_p(level) and draw its base interval segment."""
+    intervals = dct.level_set_intervals(level)
+    y_lv = my(level)
+    colored: list[tuple[float, float, str]] = []
+    for idx, (a, b) in enumerate(intervals):
+        col = _axis_color(idx)
+        colored.append((a, b, col))
+        mask = (dct.x > a) & (dct.x < b)
+        xs = np.concatenate(([a], dct.x[mask], [b]))
+        ps = np.concatenate(([level], dct.density[mask], [level]))
+        pts_s = " ".join(
+            f"{mx(float(xv)):.1f},{my(float(pv)):.1f}" for xv, pv in zip(xs, ps, strict=True)
+        )
+        parts.append(f'<polygon points="{pts_s}" fill="{col}" fill-opacity="0.24" stroke="none"/>')
+        parts.append(
+            f'<polyline points="{pts_s}" fill="none" stroke="{col}" stroke-width="1.9" '
+            'stroke-linejoin="round"/>'
+        )
+        bar_style = f'stroke="{col}" stroke-width="3.2" stroke-linecap="round"'
+        _line(parts, mx(a), y_bot + 9.0, mx(b), y_bot + 9.0, bar_style)
+        lbl_attrs = f' fill="{col}" font-weight="600"'
+        _text(parts, 0.5 * (mx(a) + mx(b)), y_bot + 21.0, f"A{idx + 1}", "mt-lbl", lbl_attrs)
+    _line(
+        parts,
+        mx(float(dct.x[0])),
+        y_lv,
+        mx(float(dct.x[-1])),
+        y_lv,
+        'stroke="#2563eb" stroke-width="1.1" stroke-dasharray="4 3" stroke-opacity="0.75"',
+    )
+    return colored
+
+
+def _draw_density_panel(
+    parts: list[str],
+    dct: DensityClusterTree,
+    rect: _Rect,
+    max_p: float,
+    slice_lv: float | None,
+) -> list[tuple[float, float, str]]:
+    """Draw the 1D density curve p(x), saddle merge levels, and high-density level set."""
+    _panel_bg(parts, rect, title="Density p(x) & upper level set L_p(λ₀)")
+    x0, y0, w, hh = rect
+    pad_l, pad_r, pad_t, pad_b = 34.0, 14.0, 30.0, 28.0
+    us_w, us_h = max(w - pad_l - pad_r, 10.0), max(hh - pad_t - pad_b, 10.0)
+    y_bot = y0 + pad_t + us_h
+    lo_x, hi_x = float(dct.x[0]), float(dct.x[-1])
+    span_x = hi_x - lo_x if hi_x > lo_x else 1.0
+
+    def _mx(xv: float) -> float:
+        return x0 + pad_l + ((xv - lo_x) / span_x) * us_w
+
+    def _my(pv: float) -> float:
+        return y_bot - (pv / max_p) * us_h
+
+    # Clean L-axes
+    ax_x = x0 + pad_l
+    _line(parts, ax_x, y0 + pad_t, ax_x, y_bot, 'stroke="#94a3b8" stroke-width="1"')
+    _line(parts, ax_x, y_bot, x0 + w - pad_r, y_bot, 'stroke="#94a3b8" stroke-width="1"')
+    lam_attrs = ' text-anchor="end" font-weight="600"'
+    _text(parts, ax_x - 5.0, y0 + pad_t + 6.0, "λ", "mt-sub", lam_attrs)
+    _text(parts, ax_x - 5.0, y_bot + 3.0, "0", "mt-sub", ' text-anchor="end"')
+
+    # Base density fill and stroke
+    step = max(1, dct.x.size // 220)
+    xs_sub, ps_sub = dct.x[::step], dct.density[::step]
+    curve = " ".join(
+        f"{_mx(float(xv)):.1f},{_my(float(pv)):.1f}" for xv, pv in zip(xs_sub, ps_sub, strict=True)
+    )
+    poly = f"{_mx(lo_x):.1f},{y_bot:.1f} {curve} {_mx(hi_x):.1f},{y_bot:.1f}"
+    parts.append(f'<polygon points="{poly}" fill="#cbd5e1" fill-opacity="0.38"/>')
+    parts.append(f'<polyline points="{curve}" fill="none" stroke="#334155" stroke-width="1.6"/>')
+
+    # Saddle merge level lines
+    for step_i in range(dct.merges.shape[0]):
+        lam, sx = float(dct.merges[step_i, 2]), float(dct.merges[step_i, 3])
+        py = _my(lam)
+        _line(
+            parts,
+            ax_x,
+            py,
+            x0 + w - pad_r,
+            py,
+            'stroke="#d97706" stroke-width="1.15" stroke-dasharray="3 3" stroke-opacity="0.82"',
+        )
+        cx = _mx(sx)
+        diamond = (
+            f"{cx:.1f},{py - 3.6:.1f} {cx + 3.6:.1f},{py:.1f} "
+            f"{cx:.1f},{py + 3.6:.1f} {cx - 3.6:.1f},{py:.1f}"
+        )
+        parts.append(
+            f'<polygon points="{diamond}" fill="#f59e0b" stroke="#78350f" stroke-width="0.9"/>'
+        )
+
+    colored = (
+        _draw_density_caps(parts, dct, slice_lv, _mx, _my, y_bot) if slice_lv is not None else []
+    )
+    for j in range(dct.mode_x.size):
+        mx_v, mh_v = float(dct.mode_x[j]), float(dct.mode_heights[j])
+        col = next((c for a, b, c in colored if a <= mx_v <= b), _axis_color(j))
+        cx, cy = _mx(mx_v), _my(mh_v)
+        _circle(parts, cx, cy, 3.6, f'fill="{col}" stroke="#ffffff" stroke-width="1.3"')
+        _text(parts, cx, cy - 6.0, f"m{j + 1}", "mt-lbl", f' fill="{col}" font-weight="600"')
+    return colored
+
+
+def _draw_exact_cluster_tree_panel(
+    parts: list[str],
+    dct: DensityClusterTree,
+    rect: _Rect,
+    max_p: float,
+    slice_lv: float | None,
+    colored: list[tuple[float, float, str]],
+) -> None:
+    """Draw the exact rooted cluster tree T(p) aligned vertically to the density axis."""
+    _panel_bg(parts, rect, title="Exact cluster tree T(p)")
+    x0, y0, w, hh = rect
+    pad_l, pad_r, pad_t, pad_b = 18.0, 38.0, 30.0, 28.0
+    us_w, us_h = max(w - pad_l - pad_r, 10.0), max(hh - pad_t - pad_b, 10.0)
+    y_bot = y0 + pad_t + us_h
+
+    def _my(pv: float) -> float:
+        return y_bot - (pv / max_p) * us_h
+
+    m = dct.mode_x.size
+    n_tot = m + dct.merges.shape[0]
+    nx = np.zeros(n_tot, dtype=np.float64)
+    ny = np.zeros(n_tot, dtype=np.float64)
+    for j in range(m):
+        frac = 0.5 if m == 1 else (0.12 + 0.76 * (j / (m - 1)))
+        nx[j] = x0 + pad_l + frac * us_w
+        ny[j] = float(dct.mode_heights[j])
+
+    mode_col = [
+        next((c for a, b, c in colored if a <= float(dct.mode_x[j]) <= b), _axis_color(j))
+        for j in range(m)
+    ]
+
+    # Horizontal reference line at slice_lv
+    if slice_lv is not None:
+        sy = _my(slice_lv)
+        _line(
+            parts,
+            x0 + pad_l - 4.0,
+            sy,
+            x0 + w - pad_r + 2.0,
+            sy,
+            'stroke="#2563eb" stroke-width="1.1" stroke-dasharray="4 3" stroke-opacity="0.72"',
+        )
+        sl_attrs = ' fill="#2563eb" font-weight="600"'
+        _text(parts, x0 + w - pad_r + 5.0, sy + 3.0, "λ₀", "mt-sub", sl_attrs)
+
+    # Draw merges from highest saddle down to root
+    for s in range(dct.merges.shape[0]):
+        lo, hi = int(dct.merges[s, 0]), int(dct.merges[s, 1])
+        lam = float(dct.merges[s, 2])
+        u = m + s
+        nx[u] = 0.5 * (nx[lo] + nx[hi])
+        ny[u] = lam
+        ym = _my(lam)
+        _line(
+            parts,
+            x0 + pad_l - 4.0,
+            ym,
+            x0 + w - pad_r + 2.0,
+            ym,
+            'stroke="#d97706" stroke-width="1.0" stroke-dasharray="3 3" stroke-opacity="0.65"',
+        )
+        _text(
+            parts,
+            x0 + w - pad_r + 5.0,
+            ym + 3.0,
+            f"λ*{'₁₂₃₄₅'[s] if s < 5 else s + 1}",
+            "mt-sub",
+            ' fill="#b45309" font-weight="600"',
+        )
+        for child in (lo, hi):
+            col = mode_col[child] if child < m else "#334155"
+            cx_c, cy_c = float(nx[child]), _my(float(ny[child]))
+            _line(parts, cx_c, cy_c, cx_c, ym, f'stroke="{col}" stroke-width="2.1"')
+        _line(parts, float(nx[lo]), ym, float(nx[hi]), ym, 'stroke="#334155" stroke-width="2.0"')
+        _circle(parts, float(nx[u]), ym, 3.0, 'fill="#f59e0b" stroke="#78350f" stroke-width="0.9"')
+
+    # Root trunk down to lambda = 0
+    root_id = n_tot - 1
+    rx, ry = float(nx[root_id]), _my(float(ny[root_id]))
+    _line(parts, rx, ry, rx, y_bot, 'stroke="#334155" stroke-width="2.1"')
+    _text(parts, rx, y_bot + 14.0, "root (λ = 0)", "mt-sub", ' text-anchor="middle"')
+
+    # Mode peak markers
+    for j in range(m):
+        cx, cy = float(nx[j]), _my(float(ny[j]))
+        _circle(parts, cx, cy, 3.8, f'fill="{mode_col[j]}" stroke="#ffffff" stroke-width="1.3"')
+        m_attrs = f' fill="{mode_col[j]}" font-weight="600"'
+        _text(parts, cx, cy - 6.0, f"m{j + 1}", "mt-lbl", m_attrs)
+
+
+def _render_density_cluster_tree_svg(dct: DensityClusterTree, opts: _SvgOpts) -> str:
+    m = dct.mode_x.size
+    header = "Density Cluster Tree T(p)"
+    sub = f"modes={m} · saddle_merges={dct.merges.shape[0]}"
+    if m == 0:
+        return _render_empty_svg(header, "empty density", opts.width)
+    parts, body = _open_card(opts, header, sub)
+    left, right = _split_rect(body, ratio=0.56)
+    max_p = max(float(np.max(dct.density)) * 1.16, 1e-9)
+    slice_lv = dct.slice_level
+    if slice_lv is None and dct.merges.shape[0] > 0:
+        hi_merge = float(np.max(dct.merges[:, 2]))
+        lo_peak = float(np.min(dct.mode_heights))
+        if lo_peak > hi_merge:
+            slice_lv = hi_merge + 0.35 * (lo_peak - hi_merge)
+    colored = _draw_density_panel(parts, dct, left, max_p, slice_lv)
+    _draw_exact_cluster_tree_panel(parts, dct, right, max_p, slice_lv, colored)
+    return _close_svg(parts)
+
+
 _RENDERERS: tuple[tuple[type, Callable[[Any, _SvgOpts], str]], ...] = (
     (KdTree, _render_kdtree_svg),
     (CoverTree, _render_covertree_svg),
@@ -1443,6 +1821,10 @@ _RENDERERS: tuple[tuple[type, Callable[[Any, _SvgOpts], str]], ...] = (
     (BTree, _render_btree_svg),
     (Wspd, _render_wspd_svg),
     (MstResult, _render_mst_svg),
+    (ClusterHierarchy, _render_cluster_hierarchy_svg),
+    (CondensedTree, _render_condensed_tree_svg),
+    (ClusterResult, _render_cluster_result_svg),
+    (DensityClusterTree, _render_density_cluster_tree_svg),
     (NNDescent, _render_nn_descent_svg),
     (RadiusGraph, _render_radius_svg),
 )

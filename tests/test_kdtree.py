@@ -214,3 +214,80 @@ def test_kdtree_copy_data_false_and_all_k_sinks_and_dims() -> None:
     emst_b = mst(borrowed_only)
     emst_o = mst(KdTree(expected_pts, leaf_size=6, copy_data=True))
     assert abs(emst_b.total_weight - emst_o.total_weight) < 1e-11
+
+
+def _oracle_compact_weight(u: np.ndarray, kernel: str) -> np.ndarray:
+    inside = u <= 1.0 + 1e-15
+    uc = np.clip(u, 0.0, 1.0)
+    if kernel in ("uniform", "boxcar", "flat"):
+        w = np.ones_like(uc)
+    elif kernel == "triangular":
+        w = 1.0 - uc
+    elif kernel == "epanechnikov":
+        w = 1.0 - uc * uc
+    elif kernel in ("biweight", "quartic"):
+        w = (1.0 - uc * uc) ** 2
+    elif kernel == "triweight":
+        w = (1.0 - uc * uc) ** 3
+    elif kernel == "tricube":
+        w = (1.0 - uc**3) ** 3
+    else:
+        w = np.cos(0.5 * math.pi * uc)
+    return np.where(inside, np.maximum(w, 0.0), 0.0)
+
+
+def test_kdtree_radius_means_and_compact_kernel_sums() -> None:
+    rng = np.random.default_rng(77)
+    kernels = (
+        "uniform",
+        "boxcar",
+        "flat",
+        "triangular",
+        "epanechnikov",
+        "biweight",
+        "quartic",
+        "triweight",
+        "tricube",
+        "cosine",
+    )
+    for dim in (1, 2, 3, 6):
+        refs = np.ascontiguousarray(rng.uniform(-4.0, 4.0, size=(85, dim)), dtype=np.float64)
+        queries = np.ascontiguousarray(rng.uniform(-5.0, 5.0, size=(18, dim)), dtype=np.float64)
+        weights = rng.normal(size=len(refs))
+        radius = 2.0 if dim <= 2 else 5.5
+        for metric in ("euclidean", "manhattan", "chebyshev"):
+            dmat = pairwise(queries, refs, metric)
+            for copy_data in (True, False):
+                tree = KdTree(refs, metric=metric, leaf_size=6, layout="veb", copy_data=copy_data)
+                for kern in kernels:
+                    wmat = _oracle_compact_weight(dmat / radius, kern)
+                    exp_wsum = wmat.sum(axis=1)
+                    exp_means = np.where(
+                        exp_wsum[:, None] > 0.0,
+                        (wmat @ refs) / np.maximum(exp_wsum[:, None], 1e-300),
+                        queries,
+                    )
+                    means, wsum = tree.radius_means(queries, radius=radius, kernel=kern)
+                    assert np.allclose(wsum, exp_wsum, atol=1e-11)
+                    assert np.allclose(means, exp_means, atol=1e-11)
+
+                    ksum = tree.radius_kernel_sum(
+                        queries, radius=radius, kernel=kern, weights=weights
+                    )
+                    assert np.allclose(ksum, wmat @ weights, atol=1e-11)
+
+    # Boundary cases: empty tree, empty ball, r=0, r=inf.
+    empty_t = KdTree(np.zeros((0, 2), dtype=np.float64))
+    q2 = np.array([[1.0, -2.0]])
+    em, ew = empty_t.radius_means(q2, radius=1.0)
+    assert np.array_equal(em, q2) and np.array_equal(ew, [0.0])
+    assert np.array_equal(empty_t.radius_kernel_sum(q2, radius=1.0), [0.0])
+
+    pts2 = np.array([[0.0, 0.0], [0.0, 0.0], [3.0, 4.0]])
+    t2 = KdTree(pts2)
+    m0, w0 = t2.radius_means([[0.0, 0.0], [9.0, 9.0]], radius=0.0, kernel="epanechnikov")
+    assert np.allclose(w0, [2.0, 0.0])
+    assert np.allclose(m0, [[0.0, 0.0], [9.0, 9.0]])
+    mi, wi = t2.radius_means([[9.0, 9.0]], radius=math.inf, kernel="cosine")
+    assert np.allclose(wi, [3.0])
+    assert np.allclose(mi, [pts2.mean(axis=0)])

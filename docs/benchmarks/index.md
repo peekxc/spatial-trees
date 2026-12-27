@@ -67,22 +67,15 @@ hide:
     - `pykdtree` is a C + OpenMP Euclidean $k$-NN tree (no radius, box, non-$L_p$, MST, or Rust/WASM).
     - `PyKeOps` evaluates exact $O(n^2)$ fused symbolic reductions (requires a runtime C++ compiler per formula signature; OpenMP flags stripped on Apple Clang where `libomp` is absent).
     - `fast-hdbscan` runs Numba `float32` parallel KD-tree Borůvka for Euclidean mutual-reachability MSTs.
-    - All benchmark tables and plots render directly from verified JSON snapshots in `benchmarks/results/`. Regenerate them and rebuild the docs site with `just bench-docs` (or `just bench-data` to refresh only the JSON snapshots, accepting `all`, `proximity`, `mst`, `kernels`, or `ordered`), or run the underlying commands directly:
+    - All benchmark tables and plots render directly from verified JSON snapshots in `benchmarks/results/`. Every reproduction, table-rendering, and baseline-comparison workflow is a single `just` command:
 
     ```bash
-    uv run --no-project --refresh-package spatial-trees \
-        --config-settings-package 'spatial-trees:build-args=--features=parallel' \
-        --with-editable . --with scipy --with pykdtree --with scikit-learn \
-        --with pykeops --with pynndescent --with memray \
-        python benchmarks/bench_proximity.py
-
-    uv run --no-project --refresh-package spatial-trees \
-        --config-settings-package 'spatial-trees:build-args=--features=parallel' \
-        --with-editable . --with scipy --with pykeops --with intervaltree \
-        --with sortedcontainers --with fast-hdbscan \
-        python benchmarks/bench_other_suites.py
-
-    just rust-bench
+    just bench-data          # Regenerate all JSON snapshots (or pass: proximity | mst | kernels | ordered)
+    just bench-tables        # Rebuild benchmark tables and SVG figures from existing JSON snapshots
+    just bench-docs          # Regenerate JSON snapshots and rebuild the full docs site
+    just baseline-compare    # Run the fast (<60s) suite and compare against benchmarks/results/baseline.json
+    just baseline-save       # Refresh benchmarks/results/baseline.json
+    just rust-bench          # Run pure-Rust divan microbenchmarks
     ```
 
 [^env]: Measured on Apple Silicon (macOS arm64, 18 logical cores), Python 3.12, Rust `--release`; single-threaded (`1T`) unless marked multi-threaded (`MT`).

@@ -9,7 +9,10 @@ use crate::bounds::{AabbView, box_root_uncontained, point_interval_max_gap, vali
 use crate::inspect::KdTreeStructure;
 use crate::knn_sink::{KnnIndexTarget, SMALL_K_MAX, SmallKnnSink, TopKSink};
 use crate::metrics::{Euclidean, LpMetric, Metric, euclid_dist_sq_unrolled};
-use crate::parallel::{build_csr_with_scratch, fill_knn_into_with_scratch, map_with_scratch};
+use crate::parallel::{
+    build_csr_with_scratch, fill_knn_into_with_scratch, fill_rows_and_scalar_with_scratch,
+    map_with_scratch,
+};
 use crate::tree::{MetricTree, aabb_binary_metric_tree_methods, compute_binary_aabb_aux};
 use crate::types::{
     CsrGraph, Distance, FlatMatrix, KnnResult, NULL_NODE, NodeId, PointId, TreeError,
@@ -52,6 +55,99 @@ impl SplitRule {
         match self {
             Self::SlidingMidpoint => "sliding_midpoint",
             Self::Median => "median",
+        }
+    }
+}
+
+/// Compactly supported radial kernel on $u = d(q, x) / h \in [0, 1]$ ($K(u) = 0$ for $u > 1$).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CompactKernel {
+    /// Uniform (boxcar / flat) ball kernel: $K(u) = \mathbf{1}_{u \le 1}$.
+    #[default]
+    Uniform,
+    /// Triangular (Bartlett) kernel: $K(u) = (1 - u)\,\mathbf{1}_{u \le 1}$.
+    Triangular,
+    /// Epanechnikov kernel: $K(u) = (1 - u^2)\,\mathbf{1}_{u \le 1}$.
+    Epanechnikov,
+    /// Biweight (quartic) kernel: $K(u) = (1 - u^2)^2\,\mathbf{1}_{u \le 1}$.
+    Biweight,
+    /// Triweight kernel: $K(u) = (1 - u^2)^3\,\mathbf{1}_{u \le 1}$.
+    Triweight,
+    /// Tricube (LOESS) kernel: $K(u) = (1 - u^3)^3\,\mathbf{1}_{u \le 1}$.
+    Tricube,
+    /// Cosine kernel: $K(u) = \cos(\tfrac{\pi}{2} u)\,\mathbf{1}_{u \le 1}$.
+    Cosine,
+}
+
+impl CompactKernel {
+    /// Parses a compact kernel identifier (`"uniform"`, `"boxcar"`, `"flat"`, `"triangular"`,
+    /// `"epanechnikov"`, `"biweight"`, `"quartic"`, `"triweight"`, `"tricube"`, or `"cosine"`).
+    pub fn from_name(name: &str) -> Result<Self, TreeError> {
+        match name.to_ascii_lowercase().as_str() {
+            "uniform" | "boxcar" | "flat" => Ok(Self::Uniform),
+            "triangular" => Ok(Self::Triangular),
+            "epanechnikov" => Ok(Self::Epanechnikov),
+            "biweight" | "quartic" => Ok(Self::Biweight),
+            "triweight" => Ok(Self::Triweight),
+            "tricube" => Ok(Self::Tricube),
+            "cosine" => Ok(Self::Cosine),
+            other => Err(TreeError::InvalidParameter(format!(
+                "unknown compact kernel '{other}'; expected 'uniform', 'boxcar', 'flat', \
+                 'triangular', 'epanechnikov', 'biweight', 'quartic', 'triweight', \
+                 'tricube', or 'cosine'"
+            ))),
+        }
+    }
+
+    /// Evaluates the unnormalized kernel weight from squared normalized radius $u^2 \in [0, 1]$.
+    #[inline]
+    #[must_use]
+    pub fn eval_u_sq(self, u_sq: f64) -> f64 {
+        match self {
+            Self::Uniform => 1.0,
+            Self::Epanechnikov => (1.0 - u_sq).max(0.0),
+            Self::Biweight => {
+                let t = (1.0 - u_sq).max(0.0);
+                t * t
+            }
+            Self::Triweight => {
+                let t = (1.0 - u_sq).max(0.0);
+                t * t * t
+            }
+            Self::Triangular => (1.0 - u_sq.max(0.0).sqrt()).max(0.0),
+            Self::Tricube => {
+                let u = u_sq.max(0.0).sqrt();
+                let t = (1.0 - u * u * u).max(0.0);
+                t * t * t
+            }
+            Self::Cosine => {
+                let u = u_sq.max(0.0).sqrt();
+                (std::f64::consts::FRAC_PI_2 * u).cos().max(0.0)
+            }
+        }
+    }
+
+    /// Evaluates the unnormalized kernel weight from normalized radius $u \in [0, 1]$.
+    #[inline]
+    #[must_use]
+    pub fn eval_u(self, u: f64) -> f64 {
+        match self {
+            Self::Uniform => 1.0,
+            Self::Triangular => (1.0 - u).max(0.0),
+            Self::Epanechnikov => (1.0 - u * u).max(0.0),
+            Self::Biweight => {
+                let t = (1.0 - u * u).max(0.0);
+                t * t
+            }
+            Self::Triweight => {
+                let t = (1.0 - u * u).max(0.0);
+                t * t * t
+            }
+            Self::Tricube => {
+                let t = (1.0 - u * u * u).max(0.0);
+                t * t * t
+            }
+            Self::Cosine => (std::f64::consts::FRAC_PI_2 * u).cos().max(0.0),
         }
     }
 }
@@ -215,6 +311,7 @@ pub struct KdTree<M: Metric = LpMetric> {
     order: Vec<PointId>,
     coords: CoordStorage,
     dual_aux: OnceLock<KdDualAux>,
+    node_coord_sums: OnceLock<Vec<f64>>,
 }
 
 impl<M: Metric> Clone for KdTree<M> {
@@ -242,6 +339,7 @@ impl<M: Metric> Clone for KdTree<M> {
             order: self.order.clone(),
             coords,
             dual_aux: OnceLock::new(),
+            node_coord_sums: OnceLock::new(),
         }
     }
 }
@@ -337,6 +435,7 @@ impl<M: Metric> KdTree<M> {
             order,
             coords,
             dual_aux: OnceLock::new(),
+            node_coord_sums: OnceLock::new(),
         })
     }
 
@@ -393,6 +492,7 @@ impl<M: Metric> KdTree<M> {
             order: Vec::new(),
             coords: CoordStorage::OwnedTreeOrder(Vec::new()),
             dual_aux: OnceLock::new(),
+            node_coord_sums: OnceLock::new(),
         }
     }
 
@@ -1016,6 +1116,534 @@ impl<M: Metric> KdTree<M> {
         count
     }
 
+    #[inline]
+    fn node_coord_sums(&self) -> &[f64] {
+        self.node_coord_sums
+            .get_or_init(|| self.build_node_coord_sums())
+    }
+
+    fn build_node_coord_sums(&self) -> Vec<f64> {
+        let n_nodes = self.nodes.len();
+        let d = self.dim;
+        if n_nodes == 0 {
+            return Vec::new();
+        }
+        let mut postorder = Vec::with_capacity(n_nodes);
+        let mut stack = Vec::with_capacity(64);
+        stack.push((0u32, false));
+        while let Some((nid, expanded)) = stack.pop() {
+            let node = self.nodes[nid as usize];
+            if expanded || node.is_leaf() {
+                postorder.push(nid);
+            } else {
+                stack.push((nid, true));
+                stack.push((node.right_or_end, false));
+                stack.push((node.left_or_begin, false));
+            }
+        }
+        let mut sums = vec![0.0_f64; n_nodes * d];
+        for &nid in &postorder {
+            let node = self.nodes[nid as usize];
+            let off = nid as usize * d;
+            if node.is_leaf() {
+                for pos in node.left_or_begin as usize..node.right_or_end as usize {
+                    let pt = self.point_at_pos(pos);
+                    for j in 0..d {
+                        sums[off + j] += pt[j];
+                    }
+                }
+            } else {
+                let loff = node.left_or_begin as usize * d;
+                let roff = node.right_or_end as usize * d;
+                for j in 0..d {
+                    sums[off + j] = sums[loff + j] + sums[roff + j];
+                }
+            }
+        }
+        sums
+    }
+
+    /// Computes kernel-weighted ball centroids and weight sums within closed radius `radius`
+    /// ($d(q, x) \le r$) for every query row without materializing CSR neighbor arrays.
+    ///
+    /// For [`CompactKernel::Uniform`], fully enclosed subtrees are accepted in $O(1)$ using
+    /// lazy per-node coordinate sums. Queries whose closed ball has zero total weight return
+    /// their own query coordinates alongside a `0.0` weight sum.
+    #[cfg(feature = "ndarray")]
+    pub fn radius_means(
+        &self,
+        queries: ArrayView2<'_, f64>,
+        radius: Distance,
+        kernel: CompactKernel,
+    ) -> Result<(Vec<f64>, Vec<f64>), TreeError> {
+        let (q_coords, num_queries) = crate::types::query_rows(queries, self.dim)?;
+        self.radius_means_slice(&q_coords, num_queries, radius, kernel)
+    }
+
+    /// Computes kernel-weighted ball centroids and weight sums over a [`FlatMatrix`].
+    pub fn radius_means_flat(
+        &self,
+        queries: FlatMatrix<'_>,
+        radius: Distance,
+        kernel: CompactKernel,
+    ) -> Result<(Vec<f64>, Vec<f64>), TreeError> {
+        let (q_coords, num_queries) = flat_rows(queries, self.dim)?;
+        self.radius_means_slice(q_coords, num_queries, radius, kernel)
+    }
+
+    fn radius_means_slice(
+        &self,
+        q_coords: &[f64],
+        num_queries: usize,
+        radius: Distance,
+        kernel: CompactKernel,
+    ) -> Result<(Vec<f64>, Vec<f64>), TreeError> {
+        ensure_radius!(radius);
+        let dim = self.dim;
+        if num_queries == 0 {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        if self.n_points == 0 {
+            return Ok((q_coords.to_vec(), vec![0.0; num_queries]));
+        }
+
+        let nodes = &self.nodes;
+        let metric = &self.metric;
+        let root_aabb = AabbView::new(&self.root_min, &self.root_max);
+        let raw_r = metric.raw_from_distance(radius);
+        let raw_r_tol = if raw_r.is_infinite() {
+            f64::INFINITY
+        } else {
+            raw_r * EXACT_PRUNE_TOL
+        };
+        let is_euc = matches!(metric.lp_kind(), Some(LpMetric::Euclidean));
+        let inv_r = if radius > 0.0 && radius.is_finite() {
+            1.0 / radius
+        } else {
+            0.0
+        };
+        let inv_r_sq = inv_r * inv_r;
+        let uniform = kernel == CompactKernel::Uniform;
+        let node_sums = if uniform { self.node_coord_sums() } else { &[] };
+
+        let mut means_out = vec![0.0_f64; num_queries * dim];
+        let mut weights_out = vec![0.0_f64; num_queries];
+
+        if uniform {
+            fill_rows_and_scalar_with_scratch(
+                &mut means_out,
+                &mut weights_out,
+                num_queries,
+                dim,
+                || Vec::<(NodeId, Distance, Distance)>::with_capacity(64),
+                |stack, qi, mean_row| {
+                    let q = &q_coords[qi * dim..(qi + 1) * dim];
+                    let root_min_d = metric.min_raw_point_aabb(q, root_aabb);
+                    if root_min_d > raw_r_tol {
+                        mean_row.copy_from_slice(q);
+                        return 0.0;
+                    }
+                    let root_max_d = metric.max_raw_point_aabb(q, root_aabb);
+                    if root_max_d * MAX_ACCEPT_TOL < raw_r {
+                        let w = self.n_points as f64;
+                        let inv_w = 1.0 / w;
+                        for j in 0..dim {
+                            mean_row[j] = node_sums[j] * inv_w;
+                        }
+                        return w;
+                    }
+                    mean_row.fill(0.0);
+                    let mut w_sum = 0.0_f64;
+                    stack.clear();
+                    stack.push((0, root_min_d, root_max_d));
+                    while let Some((nid, min_d, max_d)) = stack.pop() {
+                        if min_d > raw_r_tol {
+                            continue;
+                        }
+                        let node = nodes[nid as usize];
+                        if max_d * MAX_ACCEPT_TOL < raw_r {
+                            let off = nid as usize * dim;
+                            for j in 0..dim {
+                                mean_row[j] += node_sums[off + j];
+                            }
+                            w_sum += node.count as f64;
+                            continue;
+                        }
+                        if node.is_leaf() {
+                            w_sum += self.accum_leaf_means_uniform(
+                                q,
+                                node.left_or_begin as usize,
+                                node.right_or_end as usize,
+                                raw_r,
+                                is_euc,
+                                mean_row,
+                            );
+                            continue;
+                        }
+                        let axis = node.split_dim as usize;
+                        let qv = q[axis];
+                        let old_max = point_interval_max_gap(qv, node.cut_lo, node.cut_hi);
+                        let left_max_g = point_interval_max_gap(qv, node.cut_lo, node.left_max);
+                        let right_max_g = point_interval_max_gap(qv, node.right_min, node.cut_hi);
+                        let left_max_d = metric.shrink_aabb_max_raw(max_d, left_max_g, old_max);
+                        let right_max_d = metric.shrink_aabb_max_raw(max_d, right_max_g, old_max);
+                        let (near, dist_near, far, dist_far) =
+                            step_incremental_bounds(metric, &node, qv, min_d);
+                        let (near_max_d, far_max_d) = if near == node.left_or_begin {
+                            (left_max_d, right_max_d)
+                        } else {
+                            (right_max_d, left_max_d)
+                        };
+                        if dist_far <= raw_r_tol {
+                            stack.push((far, dist_far, far_max_d));
+                        }
+                        if dist_near <= raw_r_tol {
+                            stack.push((near, dist_near, near_max_d));
+                        }
+                    }
+                    if w_sum > 0.0 {
+                        let inv_w = 1.0 / w_sum;
+                        for val in mean_row.iter_mut() {
+                            *val *= inv_w;
+                        }
+                    } else {
+                        mean_row.copy_from_slice(q);
+                    }
+                    w_sum
+                },
+            );
+        } else {
+            fill_rows_and_scalar_with_scratch(
+                &mut means_out,
+                &mut weights_out,
+                num_queries,
+                dim,
+                || Vec::<(NodeId, Distance)>::with_capacity(64),
+                |stack, qi, mean_row| {
+                    let q = &q_coords[qi * dim..(qi + 1) * dim];
+                    let root_min_d = metric.min_raw_point_aabb(q, root_aabb);
+                    if root_min_d > raw_r_tol {
+                        mean_row.copy_from_slice(q);
+                        return 0.0;
+                    }
+                    mean_row.fill(0.0);
+                    let mut w_sum = 0.0_f64;
+                    stack.clear();
+                    let mut node_id = 0u32;
+                    let mut min_dist = root_min_d;
+                    loop {
+                        let node = nodes[node_id as usize];
+                        if node.is_leaf() {
+                            w_sum += self.accum_leaf_means_kernel(
+                                q,
+                                node.left_or_begin as usize,
+                                node.right_or_end as usize,
+                                raw_r,
+                                inv_r,
+                                inv_r_sq,
+                                is_euc,
+                                kernel,
+                                mean_row,
+                            );
+                            match stack.pop() {
+                                Some((nid, lb)) => {
+                                    node_id = nid;
+                                    min_dist = lb;
+                                }
+                                None => break,
+                            }
+                        } else {
+                            let axis = node.split_dim as usize;
+                            let (near, dist_near, far, dist_far) =
+                                step_incremental_bounds(metric, &node, q[axis], min_dist);
+                            if dist_far <= raw_r_tol {
+                                stack.push((far, dist_far));
+                            }
+                            if dist_near <= raw_r_tol {
+                                node_id = near;
+                                min_dist = dist_near;
+                            } else {
+                                match stack.pop() {
+                                    Some((nid, lb)) => {
+                                        node_id = nid;
+                                        min_dist = lb;
+                                    }
+                                    None => break,
+                                }
+                            }
+                        }
+                    }
+                    if w_sum > 0.0 {
+                        let inv_w = 1.0 / w_sum;
+                        for val in mean_row.iter_mut() {
+                            *val *= inv_w;
+                        }
+                    } else {
+                        mean_row.copy_from_slice(q);
+                    }
+                    w_sum
+                },
+            );
+        }
+
+        Ok((means_out, weights_out))
+    }
+
+    fn accum_leaf_means_uniform(
+        &self,
+        query: &[f64],
+        begin: usize,
+        end: usize,
+        raw_r: Distance,
+        is_euc: bool,
+        acc: &mut [f64],
+    ) -> f64 {
+        let dim = self.dim;
+        let mut count = 0.0_f64;
+        if is_euc {
+            for pos in begin..end {
+                let pt = self.point_at_pos(pos);
+                if sq_dist_for_dim(query, pt, raw_r) <= raw_r {
+                    for j in 0..dim {
+                        acc[j] += pt[j];
+                    }
+                    count += 1.0;
+                }
+            }
+        } else {
+            for pos in begin..end {
+                let pt = self.point_at_pos(pos);
+                if self.metric.raw_distance(query, pt) <= raw_r {
+                    for j in 0..dim {
+                        acc[j] += pt[j];
+                    }
+                    count += 1.0;
+                }
+            }
+        }
+        count
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn accum_leaf_means_kernel(
+        &self,
+        query: &[f64],
+        begin: usize,
+        end: usize,
+        raw_r: Distance,
+        inv_r: f64,
+        inv_r_sq: f64,
+        is_euc: bool,
+        kernel: CompactKernel,
+        acc: &mut [f64],
+    ) -> f64 {
+        let dim = self.dim;
+        let mut w_sum = 0.0_f64;
+        if is_euc {
+            for pos in begin..end {
+                let pt = self.point_at_pos(pos);
+                let d_sq = sq_dist_for_dim(query, pt, raw_r);
+                if d_sq <= raw_r {
+                    let w = kernel.eval_u_sq(d_sq * inv_r_sq);
+                    if w > 0.0 {
+                        for j in 0..dim {
+                            acc[j] += w * pt[j];
+                        }
+                        w_sum += w;
+                    }
+                }
+            }
+        } else {
+            for pos in begin..end {
+                let pt = self.point_at_pos(pos);
+                let raw_d = self.metric.raw_distance(query, pt);
+                if raw_d <= raw_r {
+                    let u = self.metric.finalize_distance(raw_d) * inv_r;
+                    let w = kernel.eval_u(u);
+                    if w > 0.0 {
+                        for j in 0..dim {
+                            acc[j] += w * pt[j];
+                        }
+                        w_sum += w;
+                    }
+                }
+            }
+        }
+        w_sum
+    }
+
+    /// Evaluates exact compactly supported radial kernel sums
+    /// $\sum_{d(q, x_j) \le r} w_j\, K(d(q, x_j) / r)$ for every query row in any dimension.
+    #[cfg(feature = "ndarray")]
+    pub fn radius_kernel_sum(
+        &self,
+        queries: ArrayView2<'_, f64>,
+        radius: Distance,
+        kernel: CompactKernel,
+        weights: Option<&[f64]>,
+    ) -> Result<Vec<f64>, TreeError> {
+        let (q_coords, num_queries) = crate::types::query_rows(queries, self.dim)?;
+        self.radius_kernel_sum_slice(&q_coords, num_queries, radius, kernel, weights)
+    }
+
+    /// Evaluates exact compactly supported radial kernel sums over a [`FlatMatrix`].
+    pub fn radius_kernel_sum_flat(
+        &self,
+        queries: FlatMatrix<'_>,
+        radius: Distance,
+        kernel: CompactKernel,
+        weights: Option<&[f64]>,
+    ) -> Result<Vec<f64>, TreeError> {
+        let (q_coords, num_queries) = flat_rows(queries, self.dim)?;
+        self.radius_kernel_sum_slice(q_coords, num_queries, radius, kernel, weights)
+    }
+
+    fn radius_kernel_sum_slice(
+        &self,
+        q_coords: &[f64],
+        num_queries: usize,
+        radius: Distance,
+        kernel: CompactKernel,
+        weights: Option<&[f64]>,
+    ) -> Result<Vec<f64>, TreeError> {
+        ensure_radius!(radius);
+        if let Some(w) = weights {
+            if w.len() != self.n_points {
+                return Err(TreeError::InvalidParameter(format!(
+                    "weights length {} does not match n_points {}",
+                    w.len(),
+                    self.n_points
+                )));
+            }
+            ensure_all_finite(w, "weights")?;
+        }
+        if num_queries == 0 || self.n_points == 0 {
+            return Ok(vec![0.0; num_queries]);
+        }
+        if kernel == CompactKernel::Uniform && weights.is_none() {
+            let counts = self.count_radius_slice(q_coords, num_queries, radius)?;
+            return Ok(counts.into_iter().map(|c| c as f64).collect());
+        }
+
+        let dim = self.dim;
+        let nodes = &self.nodes;
+        let metric = &self.metric;
+        let root_aabb = AabbView::new(&self.root_min, &self.root_max);
+        let raw_r = metric.raw_from_distance(radius);
+        let raw_r_tol = if raw_r.is_infinite() {
+            f64::INFINITY
+        } else {
+            raw_r * EXACT_PRUNE_TOL
+        };
+        let is_euc = matches!(metric.lp_kind(), Some(LpMetric::Euclidean));
+        let inv_r = if radius > 0.0 && radius.is_finite() {
+            1.0 / radius
+        } else {
+            0.0
+        };
+        let inv_r_sq = inv_r * inv_r;
+        // Reorder optional caller weights into tree leaf order once for sequential access.
+        let tree_weights: Option<Vec<f64>> =
+            weights.map(|w| self.order.iter().map(|&pid| w[pid as usize]).collect());
+        let tw_slice = tree_weights.as_deref();
+
+        let sums = map_with_scratch(
+            num_queries,
+            || Vec::<(NodeId, Distance)>::with_capacity(64),
+            |stack, qi| {
+                let q = &q_coords[qi * dim..(qi + 1) * dim];
+                let root_min_d = metric.min_raw_point_aabb(q, root_aabb);
+                if root_min_d > raw_r_tol {
+                    return 0.0;
+                }
+                let mut total = 0.0_f64;
+                stack.clear();
+                let mut node_id = 0u32;
+                let mut min_dist = root_min_d;
+                loop {
+                    let node = nodes[node_id as usize];
+                    if node.is_leaf() {
+                        total += self.sum_leaf_kernel(
+                            q,
+                            node.left_or_begin as usize,
+                            node.right_or_end as usize,
+                            raw_r,
+                            inv_r,
+                            inv_r_sq,
+                            is_euc,
+                            kernel,
+                            tw_slice,
+                        );
+                        match stack.pop() {
+                            Some((nid, lb)) => {
+                                node_id = nid;
+                                min_dist = lb;
+                            }
+                            None => return total,
+                        }
+                    } else {
+                        let axis = node.split_dim as usize;
+                        let (near, dist_near, far, dist_far) =
+                            step_incremental_bounds(metric, &node, q[axis], min_dist);
+                        if dist_far <= raw_r_tol {
+                            stack.push((far, dist_far));
+                        }
+                        if dist_near <= raw_r_tol {
+                            node_id = near;
+                            min_dist = dist_near;
+                        } else {
+                            match stack.pop() {
+                                Some((nid, lb)) => {
+                                    node_id = nid;
+                                    min_dist = lb;
+                                }
+                                None => return total,
+                            }
+                        }
+                    }
+                }
+            },
+        );
+        Ok(sums)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sum_leaf_kernel(
+        &self,
+        query: &[f64],
+        begin: usize,
+        end: usize,
+        raw_r: Distance,
+        inv_r: f64,
+        inv_r_sq: f64,
+        is_euc: bool,
+        kernel: CompactKernel,
+        tree_weights: Option<&[f64]>,
+    ) -> f64 {
+        let mut total = 0.0_f64;
+        if is_euc {
+            for pos in begin..end {
+                let d_sq = sq_dist_for_dim(query, self.point_at_pos(pos), raw_r);
+                if d_sq <= raw_r {
+                    let k_val = kernel.eval_u_sq(d_sq * inv_r_sq);
+                    let w = tree_weights.map_or(1.0, |tw| tw[pos]);
+                    total += w * k_val;
+                }
+            }
+        } else {
+            for pos in begin..end {
+                let raw_d = self.metric.raw_distance(query, self.point_at_pos(pos));
+                if raw_d <= raw_r {
+                    let u = self.metric.finalize_distance(raw_d) * inv_r;
+                    let k_val = kernel.eval_u(u);
+                    let w = tree_weights.map_or(1.0, |tw| tw[pos]);
+                    total += w * k_val;
+                }
+            }
+        }
+        total
+    }
+
     /// Returns sorted caller point IDs inside the closed $d$-dimensional box `[low, high]`.
     pub fn query_box(&self, low: &[f64], high: &[f64]) -> Result<Vec<PointId>, TreeError> {
         validate_box(low, high, self.dim)?;
@@ -1212,8 +1840,9 @@ impl<M: Metric> KdTree<M> {
     pub fn compact(&mut self, layout: TreeLayout) {
         self.layout = layout;
         compact_lr_arena(&mut self.nodes, layout);
-        // Invalidate cached dual-tree auxiliary arrays so they are rebuilt in the new node order.
+        // Invalidate cached auxiliary arrays so they are rebuilt in the new node order.
         self.dual_aux = OnceLock::new();
+        self.node_coord_sums = OnceLock::new();
     }
 
     /// Exports a read-only structural snapshot for SVG/notebook visualization and WASM rendering.

@@ -172,12 +172,13 @@ import importlib
 import docs._bench_charts as _bc
 
 importlib.reload(_bc)
-from docs._bench_charts import render_heat_table, render_scaling_chart
+from docs._bench_charts import load_results, render_heat_table, render_scaling_chart
 
-ns = [100, 300, 600, 1000, 2000, 4000]
-bh0 = [3.9, 12.0, 24.7, 45.3, 90.2, 194.0]
-bh2 = [4.1, 11.3, 25.3, 47.5, 98.6, 213.4]
-nx_f = [11.6, 92.4, 869.4, 1852.0, 5694.6, 19297.4]
+rows_raw = load_results("applications")["force_directed"]
+ns = [r["n"] for r in rows_raw]
+bh0 = [r["bh0_ms"] for r in rows_raw]
+bh2 = [r["bh2_ms"] for r in rows_raw]
+nx_f = [r["nx_force_ms"] for r in rows_raw]
 
 cols = [{"key": f"n{v}", "label": f"n = {v:,}", "swatch": False} for v in ns]
 rows = [
@@ -218,11 +219,12 @@ print(
         columns=cols,
         rows=rows,
         orient="cols",
+        col_unit="ms",
         ref_row_idx=2,
         ref_label="networkx.spring_layout",
         unit="ms (50 iters)",
         precision=1,
-        footnote="Barabási–Albert graphs (m=3), single-threaded f64.",
+        footnote="Barabási–Albert graphs (m=3), single-threaded f64; reproduce via `just bench-data apps`.",
     )
 )
 print(
@@ -243,7 +245,7 @@ print(
 )
 ```
 
-At $n = 4{,}000$, fifty iterations finish in **0.19 s** with `QuadTree.barnes_hut` versus **19.3 s** in `networkx.spring_layout(method="force")` (a **99.5×** single-threaded speedup). Enabling `--features parallel` accelerates larger layouts further across all CPU cores via Rayon.
+At $n = 4{,}000$, fifty iterations finish in **0.13 s** with `QuadTree.barnes_hut` versus **12.7 s** in `networkx.spring_layout(method="force")` (a **101×** single-threaded speedup). Enabling `--features parallel` accelerates larger layouts further across all CPU cores via Rayon.
 
 ??? info "Notes on NetworkX `method='auto'` and accuracy"
     - Starting in NetworkX 3.5+, `spring_layout(..., method="auto")` switches from `method="force"` to SciPy L-BFGS energy minimization (`method="energy"`) for $n \ge 500$. That solver still evaluates an $O(n^2)$ objective per step and required `15.1 s` at $n = 4{,}000$ (`76×` slower than `order=0` Barnes–Hut).
