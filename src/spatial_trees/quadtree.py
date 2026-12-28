@@ -333,6 +333,13 @@ class QuadTree:
             f"max_depth={self.max_depth}, n_nodes={self.n_nodes}, height={self.height})"
         )
 
+    def __getstate__(self) -> tuple[Points, Distances, int, int]:
+        return (self.points, self.weights, self.leaf_size, self.max_depth)
+
+    def __setstate__(self, state: tuple[Points, Distances, int, int]) -> None:
+        pts, weights, leaf_size, max_depth = state
+        self._core = _QuadTree(pts, weights=weights, leaf_size=leaf_size, max_depth=max_depth)
+
     @property
     def n_points(self) -> int:
         """Return the number of indexed planar points."""
@@ -399,17 +406,18 @@ class QuadTree:
         lo, hi = as_box_bounds(low, high, 2)
         return self._core.query_box(float(lo[0]), float(lo[1]), float(hi[0]), float(hi[1]))
 
-    def query_knn(self, queries: ArrayLike, k: int = 1) -> KnnResult:
-        """Find the exact $k$ nearest planar reference points for each query point.
+    def query_knn(self, queries: ArrayLike, k: int = 1, *, eps: float = 0.0) -> KnnResult:
+        """Find exact or $(1 + \\varepsilon)$-approximate $k$ nearest planar reference points.
 
         Args:
             queries: ``(m, 2)`` query coordinates.
             k: Requested number of nearest neighbors per query.
+            eps: Non-negative relative approximation factor (``0.0`` guarantees exact results).
 
         Returns:
             [KnnResult][spatial_trees.types.KnnResult] holding ``(m, k_eff)`` indices and distances.
         """
-        return knn_search(self._core.query_knn, queries, k, 2)
+        return knn_search(self._core.query_knn, queries, k, 2, eps)
 
     def query_radius(self, queries: ArrayLike, radius: float) -> RadiusGraph:
         """Find all planar reference points within a closed Euclidean disk around each query.

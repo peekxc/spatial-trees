@@ -815,6 +815,7 @@ def _memray_worker(regime: str, lib: str) -> dict[str, Any]:
     d, n, m, k = specs[regime]
     rng = np.random.default_rng(100 + d)
     pts, qs = _clustered_pair(rng, n, m, d, centers=16 if d >= 16 else 12)
+    pts.setflags(write=False)
 
     libs = _load_optional_libs()
     builder_map: dict[str, tuple[Callable[[], Any], Callable[[Any], Any]]] = {

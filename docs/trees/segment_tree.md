@@ -1,6 +1,5 @@
 ---
-hide:
-  - toc
+icon: lucide/sliders-horizontal
 ---
 
 # Segment Trees
@@ -8,8 +7,8 @@ hide:
 --8<-- "docs/_includes/attribution.html"
 
 <p class="mt-page-badges">
-  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/segment_tree.rs" title="Rust module spatial_trees_core::segment_tree"><span class="mt-badge-key">rust</span><span class="mt-badge-val">segment_tree</span></a>
-  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/segment-tree (40.3 KB gz)"><span class="mt-badge-key">wasm/segment-tree</span><span class="mt-badge-val">40.3 KB gz</span></a>
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/segment_tree.rs" title="Rust module spatial_trees_core::segment_tree"><span class="mt-badge-key"></span><span class="mt-badge-val">segment_tree</span></a>
+--8<-- "docs/_includes/badges/wasm_segment_tree.html"
 </p>
 
 A [segment tree](https://en.wikipedia.org/wiki/Segment_tree)[^1][^2] over endpoints $E = \{e_0 < e_1 < \dots < e_{m-1}\} \subset \mathbb{R}$ is a balanced binary tree $\mathcal{T}(E)$ whose leaves are the $2m - 1$ elementary intervals
@@ -39,6 +38,12 @@ Any point $x \in I$ meets exactly one stored copy of $I$ along its root-to-leaf 
     x \in I \iff \bigl|\mathcal{P}(x) \cap \mathcal{C}(I)\bigr| = 1.
     $$
 
+<div data-segment-tree-widget>
+  <div class="sp-loading">Loading WebAssembly...</div>
+</div>
+
+<script type="module" src="../../javascripts/segment-tree-widget.js"></script>
+
 ## Intervals and measure
 
 A tree built with [SegmentTree.from_intervals][spatial_trees.segment_tree.SegmentTree.from_intervals] or [SegmentTree.from_endpoints][spatial_trees.segment_tree.SegmentTree.from_endpoints] assigns width $0$ to point leaves $[e_i, e_i]$ and width $e_{i+1} - e_i$ to open leaves $(e_i, e_{i+1})$. Closed (`"both"`), half-open (`"left"`, `"right"`), open (`"neither"`), and point intervals $[a, a]$ preserve exact boundary membership while yielding exact Lebesgue measure.
@@ -51,14 +56,6 @@ intervals = np.array([[1.0, 3.0], [3.0, 5.0], [3.0, 3.0], [6.0, 8.0]])
 st = SegmentTree.from_intervals(intervals, closed="both")
 print(f"leaves={len(st)}, stab(3.0)={st.stab(3.0).tolist()}, depth(3.0)={st.stab_count(3.0):.0f}")
 print(f"measure={st.measure():.2f}, comps={st.n_components()}, max_depth={st.max_depth()}")
-```
-
-The diagram below pairs the input intervals and their elementary partition $E$ (left, with the union support highlighted along the axis) against the binary tree $\mathcal{T}(E)$ (right, with color-coded dots marking each interval's canonical cover nodes).
-
-```python exec="on" html="1" session="seg-geom"
-from spatial_trees import to_svg  # markdown-exec: hide
-
-print(to_svg(st, width=720, height=280))
 ```
 
 Intervals whose endpoints belong to `st.endpoints` can be inserted and removed in $O(\log m)$ time, and `measure(low, high)` clips any query window $[l, h]$ against the open leaves.
@@ -156,14 +153,6 @@ A tree built directly from a 1D array treats each index $i$ as a unit interval $
 | Range queries and updates | Fold ranges and apply lazy `range_add` / `range_assign` | [query][spatial_trees.segment_tree.SegmentTree.query] / [range_add][spatial_trees.segment_tree.SegmentTree.range_add] |
 | Tree-descent search | Find first leaf $\ge v$ or prefix-sum lower bound | [find_first_ge][spatial_trees.segment_tree.SegmentTree.find_first_ge] / [prefix_lower_bound][spatial_trees.segment_tree.SegmentTree.prefix_lower_bound] |
 | 2D sweep helpers | Compute rectangle union area and perimeter | [union_area_2d][spatial_trees.segment_tree.union_area_2d] / [union_perimeter_2d][spatial_trees.segment_tree.union_perimeter_2d] |
-
-## Interactive explorer
-
-<div data-segment-tree-widget>
-  <div class="sp-loading">Loading WebAssembly...</div>
-</div>
-
-<script type="module" src="../../javascripts/segment-tree-widget.js"></script>
 
 [^1]: Bentley, J. L. (1977). *Solutions to Klee's rectangle problems*. Technical Report, Carnegie Mellon University.
 [^2]: Lee, D. T. (2004). *Interval, Segment, Range, and Priority Search Trees*. In *Handbook of Data Structures and Applications*, Ch. 18, CRC Press.

@@ -112,6 +112,14 @@ class Wspd:
             f"s={self.s:.4g}, tree={type(self._tree).__name__})"
         )
 
+    def __getstate__(self) -> tuple[WspdSourceTree, float]:
+        return (self._tree, self.s)
+
+    def __setstate__(self, state: tuple[WspdSourceTree, float]) -> None:
+        src_tree, s_val = state
+        self._tree = src_tree
+        self._core = _Wspd(src_tree._core, s_val)
+
     @property
     def s(self) -> float:
         """Return the separation factor $s > 0$."""

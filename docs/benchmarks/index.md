@@ -1,4 +1,5 @@
 ---
+icon: lucide/gauge
 hide:
   - toc
 ---
@@ -8,8 +9,8 @@ hide:
 --8<-- "docs/_includes/attribution.html"
 
 <p class="mt-page-badges">
-  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/tree/main/crates/spatial_trees-core/benches" title="Rust module spatial_trees_core benches"><span class="mt-badge-key">rust</span><span class="mt-badge-val">benches</span></a>
-  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/* (21.8–59.5 KB gz)"><span class="mt-badge-key">wasm/*</span><span class="mt-badge-val">21.8–59.5 KB gz</span></a>
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/tree/main/crates/spatial_trees-core/benches" title="Rust module spatial_trees_core benches"><span class="mt-badge-key"></span><span class="mt-badge-val">benches</span></a>
+--8<-- "docs/_includes/badges/wasm_modular.html"
 </p>
 
 `spatial-trees` targets one portable Rust core compiled to a ~1 MB Python wheel (NumPy only) and tree-shakable WebAssembly submodules (22–60 KB gzip each). Each benchmark suite compares data structures only against peers that solve the same problem under the same assumptions, verifies output equivalence before timing, and reports where specialized libraries win[^env].
@@ -51,7 +52,7 @@ hide:
 
 | Library | Lang | WASM | Proximity | MST | Kernels | Ordered | Footprint |
 |---|---|---:|---:|---:|---:|---:|---|
-| **`spatial-trees`** | Rust + Py + WASM | <span class="mt-yes">✓</span> | <span class="mt-yes">✓</span> | <span class="mt-yes">✓</span> | <span class="mt-yes">✓</span> | <span class="mt-yes">✓</span> | ~1.0 MB whl / 22–60 KB gz per WASM module |
+| **`spatial-trees`** | Rust + Py + WASM | <span class="mt-yes">✓</span> | <span class="mt-yes">✓</span> | <span class="mt-yes">✓</span> | <span class="mt-yes">✓</span> | <span class="mt-yes">✓</span> | ~1.0 MB whl / 26–72 KB gz per WASM module |
 | `scipy.spatial` | C++ + Py | <span class="mt-no">✗</span> | <span class="mt-yes">✓</span> | <span class="mt-part">~</span> | <span class="mt-no">✗</span> | <span class="mt-no">✗</span> | ~40 MB (`scipy`) |
 | `pykdtree` | C + Py | <span class="mt-no">✗</span> | <span class="mt-part">~</span> | <span class="mt-no">✗</span> | <span class="mt-no">✗</span> | <span class="mt-no">✗</span> | ~0.2 MB (OpenMP) |
 | `scikit-learn` | Cython + Py | <span class="mt-no">✗</span> | <span class="mt-yes">✓</span> | <span class="mt-no">✗</span> | <span class="mt-part">~</span> | <span class="mt-no">✗</span> | ~9 MB (+ `scipy`) |

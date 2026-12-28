@@ -1,10 +1,14 @@
+---
+icon: lucide/circle-dot
+---
+
 # Cover Trees
 
 --8<-- "docs/_includes/attribution.html"
 
 <p class="mt-page-badges">
-  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/covertree.rs" title="Rust module spatial_trees_core::covertree"><span class="mt-badge-key">rust</span><span class="mt-badge-val">covertree</span></a>
-  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/metric-trees (59.5 KB gz)"><span class="mt-badge-key">wasm/metric-trees</span><span class="mt-badge-val">59.5 KB gz</span></a>
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/covertree.rs" title="Rust module spatial_trees_core::covertree"><span class="mt-badge-key"></span><span class="mt-badge-val">covertree</span></a>
+--8<-- "docs/_includes/badges/wasm_metric_trees.html"
 </p>
 
 A [cover tree](https://en.wikipedia.org/wiki/Cover_tree) is a leveled hierarchy over an arbitrary [metric space](../glossary.md#metric-space) $(X, d)$ with geometric scale base $b > 1$[^1][^2]. Each logical node $p$ sits at an integer scale $i \in \mathbb{Z}$ and maintains four invariants:
@@ -19,6 +23,15 @@ d(c, q) &\le d(s, q) && \text{(nearest ancestor: descendant } q \text{ of } c \t
 $$
 
 Because pruning relies purely on the triangle inequality via each node's cached furthest descendant distance `max_dist`, query cost scales with the intrinsic doubling dimension of $X$ rather than ambient dimension $d$.
+
+```python exec="on" html="1" session="ct-fig"
+import numpy as np
+from spatial_trees import CoverTree, to_svg
+
+rng = np.random.default_rng(14)
+pts = rng.normal(size=(40, 2))
+print(to_svg(CoverTree(pts, metric="euclidean", base=1.4), width=720, height=300))
+```
 
 ## Building and querying
 
@@ -40,14 +53,6 @@ Exact nearest-neighbor and closed-ball radius queries follow the same interface 
 ```python exec="on" source="material-block" session="ct"
 knn = tree.query_knn([[0.0, 0.0]], k=4)
 print("indices:", knn.indices[0], "distances:", np.round(knn.distances[0], 3))
-```
-
-The figure below shows the multi-scale covering balls on the left alongside the level-aligned node hierarchy labeled by integer scale $i$ on the right.
-
-```python exec="on" html="1" session="ct"
-from spatial_trees import to_svg  # markdown-exec: hide
-
-print(to_svg(tree, width=720, height=300))
 ```
 
 ## Arbitrary metrics and precomputed spaces

@@ -1,10 +1,14 @@
+---
+icon: lucide/layers
+---
+
 # Spatial B-Trees
 
 --8<-- "docs/_includes/attribution.html"
 
 <p class="mt-page-badges">
-  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/btree.rs" title="Rust module spatial_trees_core::btree"><span class="mt-badge-key">rust</span><span class="mt-badge-val">btree</span></a>
-  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/btree (28.1 KB gz)"><span class="mt-badge-key">wasm/btree</span><span class="mt-badge-val">28.1 KB gz</span></a>
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/btree.rs" title="Rust module spatial_trees_core::btree"><span class="mt-badge-key"></span><span class="mt-badge-val">btree</span></a>
+--8<-- "docs/_includes/badges/wasm_btree.html"
 </p>
 
 A **spatial B-tree** indexes a dynamic planar point set $X \subset \mathbb{R}^2$ by quantizing coordinates onto a $32$-bit integer grid $(q_x, q_y)$ via a bit-interleaved [Z-order (Morton) curve](https://en.wikipedia.org/wiki/Z-order_curve) and storing the resulting $64$-bit keys inside a cache-conscious [B-tree](https://en.wikipedia.org/wiki/B-tree) of branching order $B = 2t$ ($t \ge 2$):
@@ -15,6 +19,47 @@ t - 1 \le k_u \le 2t - 1.
 $$
 
 Because $z(q_x, q_y)$ is coordinate-wise monotone and every non-root B-tree node remains between half-full and full across arbitrary updates, [SpatialBTree][spatial_trees.btree.SpatialBTree] supports $O(\log_B n)$ streaming insertions and removals alongside exact axis-aligned box range queries via Morton sub-box decomposition and contiguous key scans.
+
+```python exec="on" html="1" session="sbt-fig"
+import numpy as np
+from spatial_trees import SpatialBTree, morton_encode
+
+rng = np.random.default_rng(14)
+pts = rng.uniform(0.0, 10.0, size=(90, 2))
+sbt = SpatialBTree(pts, bounds=(0.0, 0.0, 10.0, 10.0), order=16)
+hits = sbt.query_box([3.0, 3.5], [7.0, 7.0])
+q = np.clip(np.round(pts / 10.0 * 65535.0), 0, 65535).astype(np.uint32)
+z_ord = np.argsort(morton_encode(q))
+hit_set = set(hits.tolist())
+w, h, pad = 720, 290, 24
+sx, sy = (w - 2 * pad) / 10.0, (h - 46 - pad) / 10.0
+ox, oy = pad, h - pad
+px = lambda x: ox + x * sx
+py = lambda y: oy - y * sy
+poly = " ".join(f"{px(pts[i, 0]):.1f},{py(pts[i, 1]):.1f}" for i in z_ord)
+rx, ry = px(3.0), py(7.0)
+rw, rh = px(7.0) - rx, py(3.5) - ry
+dots = []
+for pid in range(len(pts)):
+    cx, cy = px(pts[pid, 0]), py(pts[pid, 1])
+    if pid in hit_set:
+        dots.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="3.4" fill="#d63031"/>')
+    else:
+        dots.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="2.2" fill="#475569" opacity="0.65"/>')
+svg = (
+    f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" '
+    f'role="img" aria-label="SpatialBTree Morton curve and 2D box range query" '
+    f'style="max-width:100%;height:auto;font-family:Inter,system-ui,sans-serif;">'
+    f'<rect x="0.5" y="0.5" width="{w - 1}" height="{h - 1}" rx="8" fill="#ffffff" stroke="#d8dee9"/>'
+    f'<text x="16" y="24" font-size="12" font-weight="600" fill="#1e293b">SpatialBTree: Morton Z-order &amp; box range query</text>'
+    f'<text x="16" y="40" font-size="10" fill="#64748b">n={len(sbt)}, query=[3.0, 7.0] × [3.5, 7.0], hits={len(hits)} (red)</text>'
+    f'<polyline points="{poly}" fill="none" stroke="#94a3b8" stroke-width="0.9" stroke-opacity="0.45"/>'
+    f'<rect x="{rx:.1f}" y="{ry:.1f}" width="{rw:.1f}" height="{rh:.1f}" fill="#d63031" fill-opacity="0.10" stroke="#d63031" stroke-width="1.6" stroke-dasharray="5,3"/>'
+    + "".join(dots)
+    + "</svg>"
+)
+print(svg)
+```
 
 ## Streaming updates and box range queries
 
@@ -36,53 +81,6 @@ added_id = sbt.insert([4.2, 5.1])
 removed = sbt.remove(0)
 hits = sbt.query_box([3.0, 3.5], [7.0, 7.0])
 print(f"active={len(sbt)}, added_id={added_id}, removed={removed}, box hits={len(hits)}")
-```
-
-The figure below traces the Morton Z-order traversal across the active points, highlights the query rectangle $[3.0, 7.0] \times [3.5, 7.0]$, and marks the exact points returned by `query_box`.
-
-```python exec="on" html="1" session="sbt"
-from spatial_trees import morton_encode  # markdown-exec: hide
-
-live_pts = np.vstack((pts, [[4.2, 5.1]]))  # markdown-exec: hide
-mask = np.ones(len(live_pts), dtype=bool)  # markdown-exec: hide
-mask[0] = False  # markdown-exec: hide
-active_ids = np.flatnonzero(mask)  # markdown-exec: hide
-act = live_pts[active_ids]  # markdown-exec: hide
-q = np.clip(np.round(act / 10.0 * 65535.0), 0, 65535).astype(np.uint32)  # markdown-exec: hide
-z_ord = np.argsort(morton_encode(q))  # markdown-exec: hide
-hit_set = set(hits.tolist())  # markdown-exec: hide
-w, h, pad = 720, 290, 24  # markdown-exec: hide
-sx, sy = (w - 2 * pad) / 10.0, (h - 46 - pad) / 10.0  # markdown-exec: hide
-ox, oy = pad, h - pad  # markdown-exec: hide
-px = lambda x: ox + x * sx  # markdown-exec: hide
-py = lambda y: oy - y * sy  # markdown-exec: hide
-poly = " ".join(f"{px(act[i, 0]):.1f},{py(act[i, 1]):.1f}" for i in z_ord)  # markdown-exec: hide
-rx, ry = px(3.0), py(7.0)  # markdown-exec: hide
-rw, rh = px(7.0) - rx, py(3.5) - ry  # markdown-exec: hide
-dots = []  # markdown-exec: hide
-for pid in active_ids:  # markdown-exec: hide
-    cx, cy = px(live_pts[pid, 0]), py(live_pts[pid, 1])  # markdown-exec: hide
-    if pid in hit_set:  # markdown-exec: hide
-        dots.append(
-            f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="3.4" fill="#d63031"/>'
-        )  # markdown-exec: hide
-    else:  # markdown-exec: hide
-        dots.append(
-            f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="2.2" fill="#475569" opacity="0.65"/>'
-        )  # markdown-exec: hide
-svg = (  # markdown-exec: hide
-    f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" '  # markdown-exec: hide
-    f'role="img" aria-label="SpatialBTree Morton curve and 2D box range query" '  # markdown-exec: hide
-    f'style="max-width:100%;height:auto;font-family:Inter,system-ui,sans-serif;">'  # markdown-exec: hide
-    f'<rect x="0.5" y="0.5" width="{w - 1}" height="{h - 1}" rx="8" fill="#ffffff" stroke="#d8dee9"/>'  # markdown-exec: hide
-    f'<text x="16" y="24" font-size="12" font-weight="600" fill="#1e293b">SpatialBTree: Morton Z-order &amp; box range query</text>'  # markdown-exec: hide
-    f'<text x="16" y="40" font-size="10" fill="#64748b">active={len(sbt)}, query=[3.0, 7.0] x [3.5, 7.0], hits={len(hits)} (red)</text>'  # markdown-exec: hide
-    f'<polyline points="{poly}" fill="none" stroke="#94a3b8" stroke-width="0.9" stroke-opacity="0.45"/>'  # markdown-exec: hide
-    f'<rect x="{rx:.1f}" y="{ry:.1f}" width="{rw:.1f}" height="{rh:.1f}" fill="#d63031" fill-opacity="0.10" stroke="#d63031" stroke-width="1.6" stroke-dasharray="5,3"/>'  # markdown-exec: hide
-    + "".join(dots)
-    + "</svg>"  # markdown-exec: hide
-)  # markdown-exec: hide
-print(svg)  # markdown-exec: hide
 ```
 
 ??? info "Comparison with static spatial trees"

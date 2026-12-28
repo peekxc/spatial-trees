@@ -13,7 +13,7 @@ use crate::parallel::{build_csr_with_scratch, fill_knn_with_scratch, map_with_sc
 use crate::tree::MetricTree;
 use crate::types::{
     CsrGraph, Distance, FlatMatrix, KnnResult, NULL_NODE, NodeId, PointId, TreeError,
-    ensure_all_finite, ensure_dim, ensure_radius, ensure_u32_capacity, flat_rows,
+    ensure_all_finite, ensure_dim, ensure_eps, ensure_radius, ensure_u32_capacity, flat_rows,
     inverse_permutation,
 };
 
@@ -621,8 +621,19 @@ impl QuadTree {
         queries: ArrayView2<'_, f64>,
         k: usize,
     ) -> Result<KnnResult, TreeError> {
+        self.query_knn_approx(queries, k, 0.0)
+    }
+
+    /// Computes $(1+\varepsilon)$-approximate 2D Euclidean $k$-nearest neighbors.
+    #[cfg(feature = "ndarray")]
+    pub fn query_knn_approx(
+        &self,
+        queries: ArrayView2<'_, f64>,
+        k: usize,
+        eps: Distance,
+    ) -> Result<KnnResult, TreeError> {
         let (q_coords, m) = crate::types::query_rows(queries, 2)?;
-        self.query_knn_slice(&q_coords, m, k)
+        self.query_knn_slice(&q_coords, m, k, eps)
     }
 
     /// Computes exact 2D Euclidean $k$-nearest neighbors over a [`FlatMatrix`].
@@ -631,8 +642,18 @@ impl QuadTree {
         queries: FlatMatrix<'_>,
         k: usize,
     ) -> Result<KnnResult, TreeError> {
+        self.query_knn_approx_flat(queries, k, 0.0)
+    }
+
+    /// Computes $(1+\varepsilon)$-approximate 2D Euclidean $k$-nearest neighbors over a [`FlatMatrix`].
+    pub fn query_knn_approx_flat(
+        &self,
+        queries: FlatMatrix<'_>,
+        k: usize,
+        eps: Distance,
+    ) -> Result<KnnResult, TreeError> {
         let (q_coords, m) = flat_rows(queries, 2)?;
-        self.query_knn_slice(q_coords, m, k)
+        self.query_knn_slice(q_coords, m, k, eps)
     }
 
     fn query_knn_slice(
@@ -640,11 +661,14 @@ impl QuadTree {
         q_coords: &[f64],
         m: usize,
         k: usize,
+        eps: Distance,
     ) -> Result<KnnResult, TreeError> {
+        ensure_eps!(eps);
         let k_eff = k.min(self.n_points);
         if m == 0 || k_eff == 0 {
             return Ok(KnnResult::empty(m, k_eff));
         }
+        let prune_scale = 1.0 / ((1.0 + eps) * (1.0 + eps));
 
         let (indices, distances) = fill_knn_with_scratch(
             m,
@@ -657,7 +681,13 @@ impl QuadTree {
                 )
             },
             |(sink, stack, cands), qi, idx_row, dist_row| {
-                self.knn_single([q_coords[2 * qi], q_coords[2 * qi + 1]], sink, stack, cands);
+                self.knn_single(
+                    [q_coords[2 * qi], q_coords[2 * qi + 1]],
+                    prune_scale,
+                    sink,
+                    stack,
+                    cands,
+                );
                 sink.write_sorted_with(|d_sq| d_sq.max(0.0).sqrt(), idx_row, dist_row);
             },
         );
@@ -870,6 +900,7 @@ impl QuadTree {
     fn knn_single(
         &self,
         q: [f64; 2],
+        prune_scale: f64,
         sink: &mut TopKSink,
         stack: &mut Vec<(NodeId, f64)>,
         cands: &mut [(NodeId, f64); 4],
@@ -879,7 +910,7 @@ impl QuadTree {
         stack.push((0, self.nodes[0].bbox.min_dist_sq_point(q)));
 
         while let Some((nid, lb)) = stack.pop() {
-            if lb > sink.bound() {
+            if lb > sink.bound() * prune_scale {
                 continue;
             }
             let node = self.nodes[nid as usize];
@@ -895,7 +926,7 @@ impl QuadTree {
                 continue;
             }
 
-            let cur_bound = sink.bound();
+            let cur_bound = sink.bound() * prune_scale;
             let mut n_c = 0usize;
             for cid in node.child_range() {
                 let clb = self.nodes[cid as usize].bbox.min_dist_sq_point(q);

@@ -5,7 +5,7 @@ from __future__ import annotations
 from numpy.typing import ArrayLike
 
 from ._core import _KdTree
-from .metrics import MetricSpec, normalize_lp_metric
+from .metrics import MetricSpec, normalize_lp_metric, parse_metric_name
 from .types import (
     CompactKernelName,
     Distances,
@@ -41,8 +41,8 @@ class KdTree:
         split_rule: Hyperplane splitting rule (``"sliding_midpoint"`` or ``"median"``).
         layout: Contiguous arena ordering (``"dfs"``, ``"bfs"``, or ``"veb"``).
         copy_data: Copy coordinates into contiguous leaf order when ``True`` (default),
-            or borrow caller-owned C-contiguous ``float64`` coordinates without copying
-            when ``False`` (the caller must not mutate ``points`` while the tree is live).
+            or borrow a read-only caller-owned C-contiguous ``float64`` buffer without
+            copying when ``False`` (call ``points.setflags(write=False)`` first).
 
     See Also:
         [Minkowski][spatial_trees.metrics.Minkowski], [KnnResult][spatial_trees.types.KnnResult],
@@ -93,6 +93,8 @@ class KdTree:
         copy_data: bool = True,
     ) -> None:
         pts = as_points(points, name="points")
+        if not copy_data and pts is not points:
+            pts.setflags(write=False)
         metric_name, order = normalize_lp_metric(metric, p=p)
         ensure(leaf_size >= 1, f"leaf_size must be at least 1, got {leaf_size}")
         validate_choice(split_rule, SplitRuleName, "split_rule")
@@ -117,8 +119,26 @@ class KdTree:
         return (
             f"KdTree(n_points={self.n_points}, dim={self.dim}, "
             f"metric={self.metric!r}, split_rule={self.split_rule!r}, "
-            f"leaf_size={self.leaf_size}, n_nodes={self.n_nodes}, height={self.height})"
+            f"leaf_size={self.leaf_size}, n_nodes={self.n_nodes}, "
+            f"height={self.height}, layout={self.layout!r})"
         )
+
+    def __getstate__(self) -> tuple[Points, str, int, str, str]:
+        return (self.points, self.metric, self.leaf_size, self.split_rule, self.layout)
+
+    def __setstate__(self, state: tuple[Points, str, int, str, str]) -> None:
+        pts, metric_str, leaf_size, split_rule, layout = state
+        metric_name, order = parse_metric_name(metric_str)
+        self._core = _KdTree(
+            pts,
+            metric=metric_name,
+            p=order,
+            leaf_size=leaf_size,
+            split_rule=split_rule,
+            copy_data=True,
+        )
+        if layout != "dfs":
+            self._core.compact(layout)
 
     @property
     def n_points(self) -> int:

@@ -10,7 +10,7 @@ use spatial_trees_core::{
 };
 
 use crate::convert::{
-    node_ids_to_i64, read_fixed_rows, to_py_err, vec2_to_pyarray, widen_u32, widen_usize,
+    node_ids_to_i64, read_fixed_rows, to_py_err, to_u32_id, vec2_to_pyarray, widen_u32, widen_usize,
 };
 
 type BTreeMetaTuple = (usize, usize, usize, u32);
@@ -43,11 +43,6 @@ fn check_finite(val: f64, name: &str) -> PyResult<f64> {
         return Err(PyValueError::new_err(format!("{name} must be finite")));
     }
     Ok(val)
-}
-
-fn to_u32_id(val: i64, name: &str) -> PyResult<u32> {
-    u32::try_from(val)
-        .map_err(|_| PyValueError::new_err(format!("{name} must fit in uint32, got {val}")))
 }
 
 fn read_kv_pairs<V>(

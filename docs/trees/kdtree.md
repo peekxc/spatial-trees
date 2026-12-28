@@ -1,10 +1,14 @@
+---
+icon: lucide/columns-2
+---
+
 # $k$-d Trees
 
 --8<-- "docs/_includes/attribution.html"
 
 <p class="mt-page-badges">
-  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/kdtree.rs" title="Rust module spatial_trees_core::kdtree"><span class="mt-badge-key">rust</span><span class="mt-badge-val">kdtree</span></a>
-  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/kdtree (35.1 KB gz)"><span class="mt-badge-key">wasm/kdtree</span><span class="mt-badge-val">35.1 KB gz</span></a>
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/kdtree.rs" title="Rust module spatial_trees_core::kdtree"><span class="mt-badge-key"></span><span class="mt-badge-val">kdtree</span></a>
+--8<-- "docs/_includes/badges/wasm_kdtree.html"
 </p>
 
 A [$k$-d tree](https://en.wikipedia.org/wiki/K-d_tree) is a binary space-partitioning tree over a point set $X \subset \mathbb{R}^d$. Each internal node splits its subset of points with an axis-aligned hyperplane $x_j = c$ into two disjoint children, storing the tight [axis-aligned bounding box](../glossary.md#aabb) enclosing every descendant:
@@ -14,6 +18,15 @@ R(u) = \prod_{j=0}^{d-1} \left[\min_{x \in X_u} x_j,\; \max_{x \in X_u} x_j\righ
 $$
 
 Because $L_p$ distances decompose across coordinates, a query can prune any subtree whose bounding box lies farther than the current $k$-th neighbor distance or closed search radius without inspecting the points inside.
+
+```python exec="on" html="1" session="kd-fig"
+import numpy as np
+from spatial_trees import KdTree, to_svg
+
+rng = np.random.default_rng(11)
+pts = rng.normal(size=(36, 2))
+print(to_svg(KdTree(pts, leaf_size=4), width=720, height=300))
+```
 
 ## Building and querying
 
@@ -42,20 +55,12 @@ Closed-ball queries return a [RadiusGraph][spatial_trees.types.RadiusGraph] in c
 
 ```python exec="on" source="material-block" session="kd"
 graph = tree.query_radius(queries, radius=1.0)
-for qi in range(graph.num_rows):
+for qi in range(graph.n_rows):
     idx, dist = graph.row(qi)
     print(f"query {qi}: {len(idx)} neighbors")
 ```
 
-The diagram below shows the resulting planar axis-aligned partition alongside its binary split hierarchy, colored by split axis with leaf point counts.
-
-```python exec="on" html="1" session="kd"
-from spatial_trees import to_svg  # markdown-exec: hide
-
-print(to_svg(tree, width=720, height=300))
-```
-
-By default, `KdTree` copies coordinates into contiguous leaf order (`copy_data=True`) for sequential cache access during leaf scans. Passing `copy_data=False` with a C-contiguous `float64` array borrows the caller's coordinate buffer without copying, reducing retained index memory to node metadata and permutation indices while requiring that the caller not mutate `points` while the tree is live.
+By default, `KdTree` copies coordinates into contiguous leaf order (`copy_data=True`) for sequential cache access during leaf scans. Passing `copy_data=False` with a read-only C-contiguous `float64` array (`points.setflags(write=False)`) borrows the caller's coordinate buffer without copying, reducing peak index memory to node metadata and permutation indices.
 
 ## Splitting rules
 

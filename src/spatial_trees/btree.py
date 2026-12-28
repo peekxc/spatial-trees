@@ -91,6 +91,21 @@ class BTree:
             f"n_nodes={self.n_nodes}, height={self.height})"
         )
 
+    def __getstate__(self) -> tuple[Distances, Indices, int]:
+        keys, values = self.entries()
+        return (keys, values, self.order)
+
+    def __setstate__(self, state: tuple[Distances, Indices, int]) -> None:
+        keys, values, order = state
+        k_arg = keys if len(keys) else None
+        v_arg = values if len(keys) else None
+        self._core = _BTree(k_arg, v_arg, order=order)
+
+    @property
+    def n_entries(self) -> int:
+        """Return the number of stored entries."""
+        return self._core.n_entries
+
     @property
     def order(self) -> int:
         """Return the realized branching factor $B = 2t$."""
@@ -384,6 +399,29 @@ class SpatialBTree:
     def __repr__(self) -> str:
         """Return a concise summary representation of this spatial B-tree."""
         return f"SpatialBTree(n_points={len(self)}, order={self.order})"
+
+    def __getstate__(self) -> tuple[Indices, Points, tuple[float, float, float, float], int]:
+        ids, pts = self.active_points()
+        return (ids, pts, self.bounds, self.order)
+
+    def __setstate__(
+        self,
+        state: tuple[Indices, Points, tuple[float, float, float, float], int],
+    ) -> None:
+        ids, pts, bounds, order = state
+        if len(ids) == 0 or int(ids[-1]) == len(ids) - 1:
+            self._core = _SpatialBTree(pts, bounds=bounds, order=order)
+            return
+        max_id = int(ids[-1])
+        dense = np.zeros((max_id + 1, 2), dtype=np.float64)
+        dense[ids] = pts
+        core = _SpatialBTree(dense, bounds=bounds, order=order)
+        mask = np.ones(max_id + 1, dtype=np.bool_)
+        mask[ids] = False
+        dead = np.flatnonzero(mask).astype(np.int64)
+        if len(dead):
+            core.remove(dead)
+        self._core = core
 
     @property
     def n_points(self) -> int:

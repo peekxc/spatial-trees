@@ -37,16 +37,6 @@ nav = [
         {"Kernel Sums" = "algorithms/kernel_sums.md"},
         {"NN-Descent" = "algorithms/nn_descent.md"},
     ]},
-    {"Applications" = [
-        "applications/index.md",
-        {"Force-Directed Layout" = "applications/force_directed.md"},
-        {"HDBSCAN & RSL" = "applications/hdbscan.md"},
-        {"Kernel Density" = "applications/kde.md"},
-        {"Mean-Shift" = "applications/mean_shift.md"},
-        {"Geometric Spanners" = "applications/geometric_spanners.md"},
-        {"Dynamic Culling" = "applications/spatial_coverage.md"},
-        {"Metric Coresets" = "applications/coresets.md"},
-    ]},
     {"Benchmarks" = [
         "benchmarks/index.md",
         {"Proximity Search" = "benchmarks/proximity.md"},

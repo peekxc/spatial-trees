@@ -130,14 +130,16 @@ impl PyQuadTree {
         Ok(PyArray1::from_vec(py, out))
     }
 
+    #[pyo3(signature = (queries, k=1, eps=0.0))]
     fn query_knn<'py>(
         &self,
         py: Python<'py>,
         queries: PyReadonlyArray2<'py, f64>,
         k: usize,
+        eps: f64,
     ) -> PyResult<KnnArrays<'py>> {
         let view = queries.as_array();
-        let res = detached(py, || self.inner.query_knn(view, k))?;
+        let res = detached(py, || self.inner.query_knn_approx(view, k, eps))?;
         knn_to_py(py, res)
     }
 
@@ -179,8 +181,9 @@ impl PyQuadTree {
         ))
     }
 
-    /// Evaluates a scalar-valued kernel (`gaussian`, `logarithmic`)
-    /// using an order-0 (`CentroidSummary`) or order-2 (`QuadraticSummary`) Taylor expansion.
+    /// Evaluates a scalar-valued kernel (`gaussian`, `logarithmic`, `laplace`, `scalar_cauchy`,
+    /// `matern32`) using an order-0 (`CentroidSummary`) or order-2 (`QuadraticSummary`) Taylor
+    /// expansion.
     fn barnes_hut_scalar<'py>(
         &self,
         py: Python<'py>,

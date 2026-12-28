@@ -1,10 +1,14 @@
+---
+icon: lucide/sigma
+---
+
 # Hierarchical Kernel Sums
 
 --8<-- "docs/_includes/attribution.html"
 
 <p class="mt-page-badges">
-  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/dual_tree/barnes_hut.rs" title="Rust module spatial_trees_core::dual_tree::{barnes_hut,fmm}"><span class="mt-badge-key">rust</span><span class="mt-badge-val">dual_tree::{barnes_hut,fmm}</span></a>
-  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/kernels (36.5 KB gz)"><span class="mt-badge-key">wasm/kernels</span><span class="mt-badge-val">36.5 KB gz</span></a>
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/dual_tree/barnes_hut.rs" title="Rust module spatial_trees_core::dual_tree::{barnes_hut,fmm}"><span class="mt-badge-key"></span><span class="mt-badge-val">dual_tree::{barnes_hut,fmm}</span></a>
+--8<-- "docs/_includes/badges/wasm_kernels.html"
 </p>
 
 Given a planar source set $X \subset \mathbb{R}^2$ with source values $w_x$, a target set $T \subset \mathbb{R}^2$, and a smooth pairwise kernel $K : \mathbb{R}^2 \times \mathbb{R}^2 \to \mathbb{R}^q$, the all-pairs kernel summation problem evaluates
@@ -16,6 +20,52 @@ $$
 Direct summation requires $\Theta(m n)$ kernel evaluations. Organizing $X$ in a [QuadTree][spatial_trees.quadtree.QuadTree] reduces this cost to $O((m + n) \log n)$ via single-tree [Barnes–Hut summation](https://en.wikipedia.org/wiki/Barnes%E2%80%93Hut_simulation)[^1], or to $O(m + n)$ post-build time via dual-tree Taylor Fast Multipole evaluation ([dual_kernel_sum][spatial_trees.dual_tree.dual_kernel_sum])[^3][^4] when targets are indexed in a second tree.
 
 Kernel sums of this form unify repulsive layout gradients, [kernel density estimation](https://en.wikipedia.org/wiki/Kernel_density_estimation), radial basis interpolation, and two-dimensional Green's-function evaluations. The engine in `spatial_trees` separates spatial traversal from both the cell summary and the kernel formula so built-in compiled kernels and arbitrary caller-defined expansions share one mathematical framework.
+
+```python exec="on" html="1" session="ks-open-svg"
+svg = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 236" width="720" height="236" role="img" aria-label="Single-tree Barnes-Hut point-to-cell opening criterion versus dual-tree cell-to-cell opening criterion" style="max-width:100%;height:auto;font-family:Inter,system-ui,sans-serif;">
+  <rect x="0.5" y="0.5" width="719" height="235" rx="8" fill="#ffffff" stroke="#d8dee9"/>
+  <text x="16" y="24" font-size="12" font-weight="600" fill="#1e293b">Far-Field Cell Approximations</text>
+  <text x="16" y="40" font-size="10" fill="#64748b">Single-tree Barnes–Hut (left) vs. dual-tree Taylor FMM (right)</text>
+
+  <!-- Left panel: Single-tree Barnes-Hut -->
+  <rect x="16" y="52" width="338" height="170" rx="6" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="28" y="70" font-size="10" fill="#64748b">Single-tree Barnes–Hut: s_v / d &lt; θ</text>
+  <rect x="216" y="92" width="94" height="94" rx="4" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+  <circle cx="240" cy="116" r="2.8" fill="#64748b"/>
+  <circle cx="282" cy="110" r="2.8" fill="#64748b"/>
+  <circle cx="290" cy="154" r="2.8" fill="#64748b"/>
+  <circle cx="244" cy="166" r="2.8" fill="#64748b"/>
+  <circle cx="268" cy="136" r="5.2" fill="#2563eb" stroke="#ffffff" stroke-width="1.3"/>
+  <line x1="76" y1="168" x2="268" y2="136" stroke="#dc2626" stroke-width="1.7" stroke-dasharray="5 3"/>
+  <circle cx="76" cy="168" r="5.0" fill="#dc2626" stroke="#ffffff" stroke-width="1.3"/>
+  <text x="76" y="186" font-size="10" font-weight="600" fill="#dc2626" text-anchor="middle">t</text>
+  <text x="268" y="153" font-size="9.5" font-weight="600" fill="#1d4ed8" text-anchor="middle">c_v</text>
+  <text x="263" y="201" font-size="9.5" fill="#2563eb" text-anchor="middle">s_v</text>
+  <text x="168" y="143" font-size="10" font-weight="600" fill="#dc2626" text-anchor="middle">d</text>
+
+  <!-- Right panel: Dual-tree cell-to-cell -->
+  <rect x="366" y="52" width="338" height="170" rx="6" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="378" y="70" font-size="10" fill="#64748b">Dual-tree Taylor FMM: (s_u + s_v) / d &lt; θ</text>
+  <rect x="394" y="114" width="76" height="76" rx="4" fill="#fef2f2" stroke="#dc2626" stroke-width="1.6"/>
+  <circle cx="412" cy="134" r="2.6" fill="#991b1b" opacity="0.65"/>
+  <circle cx="448" cy="132" r="2.6" fill="#991b1b" opacity="0.65"/>
+  <circle cx="424" cy="172" r="2.6" fill="#991b1b" opacity="0.65"/>
+  <circle cx="432" cy="152" r="5.0" fill="#dc2626" stroke="#ffffff" stroke-width="1.3"/>
+
+  <rect x="588" y="92" width="84" height="84" rx="4" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+  <circle cx="608" cy="114" r="2.6" fill="#64748b"/>
+  <circle cx="652" cy="112" r="2.6" fill="#64748b"/>
+  <circle cx="650" cy="156" r="2.6" fill="#64748b"/>
+  <circle cx="614" cy="158" r="2.6" fill="#64748b"/>
+  <circle cx="630" cy="134" r="5.0" fill="#2563eb" stroke="#ffffff" stroke-width="1.3"/>
+
+  <line x1="432" y1="152" x2="630" y2="134" stroke="#6c5ce7" stroke-width="1.7" stroke-dasharray="5 3"/>
+  <text x="432" y="205" font-size="9.5" fill="#dc2626" text-anchor="middle">s_u (target cell u)</text>
+  <text x="630" y="191" font-size="9.5" fill="#2563eb" text-anchor="middle">s_v (source cell v)</text>
+  <text x="530" y="135" font-size="10" font-weight="600" fill="#6c5ce7" text-anchor="middle">d</text>
+</svg>"""
+print(svg)
+```
 
 ## Cell summaries and Taylor expansion
 
@@ -174,9 +224,9 @@ svg = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 156" width="74
   <line x1="212" y1="90" x2="246" y2="90" stroke="#64748b" stroke-width="1.4" marker-end="url(#fmm-arr)"/>
 
   <rect x="250" y="42" width="236" height="96" rx="6" fill="#eef2ff" stroke="#6c5ce7" stroke-width="1.3"/>
-  <text x="368" y="62" font-size="10.5" font-weight="600" fill="#0f172a" text-anchor="middle">2. Dual-Tree Pass (T_Q x T_X)</text>
-  <text x="368" y="82" font-size="9" fill="#334155" text-anchor="middle">(s_u + s_v) / d &lt; theta  -&gt;  M2L / M2P</text>
-  <text x="368" y="99" font-size="9" fill="#334155" text-anchor="middle">Unseparated leaves  -&gt;  exact P2P</text>
+  <text x="368" y="62" font-size="10.5" font-weight="600" fill="#0f172a" text-anchor="middle">2. Dual-Tree Pass (T_Q × T_X)</text>
+  <text x="368" y="82" font-size="9" fill="#334155" text-anchor="middle">(s_u + s_v) / d &lt; θ  →  M2L / M2P</text>
+  <text x="368" y="99" font-size="9" fill="#334155" text-anchor="middle">Unseparated leaves  →  exact P2P</text>
   <text x="368" y="122" font-size="8.5" fill="#4338ca" text-anchor="middle">O(m + n) well-separated cell pairs</text>
 
   <line x1="486" y1="90" x2="520" y2="90" stroke="#64748b" stroke-width="1.4" marker-end="url(#fmm-arr)"/>

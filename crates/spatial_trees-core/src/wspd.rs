@@ -393,14 +393,14 @@ impl Wspd {
         let tol = 1e-10;
         for &(pair_idx, &[u, v]) in &self.pairs.iter().enumerate().collect::<Vec<_>>() {
             if u == v {
-                return Err(TreeError::InvalidParameter(format!(
+                return Err(TreeError::InvariantViolation(format!(
                     "WSPD pair {pair_idx} contains identical nodes {u}"
                 )));
             }
             let r = tree.enclosing_radius(u).max(tree.enclosing_radius(v));
             let d_sep = tree.separation_distance(u, v);
             if d_sep + tol * (1.0 + d_sep) < self.s * r {
-                return Err(TreeError::InvalidParameter(format!(
+                return Err(TreeError::InvariantViolation(format!(
                     "WSPD pair {pair_idx} ({u}, {v}) violates separation: d_sep={d_sep} < {}*{r}",
                     self.s
                 )));
@@ -430,7 +430,7 @@ impl Wspd {
                 for j in (i + 1)..n {
                     let count = covered[i * n + j];
                     if count != 1 {
-                        return Err(TreeError::InvalidParameter(format!(
+                        return Err(TreeError::InvariantViolation(format!(
                             "unordered pair ({i}, {j}) covered {count} times instead of 1"
                         )));
                     }

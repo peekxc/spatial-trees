@@ -47,7 +47,10 @@ def _as_rectangles_2d(data: ArrayLike) -> Points:
 
 def _normalize_ranges(start: int | ArrayLike, end: int | None, n: int) -> tuple[Indices, bool]:
     if end is not None:
-        s = int(start)  # pyrefly: ignore[bad-argument-type]
+        if not isinstance(start, (int, np.integer)):
+            msg = f"range start must be an int, got {start!r}"
+            raise ValueError(msg)
+        s = int(start)
         ensure(0 <= s <= end <= n, f"invalid range [{s}, {end})")
         return np.array([[s, end]], dtype=np.int64), True
     arr = np.ascontiguousarray(np.asarray(start, dtype=np.int64))
@@ -168,6 +171,29 @@ class SegmentTree:
                 f"n_intervals={self.n_intervals}, op={self.op!r})"
             )
         return f"SegmentTree(n={len(self)}, op={self.op!r})"
+
+    def __getstate__(self) -> tuple[bool, Distances, Distances, Points | None, str]:
+        s = self.structure()
+        eps = s.endpoints if s.endpoints is not None else np.zeros(0, dtype=np.float64)
+        return (self._core.has_endpoints, s.values, eps, s.intervals, self.op)
+
+    def __setstate__(
+        self,
+        state: tuple[bool, Distances, Distances, Points | None, str],
+    ) -> None:
+        has_eps, vals, eps, ivs, op = state
+        if not has_eps:
+            self._core = _SegmentTree(vals, op=op)
+            return
+        core = _SegmentTree.from_endpoints(eps, op=op)
+        if ivs is not None and len(ivs):
+            for lo, hi in ivs.tolist():
+                core.insert_interval(float(lo), float(hi))
+        if len(vals):
+            for i, v in enumerate(vals.tolist()):
+                if core.query(np.array([[i, i + 1]], dtype=np.int64))[0][0] != v:
+                    core.update_point(i, v)
+        self._core = core
 
     @property
     def op(self) -> str:
@@ -550,6 +576,14 @@ class IntervalTree:
     def __repr__(self) -> str:
         """Return a concise summary representation of this interval tree."""
         return f"IntervalTree(n_intervals={self.n_intervals}, n_points={self.n_points})"
+
+    def __getstate__(self) -> tuple[Points, Distances | None]:
+        s = self.structure()
+        return (s.intervals, s.points if self.n_points > 0 else None)
+
+    def __setstate__(self, state: tuple[Points, Distances | None]) -> None:
+        ivs, pts = state
+        self._core = _IntervalTree(ivs, points=pts)
 
     @property
     def n_intervals(self) -> int:

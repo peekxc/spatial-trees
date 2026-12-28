@@ -1,11 +1,15 @@
+---
+icon: lucide/radar
+---
+
 # Proximity Search Benchmarks
 
 --8<-- "docs/_includes/attribution.html"
 
 <p class="mt-page-badges">
-  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/benches/kdtree_bench.rs" title="Rust module spatial_trees_core proximity benches"><span class="mt-badge-key">rust</span><span class="mt-badge-val">kdtree·cover·greedy·nnd</span></a>
-  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/kdtree (35.1 KB gz)"><span class="mt-badge-key">wasm/kdtree</span><span class="mt-badge-val">35.1 KB gz</span></a>
-  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/metric-trees (59.5 KB gz)"><span class="mt-badge-key">wasm/metric-trees</span><span class="mt-badge-val">59.5 KB gz</span></a>
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/benches/kdtree_bench.rs" title="Rust module spatial_trees_core proximity benches"><span class="mt-badge-key"></span><span class="mt-badge-val">kdtree·cover·greedy·nnd</span></a>
+--8<-- "docs/_includes/badges/wasm_kdtree.html"
+--8<-- "docs/_includes/badges/wasm_metric_trees.html"
 </p>
 
 This page benchmarks the proximity indices in `spatial-trees` against standard Python and Rust peers, grouping methods that share the same geometric assumptions so every comparison is direct. Every exact run verifies returned indices and distances against a brute-force reference (`atol=1e-10`) before timings are recorded, and you can expand **Data table** beneath any chart for exact latencies and build costs[^env].
@@ -88,7 +92,7 @@ Beyond fixed-$k$ queries, many spatial workflows ask for all neighbors within a 
 
 ## Memory footprint
 
-To show how index memory trades off against search speed, each structure is constructed inside `memray.Tracker` after the `float64` input array is allocated, reporting peak build memory (excluding the input array) alongside single-threaded query latency. By default, `KdTree` copies coordinates into leaf order for contiguous scans; passing `copy_data=False` borrows the caller's array instead. In 16D, exact Clarkson construction in `GreedyTree` builds a temporary neighbor graph that peaks near 85 MB, which you can avoid with `approx > 1.0` or `method="gonzalez"`.
+To show how index memory trades off against search speed, each structure is constructed inside `memray.Tracker` after the `float64` input array is allocated, reporting peak build memory (excluding the input array) alongside single-threaded query latency. By default, `KdTree` copies coordinates into leaf order for contiguous scans; passing `copy_data=False` with a read-only array borrows the caller's buffer instead. In 16D, exact Clarkson construction in `GreedyTree` builds a temporary neighbor graph that peaks near 20.6 MB, which you can avoid with `approx > 1.0` or `method="gonzalez"`.
 
 === "2D ($n = 50{,}000$)"
 
@@ -106,7 +110,7 @@ To show how index memory trades off against search speed, each structure is cons
 
 ## High-dimensional approximate search
 
-In higher dimensions where exact spatial trees approach linear scans, approximate neighbor graphs trade a small amount of recall for substantially faster queries. The curves below trace Recall@10 against query latency on 10,000 clustered points ($m = 512$, $k = 10$, single-threaded), with exact `KdTree` drawn as a dashed reference line. Because `pynndescent` is timed after Numba JIT compilation[^jit] and uses roughly 4.4× more peak heap in 16D, [NNDescent][spatial_trees.nn_descent.NNDescent] offers an alternative with zero JIT warm-up and native Rust and WebAssembly portability.
+In higher dimensions where exact spatial trees approach linear scans, approximate neighbor graphs trade a small amount of recall for substantially faster queries. The curves below trace Recall@10 against query latency on 10,000 clustered points ($m = 512$, $k = 10$, single-threaded), with exact `KdTree` drawn as a dashed reference line. Because `pynndescent` is timed after Numba JIT compilation[^jit] and uses roughly 6.4× more peak heap in 16D, [NNDescent][spatial_trees.nn_descent.NNDescent] offers an alternative with zero JIT warm-up and native Rust and WebAssembly portability.
 
 === "$d = 32$"
 

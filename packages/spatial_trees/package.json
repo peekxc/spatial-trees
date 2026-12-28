@@ -14,7 +14,8 @@
   "sideEffects": false,
   "files": [
     "dist/",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "main": "./dist/all/spatial_trees_wasm.js",
   "types": "./dist/all/spatial_trees_wasm.d.ts",
@@ -57,7 +58,8 @@
     }
   },
   "scripts": {
-    "build": "just wasm-build-submodules packages/spatial_trees/dist npm"
+    "build": "just wasm-build-submodules packages/spatial_trees/dist npm",
+    "test": "node test/smoke.mjs dist"
   },
   "keywords": [
     "kdtree",

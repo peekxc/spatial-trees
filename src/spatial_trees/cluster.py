@@ -14,7 +14,7 @@ from .covertree import CoverTree
 from .dual_tree import SpatialTree
 from .greedy_tree import GreedyTree
 from .kdtree import KdTree
-from .metrics import MetricSpec, MutualReachability
+from .metrics import MetricSpec, Minkowski, MutualReachability
 from .mst import mst
 from .quadtree import QuadTree
 from .split_tree import SplitTree
@@ -724,7 +724,7 @@ def fosc(
     """Solve Campello et al.'s (2013) FOSC optimal cluster extraction on a condensed tree.
 
     This function implements the bottom-up dynamic program of the Framework for Optimal
-    Selection of Clusters (FOSC)[^1] for any additive per-cluster quality objective $J(C)$
+    Selection of Clusters (FOSC) for any additive per-cluster quality objective $J(C)$
     and optional semi-supervised must-link and cannot-link pairwise constraints.
 
     Args:
@@ -777,7 +777,21 @@ def _compute_core_distances(
         pts = data.points
     else:
         pts = as_points(data, name="points")
-    lp = metric in ("euclidean", "manhattan", "chebyshev", "minkowski")
+    lp_names = {
+        "euclidean",
+        "l2",
+        "manhattan",
+        "cityblock",
+        "l1",
+        "chebyshev",
+        "linf",
+        "max",
+        "minkowski",
+        "lp",
+    }
+    lp = isinstance(metric, Minkowski) or (
+        isinstance(metric, str) and metric.strip().lower() in lp_names
+    )
     tree = KdTree(pts, metric=metric, p=p) if lp else CoverTree(pts, metric=metric, p=p)
     eff_k = min(k, len(pts))
     return np.ascontiguousarray(tree.query_knn(pts, k=eff_k).distances[:, -1], dtype=np.float64)
@@ -1273,12 +1287,14 @@ def merge_distortion(
     if isinstance(reference, ClusterHierarchy):
         m_ref = merge_heights(reference, density_scale=density_scale)
     elif isinstance(reference, DensityClusterTree):
+        pts = hierarchy.points
         ensure(
-            hierarchy.points is not None and hierarchy.points.shape[1] == 1,
+            pts is not None and pts.shape[1] == 1,
             "DensityClusterTree reference requires 1D points attached to hierarchy",
         )
-        pts = hierarchy.points
-        assert pts is not None
+        if pts is None:
+            msg = "DensityClusterTree reference requires 1D points attached to hierarchy"
+            raise ValueError(msg)
         m_ref = reference.merge_height_matrix(pts[:, 0])
     else:
         m_ref = np.asarray(reference, dtype=np.float64)

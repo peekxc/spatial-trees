@@ -2,10 +2,15 @@
 name = "spatial_trees-core"
 version.workspace = true
 edition.workspace = true
+rust-version = "1.88"
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+homepage = "https://peekxc.github.io/spatial-trees/"
+readme = "../../README.md"
 description.workspace = true
+keywords = ["kdtree", "covertree", "quadtree", "wspd", "spatial-index"]
+categories = ["algorithms", "data-structures", "science", "wasm"]
 
 [lib]
 bench = false

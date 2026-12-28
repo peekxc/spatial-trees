@@ -1,6 +1,10 @@
 //! PyO3 bindings for [`spatial_trees_core::KdTree`].
 
-use numpy::{PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
+use numpy::npyffi::{NPY_ARRAY_WRITEABLE, PyArrayObject};
+use numpy::{
+    PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArray,
+    PyUntypedArrayMethods,
+};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use spatial_trees_core::{CompactKernel, KdTree, LpMetric, Metric, MetricTree, SplitRule};
@@ -82,6 +86,28 @@ impl PyKdTree {
                 _borrowed_points: None,
             })
         } else {
+            // SAFETY: Inspect the NumPy array flags (and any ndarray base view chain) while
+            // holding the GIL so borrowed slices can never alias a writable Python buffer.
+            unsafe {
+                let mut cur: *mut PyArrayObject = points.as_array_ptr();
+                while !cur.is_null() {
+                    if ((*cur).flags & NPY_ARRAY_WRITEABLE) != 0 {
+                        return Err(PyValueError::new_err(
+                            "copy_data=False requires a read-only C-contiguous float64 array \
+                             (call points.setflags(write=False) first)",
+                        ));
+                    }
+                    let base = (*cur).base;
+                    if base.is_null() {
+                        break;
+                    }
+                    let base_any = Bound::from_borrowed_ptr(py, base);
+                    match base_any.downcast::<PyUntypedArray>() {
+                        Ok(arr) => cur = arr.as_array_ptr(),
+                        Err(_) => break,
+                    }
+                }
+            }
             let (n_points, dim) = view.dim();
             let Some(slice) = view.as_slice() else {
                 return Err(PyValueError::new_err(

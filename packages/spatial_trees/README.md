@@ -1,13 +1,13 @@
 # `spatial-trees` (WebAssembly)
 
-Tree-shakable WebAssembly bindings for [`spatial_trees-core`](../../crates/spatial_trees-core).
+Tree-shakable WebAssembly bindings for [`spatial_trees-core`](https://github.com/peekxc/spatial-trees/tree/main/crates/spatial_trees-core).
 
 Because JavaScript bundlers cannot dead-code-eliminate individual functions inside a precompiled `.wasm` binary, `spatial-trees` publishes each logical tree family as an independent ES module subpath with its own lean `.wasm` binary and TypeScript definitions.
 
 ## Tree-Shakable Subpath Imports
 
 ```js
-// Load only KdTree (~20-30 KB gzip) instead of the entire suite
+// Load only KdTree (~40 KB gzip) instead of the entire suite
 import init, { KdTree } from "spatial-trees/kdtree";
 
 await init();

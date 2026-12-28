@@ -1,10 +1,14 @@
+---
+icon: lucide/share-2
+---
+
 # Minimum Spanning Trees
 
 --8<-- "docs/_includes/attribution.html"
 
 <p class="mt-page-badges">
-  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/dual_tree/mst.rs" title="Rust module spatial_trees_core::dual_tree::mst"><span class="mt-badge-key">rust</span><span class="mt-badge-val">dual_tree::mst</span></a>
-  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/mst (57.0 KB gz)"><span class="mt-badge-key">wasm/mst</span><span class="mt-badge-val">57.0 KB gz</span></a>
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/dual_tree/mst.rs" title="Rust module spatial_trees_core::dual_tree::mst"><span class="mt-badge-key"></span><span class="mt-badge-val">dual_tree::mst</span></a>
+--8<-- "docs/_includes/badges/wasm_mst.html"
 </p>
 
 A [minimum spanning tree](https://en.wikipedia.org/wiki/Minimum_spanning_tree) (MST) of a finite metric space $(X, d)$ is a connected acyclic graph $T^*$ over $X$ minimizing total edge weight:
@@ -13,7 +17,22 @@ $$
 T^* \in \operatorname*{arg\,min}_{T} \sum_{\{u, v\} \in E(T)} d(u, v).
 $$
 
-With the default Euclidean metric ($L_2$), $T^*$ is the classical [Euclidean minimum spanning tree](https://en.wikipedia.org/wiki/Euclidean_minimum_spanning_tree) (EMST). `spatial_trees` computes exact metric MSTs via **Dual-Tree Borůvka**[^1]: each Borůvka round locates the shortest outgoing edge from every active connected component in a single dual-tree traversal, pruning subtree pairs that share a component or exceed the query component's current best candidate edge. Pruning is subquadratic on low-dimensional $L_p$ spaces and low-doubling-dimension metric spaces, and degrades toward $O(n^2)$ on unstructured or high-dimensional metrics.
+With the default Euclidean metric ($L_2$), $T^*$ is the classical [Euclidean minimum spanning tree](https://en.wikipedia.org/wiki/Euclidean_minimum_spanning_tree) (EMST). `spatial_trees` computes exact metric MSTs via **Dual-Tree Borůvka**[^1], where each Borůvka round locates the shortest outgoing edge from every active connected component in a single dual-tree traversal, pruning subtree pairs that share a component or exceed the query component's current best candidate edge. Pruning is subquadratic on low-dimensional $L_p$ spaces and low-doubling-dimension metric spaces, and degrades toward $O(n^2)$ on unstructured or high-dimensional metrics.
+
+```python exec="on" html="1" session="mst-fig"
+import numpy as np
+from spatial_trees import mst, to_svg
+
+rng = np.random.default_rng(21)
+pts = np.vstack(
+    [
+        rng.normal(loc=[-3.0, 0.0], scale=0.55, size=(30, 2)),
+        rng.normal(loc=[3.0, 0.5], scale=0.55, size=(30, 2)),
+        rng.normal(loc=[0.0, 4.0], scale=0.55, size=(30, 2)),
+    ]
+)
+print(to_svg(mst(pts, leaf_size=6), width=720, height=300))
+```
 
 ## Computing an MST
 
@@ -33,14 +52,6 @@ pts = np.vstack(
 )
 res = mst(pts, leaf_size=6)
 print(f"edges={len(res.edges)}, weight={res.total_weight:.3f}, rounds={res.stats.rounds}")
-```
-
-The diagram below plots the resulting spanning tree over the point cloud (highlighting long bridge edges between clusters) beside its edge-weight histogram.
-
-```python exec="on" html="1" session="mst"
-from spatial_trees import to_svg  # markdown-exec: hide
-
-print(to_svg(res, width=720, height=300))
 ```
 
 ## General and density-weighted metrics

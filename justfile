@@ -193,9 +193,11 @@ bench-docs suite="all" *args:
     just bench-data "$suite" ${1+"$@"}
     just bench-tables
 
-# Run all Rust checks (fmt, clippy, and core unit tests).
+# Run all Rust checks (fmt, clippy, core unit tests, no-default-features, and per-submodule wasm32 checks).
 rust-check: rust-lint rust-test
-    cargo check -p spatial_trees-core -p spatial_trees-wasm --target wasm32-unknown-unknown
+    cargo check -p spatial_trees-core --no-default-features --features compact-errors --target wasm32-unknown-unknown
+    cargo check -p spatial_trees-wasm --target wasm32-unknown-unknown
+    for f in segment-tree btree kdtree quadtree kernels metric-trees wspd mst; do cargo check -p spatial_trees-wasm --target wasm32-unknown-unknown --no-default-features --features "$f"; done
 
 # Build a size-optimized WebAssembly bundle (optional feature set) and report raw/gzip/brotli sizes.
 wasm-build out="docs/assets/wasm" features="full":
@@ -275,6 +277,15 @@ wasm-build-submodules out="docs/assets/wasm" mode="docs":
         cp "${out}/all"/spatial_trees_wasm* "${out}/"
     fi
     just wasm-sizes "$out"
+
+# Run zero-dependency Node ESM smoke tests across all 9 built WebAssembly submodules.
+wasm-test dir="packages/spatial_trees/dist":
+    node packages/spatial_trees/test/smoke.mjs "{{dir}}"
+
+# Build npm WebAssembly submodules, enforce size budgets, and run Node ESM smoke tests.
+wasm-check:
+    just wasm-build-submodules packages/spatial_trees/dist npm
+    just wasm-test packages/spatial_trees/dist
 
 # Check and report raw, gzip, and brotli sizes for all built WASM submodules (pass dir="docs/assets/wasm", "packages/spatial_trees/dist", or "all").
 wasm-sizes dir="docs/assets/wasm" max_sub_kb="75" max_all_kb="215":
@@ -377,13 +388,17 @@ coverage:
 build *args:
     uv build "$@"
 
-# Build the docs site statically (auto-builds WASM submodules if not yet present).
-docs:
+# Generate live version, crate, and WASM bundle-size badge snippets for Zensical docs.
+docs-badges:
     @if [ ! -f docs/assets/wasm/segment-tree/spatial_trees_wasm_bg.wasm ]; then just wasm-build-submodules docs/assets/wasm docs; fi
+    python3 docs/_gen_badges.py
+
+# Build the docs site statically (auto-builds WASM submodules and refreshes badges).
+docs: docs-badges
     just probe zensical build --clean
 
 # Serve the docs with live reload (bound to all interfaces for devcontainer port forwarding).
-serve:
+serve: docs-badges
     just probe zensical serve --dev-addr 0.0.0.0:8000
 
 ## Release & distribution recipes

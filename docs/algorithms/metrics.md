@@ -1,10 +1,14 @@
+---
+icon: lucide/ruler
+---
+
 # Metrics
 
 --8<-- "docs/_includes/attribution.html"
 
 <p class="mt-page-badges">
-  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/metrics.rs" title="Rust module spatial_trees_core::metrics"><span class="mt-badge-key">rust</span><span class="mt-badge-val">metrics</span></a>
-  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/metric-trees (59.5 KB gz)"><span class="mt-badge-key">wasm/metric-trees</span><span class="mt-badge-val">59.5 KB gz</span></a>
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/metrics.rs" title="Rust module spatial_trees_core::metrics"><span class="mt-badge-key"></span><span class="mt-badge-val">metrics</span></a>
+--8<-- "docs/_includes/badges/wasm_metric_trees.html"
 </p>
 
 A [metric space](https://en.wikipedia.org/wiki/Metric_space) $(X, d)$ equips a set $X$ with a distance function $d : X \times X \to [0, \infty)$ satisfying identity of indiscernibles, symmetry, and the triangle inequality:
@@ -18,6 +22,55 @@ d(x, z) &\le d(x, y) + d(y, z) \qquad \forall\, x, y, z \in X.
 $$
 
 Every spatial and metric tree in `spatial_trees` relies on these axioms for sound branch-and-bound pruning. Coordinate-partitioning trees ([KdTree][spatial_trees.kdtree.KdTree], [SplitTree][spatial_trees.split_tree.SplitTree], [QuadTree][spatial_trees.quadtree.QuadTree]) additionally require coordinate-separable [$L_p$ norms](https://en.wikipedia.org/wiki/Lp_space) so axis-aligned bounding boxes produce exact lower bounds, whereas pure metric trees ([CoverTree][spatial_trees.covertree.CoverTree], [GreedyTree][spatial_trees.greedy_tree.GreedyTree]) and [mst][spatial_trees.mst.mst] operate over any exact metric satisfying the triangle inequality.
+
+```python exec="on" html="1" session="metrics-fig"
+svg = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 248" width="720" height="248" role="img" aria-label="Coordinate Lp unit balls alongside spherical geodesic and triangle-inequality metric ball pruning" style="max-width:100%;height:auto;font-family:Inter,system-ui,sans-serif;">
+  <rect x="0.5" y="0.5" width="719" height="247" rx="8" fill="#ffffff" stroke="#d8dee9"/>
+  <text x="16" y="24" font-size="12" font-weight="600" fill="#1e293b">Coordinate Lₚ Norms vs. General Metric Spaces</text>
+  <text x="16" y="40" font-size="10" fill="#64748b">Axis-separable Lₚ unit balls (left) and triangle-inequality metric geometry (right)</text>
+
+  <!-- Left panel: Lp unit balls -->
+  <rect x="16" y="52" width="338" height="182" rx="6" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="28" y="70" font-size="10" fill="#64748b">Unit balls d(0, x) = 1</text>
+  <line x1="88" y1="150" x2="282" y2="150" stroke="#cbd5e1" stroke-width="1"/>
+  <line x1="185" y1="78" x2="185" y2="222" stroke="#cbd5e1" stroke-width="1"/>
+  <rect x="129" y="94" width="112" height="112" fill="none" stroke="#64748b" stroke-width="1.5" stroke-dasharray="4 3"/>
+  <circle cx="185" cy="150" r="56" fill="#dc2626" fill-opacity="0.08" stroke="#dc2626" stroke-width="2"/>
+  <polygon points="185,94 241,150 185,206 129,150" fill="#2563eb" fill-opacity="0.10" stroke="#2563eb" stroke-width="1.8"/>
+  <circle cx="185" cy="150" r="2.6" fill="#0f172a"/>
+  <text x="247" y="102" font-size="10" font-weight="600" fill="#475569">L∞</text>
+  <text x="247" y="132" font-size="10" font-weight="600" fill="#dc2626">L₂</text>
+  <text x="215" y="182" font-size="10" font-weight="600" fill="#2563eb">L₁</text>
+
+  <!-- Right panel: Geodesic & triangle-inequality metric ball -->
+  <rect x="366" y="52" width="338" height="182" rx="6" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="378" y="70" font-size="10" fill="#64748b">Geodesic arc (S²) &amp; ball lower bound</text>
+
+  <!-- Sphere with geodesic arc -->
+  <circle cx="448" cy="150" r="52" fill="#ffffff" stroke="#0d9488" stroke-width="1.6"/>
+  <ellipse cx="448" cy="150" rx="52" ry="16" fill="none" stroke="#99f6e4" stroke-width="1.2"/>
+  <path d="M 416 126 Q 450 106 482 156" fill="none" stroke="#dc2626" stroke-width="2.1"/>
+  <circle cx="416" cy="126" r="3.4" fill="#dc2626"/>
+  <circle cx="482" cy="156" r="3.4" fill="#dc2626"/>
+  <text x="410" y="118" font-size="9.5" font-weight="600" fill="#1e293b">x</text>
+  <text x="488" y="160" font-size="9.5" font-weight="600" fill="#1e293b">y</text>
+
+  <!-- Metric ball B(c, R) and query q -->
+  <circle cx="628" cy="146" r="40" fill="#2563eb" fill-opacity="0.08" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3"/>
+  <line x1="538" y1="186" x2="628" y2="146" stroke="#64748b" stroke-width="1.5" stroke-dasharray="3 2"/>
+  <line x1="628" y1="146" x2="658" y2="120" stroke="#2563eb" stroke-width="1.4"/>
+  <circle cx="628" cy="146" r="3.4" fill="#2563eb"/>
+  <circle cx="658" cy="120" r="2.6" fill="#0f172a"/>
+  <circle cx="614" cy="166" r="2.4" fill="#475569"/>
+  <circle cx="646" cy="162" r="2.4" fill="#475569"/>
+  <circle cx="538" cy="186" r="4.0" fill="#f59e0b" stroke="#ffffff" stroke-width="1.2"/>
+  <text x="530" y="201" font-size="9.5" font-weight="600" fill="#1e293b">q</text>
+  <text x="633" y="155" font-size="9.5" font-weight="600" fill="#2563eb">c</text>
+  <text x="636" y="128" font-size="9.5" font-weight="600" fill="#2563eb">R</text>
+  <text x="612" y="218" font-size="9.5" fill="#475569" text-anchor="middle">d(q, x) ≥ d(q, c) − R</text>
+</svg>"""
+print(svg)
+```
 
 ## Normed $L_p$ spaces
 

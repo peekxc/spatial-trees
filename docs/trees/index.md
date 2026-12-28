@@ -1,4 +1,5 @@
 ---
+icon: lucide/git-fork
 hide:
   - toc
 ---
@@ -8,8 +9,8 @@ hide:
 --8<-- "docs/_includes/attribution.html"
 
 <p class="mt-page-badges">
-  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/tree/main/crates/spatial_trees-core/src" title="Rust module spatial_trees_core"><span class="mt-badge-key">rust</span><span class="mt-badge-val">core</span></a>
-  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/* (21.8–59.5 KB gz)"><span class="mt-badge-key">wasm/*</span><span class="mt-badge-val">21.8–59.5 KB gz</span></a>
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/tree/main/crates/spatial_trees-core/src" title="Rust module spatial_trees_core"><span class="mt-badge-key"></span><span class="mt-badge-val">core</span></a>
+--8<-- "docs/_includes/badges/wasm_modular.html"
 </p>
 
 The matrix below summarizes practical dimensionality, metric compatibility, dynamic updates, dual-tree support, supported queries, and vEB compaction across every tree index in `spatial_trees`.

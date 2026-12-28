@@ -1,10 +1,15 @@
+---
+hide:
+  - toc
+---
+
 # Geometric Network Spanners
 
 --8<-- "docs/_includes/attribution.html"
 
 <p class="mt-page-badges">
-  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/wspd.rs" title="Rust module spatial_trees_core::wspd"><span class="mt-badge-key">rust</span><span class="mt-badge-val">wspd</span></a>
-  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/wspd (57.6 KB gz)"><span class="mt-badge-key">wasm/wspd</span><span class="mt-badge-val">57.6 KB gz</span></a>
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/wspd.rs" title="Rust module spatial_trees_core::wspd"><span class="mt-badge-key"></span><span class="mt-badge-val">wspd</span></a>
+--8<-- "docs/_includes/badges/wasm_wspd.html"
 </p>
 
 Designing a wireless radio relay network, fiber-optic grid, or sensor backbone over $n$ geographic stations requires balancing two competing costs. Connecting every pair of stations minimizes routing distance but requires $\binom{n}{2}$ links—creating prohibitive hardware cost and wireless channel interference—while connecting stations with a minimum spanning tree uses only $n - 1$ links but can force arbitrarily long detours between physically adjacent stations across a bay or valley.
@@ -199,7 +204,7 @@ In a Callahan–Kosaraju [well-separated pair decomposition (WSPD)](../algorithm
 
 ### Step 2: Why raw WSPD spanners are dense—and how greedy subtree pruning solves it
 
-There is a classic practical catch documented by Farshi & Gudmundsson[^4]: for $t = 2.0$, the raw WSPD formula demands $s = 12$, and the number of pairs grows as $O(s^d n)$. Even in 2D, raw WSPD $2$-spanners routinely emit **$50n$–$100n$ edges**—nearly twenty times denser than a 2D Delaunay triangulation ($\approx 3n$ edges)!
+There is a classic practical catch documented by Farshi & Gudmundsson[^4]—for $t = 2.0$, the raw WSPD formula demands $s = 12$, and the number of pairs grows as $O(s^d n)$. Even in 2D, raw WSPD $2$-spanners routinely emit **$50n$–$100n$ edges**—nearly twenty times denser than a 2D Delaunay triangulation ($\approx 3n$ edges)!
 
 At the other extreme sits the **greedy $t$-spanner**: inspect pairs $(u, v)$ in ascending distance order and insert edge $(u, v)$ *only* if the current graph has no path shorter than $t \cdot d(u, v)$. The greedy spanner is famously sparse ($\approx 1.4n$ edges in 2D at $t = 2.0$—**sparser than Delaunay**!), but sorting all $\binom{n}{2}$ pairs naively uses $O(n^2)$ memory.
 
@@ -348,22 +353,6 @@ t_rows = [
     },
 ]
 print(
-    render_heat_table(
-        row_header="Solver",
-        columns=cols,
-        rows=t_rows,
-        orient="cols",
-        col_unit="ms · edge count",
-        ref_row_idx=4,
-        ref_label="Naive greedy (Python)",
-        unit="ms (t=2.0, 2D clustered, 1T)",
-        footnote=(
-            "t_spanner(greedy) matches the exact greedy edge set edge-for-edge (verified <= 2.0x stretch); "
-            "Delaunay is 2D Euclidean only (stretch < 1.998); Python greedy omitted past n=600 (>13 s)."
-        ),
-    )
-)
-print(
     render_scaling_chart(
         "2-Spanner Construction — spatial-trees vs. Delaunay & Naive Greedy (1T)",
         [f"n={v:,}" for v in ns],
@@ -381,6 +370,21 @@ print(
         plot_height=210,
     )
 )
+tbl = render_heat_table(
+    row_header="Solver",
+    columns=cols,
+    rows=t_rows,
+    orient="cols",
+    col_unit="ms · edge count",
+    ref_row_idx=4,
+    ref_label="Naive greedy (Python)",
+    unit="ms (t=2.0, 2D clustered, 1T)",
+    footnote=(
+        "t_spanner(greedy) matches the exact greedy edge set edge-for-edge (verified <= 2.0x stretch); "
+        "Delaunay is 2D Euclidean only (stretch < 1.998); Python greedy omitted past n=600 (>13 s)."
+    ),
+)
+print(f'<details class="info"><summary>Data table</summary>\n{tbl}\n</details>')
 ```
 
 At $n = 600$, `t_spanner(..., method="greedy")` computes the exact greedy $2$-spanner (`840` edges, identical to the brute-force greedy baseline) in **24.9 ms** versus **13.4 s** in Python (**539×** faster). At $n = 2{,}400$, it produces **3,439 edges** (`1.43n`)—**56× sparser** than raw Callahan–Kosaraju `method="wspd"` (`193,383` edges, `16.8 ms`) and **2.09× sparser** than 2D Delaunay triangulation (`7,182` edges, `5.8 ms`). Where 2D Euclidean points with a fixed stretch bound near $2$ are sufficient and raw build speed dominates, `scipy.spatial.Delaunay` remains the fastest planar option; `t_spanner` generalizes directly to arbitrary stretch $t > 1$, higher dimensions, and non-Euclidean metric spaces (`GreedyTree` and `CoverTree`).

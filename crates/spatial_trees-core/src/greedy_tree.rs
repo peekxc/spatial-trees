@@ -488,10 +488,28 @@ impl GreedyTree {
         &self.coords
     }
 
+    /// Condensed upper-triangle distances when constructed from a precomputed metric space.
+    #[inline]
+    #[must_use]
+    pub fn condensed_distances(&self) -> Option<&[Distance]> {
+        self.metric.condensed_distances()
+    }
+
     /// Canonical lowercase metric name.
     #[must_use]
     pub fn metric_name(&self) -> String {
         self.metric.name()
+    }
+
+    /// Exact covering radius of the root ball (`0.0` when `n_points <= 1`).
+    #[inline]
+    #[must_use]
+    pub fn root_radius(&self) -> Distance {
+        if self.n_points <= 1 {
+            0.0
+        } else {
+            self.permutation.radii[1]
+        }
     }
 
     /// Reference to the underlying [`GreedyPermutation`].
@@ -904,7 +922,7 @@ impl GreedyTree {
         for i in 0..n {
             let pid = perm.order[i] as usize;
             if pid >= n || seen[pid] {
-                return Err(TreeError::InvalidParameter(
+                return Err(TreeError::InvariantViolation(
                     "greedy permutation is not a bijection".to_string(),
                 ));
             }
@@ -913,13 +931,13 @@ impl GreedyTree {
                 let pred = perm.predecessors[i];
                 let d_pred = self.dist_ids(perm.order[i], pred);
                 if (d_pred - perm.radii[i]).abs() > 1e-10 {
-                    return Err(TreeError::InvalidParameter(format!(
+                    return Err(TreeError::InvariantViolation(format!(
                         "predecessor distance mismatch at step {i}: {d_pred} vs {}",
                         perm.radii[i]
                     )));
                 }
                 if i > 1 && perm.radii[i] > perm.radii[i - 1] + 1e-10 {
-                    return Err(TreeError::InvalidParameter(format!(
+                    return Err(TreeError::InvariantViolation(format!(
                         "non-monotone greedy radii at step {i}: {} > {}",
                         perm.radii[i],
                         perm.radii[i - 1]
@@ -933,7 +951,7 @@ impl GreedyTree {
             if !node.is_leaf() {
                 let left = self.nodes[node.left as usize];
                 if left.center != node.center {
-                    return Err(TreeError::InvalidParameter(format!(
+                    return Err(TreeError::InvariantViolation(format!(
                         "hereditary center mismatch at node {nid}"
                     )));
                 }
@@ -943,7 +961,7 @@ impl GreedyTree {
             {
                 let d = self.dist_ids(node.center, pid);
                 if d > node.radius + 1e-10 {
-                    return Err(TreeError::InvalidParameter(format!(
+                    return Err(TreeError::InvariantViolation(format!(
                         "covering ball violated at node {nid}: d={d} > r={}",
                         node.radius
                     )));

@@ -1,10 +1,14 @@
+---
+icon: lucide/crosshair
+---
+
 # Nearest Neighbors
 
 --8<-- "docs/_includes/attribution.html"
 
 <p class="mt-page-badges">
-  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/dual_tree/knn.rs" title="Rust module spatial_trees_core::dual_tree::knn"><span class="mt-badge-key">rust</span><span class="mt-badge-val">dual_tree::knn</span></a>
-  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/kdtree (35.1 KB gz)"><span class="mt-badge-key">wasm/kdtree</span><span class="mt-badge-val">35.1 KB gz</span></a>
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/dual_tree/knn.rs" title="Rust module spatial_trees_core::dual_tree::knn"><span class="mt-badge-key"></span><span class="mt-badge-val">dual_tree::knn</span></a>
+--8<-- "docs/_includes/badges/wasm_kdtree.html"
 </p>
 
 Given a reference set $X \subset \mathcal{X}$, a query set $Q \subset \mathcal{X}$, and a metric $d : \mathcal{X} \times \mathcal{X} \to [0, \infty)$, the $k$-nearest-neighbor query returns for every $q \in Q$ the $k$ indices $j_0, \dots, j_{k-1} \in X$ minimizing $d(q, x_j)$:
@@ -14,6 +18,112 @@ N_k(q) = \underset{S \subseteq X,\, |S| = k}{\arg\min} \sum_{x \in S} d(q, x).
 $$
 
 Every metric index in `spatial_trees` ([KdTree][spatial_trees.kdtree.KdTree], [SplitTree][spatial_trees.split_tree.SplitTree], [CoverTree][spatial_trees.covertree.CoverTree], [GreedyTree][spatial_trees.greedy_tree.GreedyTree], and [QuadTree][spatial_trees.quadtree.QuadTree]) exposes one shared query surface returning canonical NumPy arrays and CSR graphs without materializing an $m \times n$ distance matrix.
+
+```python exec="on" html="1" session="nn-fig"
+import numpy as np
+from spatial_trees import KdTree
+
+rng = np.random.default_rng(17)
+pts = rng.uniform(0.6, 9.4, size=(48, 2))
+tree = KdTree(pts)
+q_knn = np.array([[4.6, 5.2]])
+knn = tree.query_knn(q_knn, k=5)
+knn_hits = set(int(i) for i in knn.indices[0])
+r_knn = float(knn.distances[0, -1])
+
+q_rad = np.array([[3.0, 6.2]])
+r_ball = 2.0
+rad_graph = tree.query_radius(q_rad, radius=r_ball)
+rad_hits = set(int(i) for i in rad_graph.row(0)[0])
+box_lo, box_hi = np.array([5.6, 1.8]), np.array([8.8, 5.4])
+box_hits = set(int(i) for i in tree.query_box(box_lo, box_hi))
+
+W, H = 720, 276
+parts = [
+    f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" '
+    'role="img" aria-label="k-nearest neighbor ball alongside fixed-radius and box range queries" '
+    'style="max-width:100%;height:auto;font-family:Inter,system-ui,sans-serif;">',
+    f'<rect x="0.5" y="0.5" width="{W - 1}" height="{H - 1}" rx="8" fill="#ffffff" stroke="#d8dee9"/>',
+    '<text x="16" y="24" font-size="12" font-weight="600" fill="#1e293b">Proximity &amp; Range Queries</text>',
+    '<text x="16" y="40" font-size="10" fill="#64748b">Fixed-k neighborhood N₅(q) (left) and closed radius ball B(q, r) &amp; box [l, u] (right)</text>',
+]
+
+panels = ((16.0, 52.0, 338.0, 210.0), (366.0, 52.0, 338.0, 210.0))
+
+
+def _map(rect, x, y):
+    x0, y0, w, h = rect
+    pad_x, pad_t, pad_b = 20.0, 30.0, 16.0
+    s = min((w - 2 * pad_x) / 10.0, (h - pad_t - pad_b) / 10.0)
+    ox = x0 + 0.5 * (w - 10.0 * s)
+    oy = y0 + pad_t + 0.5 * (h - pad_t - pad_b + 10.0 * s)
+    return ox + x * s, oy - y * s, s
+
+
+# Left panel: k-NN
+lr = panels[0]
+parts.append(
+    f'<rect x="{lr[0]}" y="{lr[1]}" width="{lr[2]}" height="{lr[3]}" rx="6" fill="#f8fafc" stroke="#cbd5e1"/>'
+)
+parts.append(
+    f'<text x="{lr[0] + 12}" y="{lr[1] + 18}" font-size="10" fill="#64748b">k-NN query (k = 5)</text>'
+)
+qx, qy, sc = _map(lr, float(q_knn[0, 0]), float(q_knn[0, 1]))
+parts.append(
+    f'<circle cx="{qx:.1f}" cy="{qy:.1f}" r="{r_knn * sc:.1f}" fill="#dc2626" fill-opacity="0.09" '
+    'stroke="#dc2626" stroke-width="1.5" stroke-dasharray="4 3"/>'
+)
+for i in knn_hits:
+    px, py, _ = _map(lr, float(pts[i, 0]), float(pts[i, 1]))
+    parts.append(
+        f'<line x1="{qx:.1f}" y1="{qy:.1f}" x2="{px:.1f}" y2="{py:.1f}" stroke="#dc2626" stroke-width="1.3" opacity="0.78"/>'
+    )
+for i in range(len(pts)):
+    px, py, _ = _map(lr, float(pts[i, 0]), float(pts[i, 1]))
+    col = "#dc2626" if i in knn_hits else "#64748b"
+    r = "3.2" if i in knn_hits else "2.2"
+    parts.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="{r}" fill="{col}"/>')
+parts.append(
+    f'<circle cx="{qx:.1f}" cy="{qy:.1f}" r="4.4" fill="#f59e0b" stroke="#ffffff" stroke-width="1.4"/>'
+)
+parts.append(
+    f'<text x="{qx + 8:.1f}" y="{qy - 6:.1f}" font-size="9.5" font-weight="600" fill="#1e293b">q</text>'
+)
+
+# Right panel: Radius ball + Box range
+rr = panels[1]
+parts.append(
+    f'<rect x="{rr[0]}" y="{rr[1]}" width="{rr[2]}" height="{rr[3]}" rx="6" fill="#f8fafc" stroke="#cbd5e1"/>'
+)
+parts.append(
+    f'<text x="{rr[0] + 12}" y="{rr[1] + 18}" font-size="10" fill="#64748b">Radius ball B(q, r) &amp; box [l, u]</text>'
+)
+rx, ry, sc2 = _map(rr, float(q_rad[0, 0]), float(q_rad[0, 1]))
+parts.append(
+    f'<circle cx="{rx:.1f}" cy="{ry:.1f}" r="{r_ball * sc2:.1f}" fill="#2563eb" fill-opacity="0.09" '
+    'stroke="#2563eb" stroke-width="1.5" stroke-dasharray="4 3"/>'
+)
+bx0, by0, _ = _map(rr, float(box_lo[0]), float(box_hi[1]))
+bx1, by1, _ = _map(rr, float(box_hi[0]), float(box_lo[1]))
+parts.append(
+    f'<rect x="{bx0:.1f}" y="{by0:.1f}" width="{bx1 - bx0:.1f}" height="{by1 - by0:.1f}" '
+    'fill="#0d9488" fill-opacity="0.10" stroke="#0d9488" stroke-width="1.5" stroke-dasharray="4 3"/>'
+)
+for i in range(len(pts)):
+    px, py, _ = _map(rr, float(pts[i, 0]), float(pts[i, 1]))
+    if i in rad_hits:
+        col, r = "#2563eb", "3.1"
+    elif i in box_hits:
+        col, r = "#0d9488", "3.1"
+    else:
+        col, r = "#64748b", "2.1"
+    parts.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="{r}" fill="{col}"/>')
+parts.append(
+    f'<circle cx="{rx:.1f}" cy="{ry:.1f}" r="4.2" fill="#f59e0b" stroke="#ffffff" stroke-width="1.4"/>'
+)
+parts.append("</svg>")
+print("".join(parts))
+```
 
 ## Exact $k$-nearest neighbors
 

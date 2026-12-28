@@ -1,10 +1,15 @@
+---
+hide:
+  - toc
+---
+
 # HDBSCAN, FOSC, & Robust Single Linkage
 
 --8<-- "docs/_includes/attribution.html"
 
 <p class="mt-page-badges">
-  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/dual_tree/mst.rs" title="Rust module spatial_trees_core::dual_tree::mst"><span class="mt-badge-key">rust</span><span class="mt-badge-val">dual_tree::mst</span></a>
-  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/mst (68.3 KB gz)"><span class="mt-badge-key">wasm/mst</span><span class="mt-badge-val">68.3 KB gz</span></a>
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/dual_tree/mst.rs" title="Rust module spatial_trees_core::dual_tree::mst"><span class="mt-badge-key"></span><span class="mt-badge-val">dual_tree::mst</span></a>
+--8<-- "docs/_includes/badges/wasm_mst.html"
 </p>
 
 Density-based [hierarchical clustering](https://en.wikipedia.org/wiki/Hierarchical_clustering) defines clusters directly from the topography of an underlying probability density rather than assuming convex or spherical shapes. In `spatial-trees`, Dual-Tree Borůvka ([mst][spatial_trees.mst.mst]) computes the exact mutual-reachability spanning tree in subquadratic time and $O(n)$ memory, while [spatial_trees.cluster][spatial_trees.cluster] encapsulates Hartigan's cluster tree, Chaudhuri–Dasgupta Robust Single Linkage, SciPy-compatible dendrogram export, and Campello et al.'s generic **FOSC** extraction framework (of which **HDBSCAN** is one specialization).
@@ -312,19 +317,6 @@ rows = [
     },
 ]
 print(
-    render_heat_table(
-        row_header="Solver",
-        columns=cols,
-        rows=rows,
-        orient="cols",
-        col_unit="ms",
-        ref_row_idx=2,
-        ref_label="sklearn.cluster.HDBSCAN",
-        unit="ms (k=6, min_cluster_size=15, 1T)",
-        footnote="8-cluster 2D Gaussian mixture + 10% uniform noise; exact MST weights verified.",
-    )
-)
-print(
     render_scaling_chart(
         "HDBSCAN & Mutual-Reachability MST Scaling (2D, k=6, 1T)",
         [f"n={v:,}" for v in ns],
@@ -341,6 +333,18 @@ print(
         plot_height=205,
     )
 )
+tbl = render_heat_table(
+    row_header="Solver",
+    columns=cols,
+    rows=rows,
+    orient="cols",
+    col_unit="ms",
+    ref_row_idx=2,
+    ref_label="sklearn.cluster.HDBSCAN",
+    unit="ms (k=6, min_cluster_size=15, 1T)",
+    footnote="8-cluster 2D Gaussian mixture + 10% uniform noise; exact MST weights verified.",
+)
+print(f'<details class="info"><summary>Data table</summary>\n{tbl}\n</details>')
 ```
 
 At $n = 8{,}000$, the full `spatial-trees` pipeline completes in **21.7 ms** (12.4 ms in Rust Dual-Tree Borůvka plus 9.3 ms in condensation/FOSC) versus **89.9 ms** in `sklearn.cluster.HDBSCAN` (**4.1×** faster), while avoiding the $O(n^2)$ memory wall that pushes dense SciPy past **2.0 s** by $n = 4{,}000$.

@@ -1,10 +1,14 @@
+---
+icon: lucide/share-2
+---
+
 # Spanning Trees (MST) Benchmarks
 
 --8<-- "docs/_includes/attribution.html"
 
 <p class="mt-page-badges">
-  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/benches/dual_tree_bench.rs" title="Rust module spatial_trees_core::dual_tree::mst"><span class="mt-badge-key">rust</span><span class="mt-badge-val">dual_tree::mst</span></a>
-  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/mst (57.0 KB gz)"><span class="mt-badge-key">wasm/mst</span><span class="mt-badge-val">57.0 KB gz</span></a>
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/benches/dual_tree_bench.rs" title="Rust module spatial_trees_core::dual_tree::mst"><span class="mt-badge-key"></span><span class="mt-badge-val">dual_tree::mst</span></a>
+--8<-- "docs/_includes/badges/wasm_mst.html"
 </p>
 
 This page benchmarks exact minimum spanning trees computed by Dual-Tree Borůvka ([mst][spatial_trees.mst.mst]) against matrix-free $O(n)$-memory [prim_mst][spatial_trees.mst.prim_mst] and `fast-hdbscan`. Every benchmark verifies identical total tree weights against an exact reference solver before recording timings, and you can expand **Data table** beneath any chart for exact runtimes and evaluated pair fractions[^env].
@@ -86,4 +90,4 @@ Tree-based MST solvers accelerate spaces with low intrinsic dimension—includin
 [^env]: Measured on Apple Silicon (macOS arm64, 18 logical cores), Python 3.12, Rust `--release`; rendered from `benchmarks/results/mst.json`.
 [^scipy_mst]: `scipy.sparse.csgraph.minimum_spanning_tree` requires materializing a dense $n \times n$ pairwise distance matrix in Python first (~1.6 s at $n = 3{,}000$), so matrix-free `prim_mst` and `fast-hdbscan` are the meaningful spatial MST baselines.
 [^jit]: `fast-hdbscan` incurs Numba LLVM compilation on first call, which is excluded by warm-up passes before timing.
-[^wspd]: When a fair [SplitTree][spatial_trees.split_tree.SplitTree] and [Wspd][spatial_trees.wspd.Wspd] are already built for geometric spanners or closest pairs, `Wspd(s=2.5).mst(method="bcp")` extracts the exact MST directly (3.21 ms vs. 1.47 ms for `mst(KdTree)` from scratch at $n = 2{,}000$ in 2D).
+[^wspd]: When a fair [SplitTree][spatial_trees.split_tree.SplitTree] and [Wspd][spatial_trees.wspd.Wspd] are already built for geometric spanners or closest pairs, `Wspd(s=2.5).mst(method="bcp")` extracts the exact MST directly without rebuilding a $k$-d tree.

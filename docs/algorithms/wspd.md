@@ -1,10 +1,14 @@
+---
+icon: lucide/unfold-horizontal
+---
+
 # Well-Separated Pair Decomposition
 
 --8<-- "docs/_includes/attribution.html"
 
 <p class="mt-page-badges">
-  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/wspd.rs" title="Rust module spatial_trees_core::wspd"><span class="mt-badge-key">rust</span><span class="mt-badge-val">wspd</span></a>
-  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/wspd (57.6 KB gz)"><span class="mt-badge-key">wasm/wspd</span><span class="mt-badge-val">57.6 KB gz</span></a>
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/wspd.rs" title="Rust module spatial_trees_core::wspd"><span class="mt-badge-key"></span><span class="mt-badge-val">wspd</span></a>
+--8<-- "docs/_includes/badges/wasm_wspd.html"
 </p>
 
 Given a finite metric space $S$ and a separation factor $s > 0$, two disjoint subsets $A, B \subseteq S$ are $s$-well-separated if they can be enclosed by balls $B(c_A, \rho)$ and $B(c_B, \rho)$ of equal radius $\rho = \max(\rho_A, \rho_B)$ separated by at least $s\rho$:

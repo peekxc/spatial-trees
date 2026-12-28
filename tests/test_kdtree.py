@@ -159,6 +159,7 @@ def test_kdtree_copy_data_false_and_all_k_sinks_and_dims() -> None:
     metrics: tuple[MetricSpec, ...] = ("euclidean", "manhattan", "chebyshev", Minkowski(3.0))
     for dim in (1, 2, 3, 4, 8, 16):
         refs = np.ascontiguousarray(rng.uniform(-5.0, 5.0, size=(80, dim)), dtype=np.float64)
+        refs.setflags(write=False)
         queries = np.ascontiguousarray(rng.uniform(-5.0, 5.0, size=(12, dim)), dtype=np.float64)
         low = np.full(dim, -2.0)
         high = np.full(dim, 2.0)
@@ -204,6 +205,7 @@ def test_kdtree_copy_data_false_and_all_k_sinks_and_dims() -> None:
     # and works seamlessly with compact("veb"), dual_knn, and mst.
     pts_ephemeral = rng.normal(size=(60, 4))
     expected_pts = pts_ephemeral.copy()
+    pts_ephemeral.setflags(write=False)
     borrowed_only = KdTree(pts_ephemeral, leaf_size=6, layout="veb", copy_data=False)
     del pts_ephemeral
     gc.collect()
@@ -252,6 +254,7 @@ def test_kdtree_radius_means_and_compact_kernel_sums() -> None:
     )
     for dim in (1, 2, 3, 6):
         refs = np.ascontiguousarray(rng.uniform(-4.0, 4.0, size=(85, dim)), dtype=np.float64)
+        refs.setflags(write=False)
         queries = np.ascontiguousarray(rng.uniform(-5.0, 5.0, size=(18, dim)), dtype=np.float64)
         weights = rng.normal(size=len(refs))
         radius = 2.0 if dim <= 2 else 5.5
@@ -291,3 +294,23 @@ def test_kdtree_radius_means_and_compact_kernel_sums() -> None:
     mi, wi = t2.radius_means([[9.0, 9.0]], radius=math.inf, kernel="cosine")
     assert np.allclose(wi, [3.0])
     assert np.allclose(mi, [pts2.mean(axis=0)])
+
+
+def test_kdtree_copy_data_false_enforces_read_only_buffers() -> None:
+    rng = np.random.default_rng(314)
+    writable = np.ascontiguousarray(rng.uniform(-2.0, 2.0, size=(40, 3)), dtype=np.float64)
+    with pytest.raises(ValueError, match="read-only"):
+        KdTree(writable, copy_data=False)
+
+    # A read-only view backed by a writable base array must also be rejected.
+    view = writable[:20]
+    view.setflags(write=False)
+    with pytest.raises(ValueError, match="read-only"):
+        KdTree(view, copy_data=False)
+
+    # Freezing the owning base array satisfies immutability for both base and view.
+    writable.setflags(write=False)
+    t_base = KdTree(writable, copy_data=False)
+    t_view = KdTree(view, copy_data=False)
+    assert t_base.copy_data is False and t_view.copy_data is False
+    assert np.array_equal(t_view.points, writable[:20])

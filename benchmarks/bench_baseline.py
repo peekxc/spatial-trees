@@ -461,7 +461,10 @@ def _build_cases(d: dict[str, Any]) -> list[CaseSpec]:
             workload="n=20k d=3 q=1000 k=10 borrow",
             n_points=20_000,
             n_queries=1_000,
-            build_fn=lambda: KdTree(d["pts_3d_20k"], leaf_size=16, copy_data=False),
+            build_fn=lambda: (
+                d["pts_3d_20k"].setflags(write=False),
+                KdTree(d["pts_3d_20k"], leaf_size=16, copy_data=False),
+            )[1],
             query_fn=lambda t: t.query_knn(d["qs_3d_1k"], k=10),
             check_fn=lambda r: _check_knn(r, 1_000, 10),
         ),

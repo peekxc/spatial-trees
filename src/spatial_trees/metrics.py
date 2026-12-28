@@ -203,3 +203,10 @@ def normalize_cover_metric(
         ensure(p is None, f"parameter p is not valid for {canonical} metric")
         return canonical, None
     return normalize_lp_metric(canonical, p=p)
+
+
+def parse_metric_name(name: str) -> tuple[str, float | None]:
+    """Parse a canonical metric identifier such as ``"minkowski(3)"`` into ``(name, p)``."""
+    if name.startswith("minkowski(") and name.endswith(")"):
+        return "minkowski", float(name[10:-1])
+    return name, None

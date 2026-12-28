@@ -66,6 +66,7 @@ pub(crate) struct SmallKnnSink {
 
 impl SmallKnnSink {
     pub(crate) fn new(k: usize) -> Self {
+        debug_assert!((1..=SMALL_K_MAX).contains(&k));
         Self {
             k,
             dists: [f64::INFINITY; SMALL_K_MAX],
@@ -75,6 +76,7 @@ impl SmallKnnSink {
 
     #[inline(always)]
     pub(crate) fn reset(&mut self, k: usize) {
+        debug_assert!((1..=SMALL_K_MAX).contains(&k));
         self.k = k;
         self.dists[..k].fill(f64::INFINITY);
         self.ids[..k].fill(NULL_NODE);

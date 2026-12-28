@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import copy
 import math
+import pickle
 
 import numpy as np
 import pytest
@@ -14,9 +16,13 @@ from spatial_trees import (
     IntervalTree,
     KdTree,
     Minkowski,
+    NNDescent,
     QuadTree,
     SegmentTree,
     SpatialBTree,
+    SplitTree,
+    Wspd,
+    cluster_tree,
 )
 
 
@@ -247,3 +253,111 @@ def test_btree_and_spatial_btree_batch_and_order_additions() -> None:
         exp = sbt.query_box(lows[qi], highs[qi])
         assert isinstance(exp, np.ndarray)
         assert np.array_equal(got, exp)
+
+
+def test_pickle_deepcopy_and_api_consistency_across_all_trees() -> None:
+    rng = np.random.default_rng(512)
+    pts2 = np.ascontiguousarray(rng.uniform(-4.0, 4.0, size=(70, 2)), dtype=np.float64)
+    q2 = np.ascontiguousarray(rng.uniform(-4.0, 4.0, size=(12, 2)), dtype=np.float64)
+    dmat = np.linalg.norm(pts2[:, None, :] - pts2[None, :, :], axis=-1)
+
+    # 1. Pickle + deepcopy round-trips for all 11 tree/index classes (incl. precomputed & sparse).
+    pts2_ro = pts2.copy()
+    pts2_ro.setflags(write=False)
+    kd_m = KdTree(pts2, metric=Minkowski(3.0), leaf_size=6, layout="veb")
+    kd_b = KdTree(pts2_ro, leaf_size=8, copy_data=False)
+    ct = CoverTree(pts2, metric="manhattan", base=1.4, layout="veb")
+    ct_pre = CoverTree.from_precomputed(dmat, base=1.4, layout="bfs")
+    qt = QuadTree(pts2, weights=np.arange(len(pts2), dtype=np.float64), leaf_size=6)
+    gt = GreedyTree(pts2, metric=Minkowski(1.5), layout="veb", approx=1.2)
+    gt_pre = GreedyTree.from_precomputed(dmat, layout="veb")
+    st = SplitTree(pts2, metric="chebyshev", layout="veb")
+    bt = BTree(rng.uniform(-5.0, 5.0, size=40), np.arange(40), order=8)
+    sbt = SpatialBTree(pts2, order=8)
+    sbt.remove([0, 3, 7])
+    seg_a = SegmentTree([1.0, 3.0, -2.0, 5.0, 4.0], op="sum")
+    seg_i = SegmentTree.from_intervals([[0.0, 2.0], [1.0, 4.0], [3.0, 5.0]])
+    iv = IntervalTree([[0.0, 2.0], [1.5, 4.0], [3.0, 6.0]], points=np.linspace(0.0, 6.0, 15))
+    wspd = Wspd(st, s=2.5)
+    nn = NNDescent(pts2, n_neighbors=8, seed=7)
+    nn_pre = NNDescent.from_precomputed(dmat, n_neighbors=8, seed=7)
+
+    for obj in (
+        kd_m,
+        kd_b,
+        ct,
+        ct_pre,
+        qt,
+        gt,
+        gt_pre,
+        st,
+        bt,
+        sbt,
+        seg_a,
+        seg_i,
+        iv,
+        wspd,
+        nn,
+        nn_pre,
+    ):
+        unp = pickle.loads(pickle.dumps(obj))
+        dup = copy.deepcopy(obj)
+        assert len(unp) == len(obj) and len(dup) == len(obj)
+
+    for tree in (kd_m, ct, qt, gt, st):
+        rt = pickle.loads(pickle.dumps(tree))
+        assert np.array_equal(rt.query_knn(q2, k=5).indices, tree.query_knn(q2, k=5).indices)
+    assert pickle.loads(pickle.dumps(ct_pre)).n_points == len(pts2)
+    assert np.array_equal(pickle.loads(pickle.dumps(bt)).entries()[0], bt.entries()[0])
+    sbt_u = pickle.loads(pickle.dumps(sbt))
+    assert np.array_equal(sbt_u.active_points()[0], sbt.active_points()[0])
+    assert pickle.loads(pickle.dumps(seg_a)).query(1, 4) == seg_a.query(1, 4)
+    assert pickle.loads(pickle.dumps(seg_i)).stab_count(1.5) == seg_i.stab_count(1.5)
+    assert np.array_equal(pickle.loads(pickle.dumps(iv)).stab(2.0), iv.stab(2.0))
+    assert pickle.loads(pickle.dumps(wspd)).n_pairs == wspd.n_pairs
+    assert np.array_equal(
+        pickle.loads(pickle.dumps(nn)).neighbor_graph().indices,
+        nn.neighbor_graph().indices,
+    )
+    assert np.array_equal(
+        pickle.loads(pickle.dumps(nn_pre)).neighbor_graph().indices,
+        nn_pre.neighbor_graph().indices,
+    )
+
+    # 2. API consistency additions: QuadTree eps, CoverTree layout, NNDescent repr/eps,
+    #    BTree.n_entries, RadiusGraph.n_rows, GreedyTree.root_radius, cluster_tree Minkowski.
+    qt_exact = qt.query_knn(q2, k=5)
+    qt_approx = qt.query_knn(q2, k=5, eps=0.25)
+    assert np.all(qt_approx.distances <= qt_exact.distances * 1.25 + 1e-11)
+    assert ct.layout == "veb" and ct.compact("bfs").layout == "bfs"
+    assert "NNDescent(" in repr(nn)
+    assert np.array_equal(
+        nn.query_knn(q2, k=4, eps=0.2).indices,
+        nn.query_knn(q2, k=4, epsilon=0.2).indices,
+    )
+    assert bt.n_entries == len(bt)
+    rg = kd_m.query_radius(q2, radius=1.5)
+    assert rg.n_rows == rg.num_rows == len(q2)
+    assert abs(gt.root_radius - float(gt.permutation.radii[1])) < 1e-12
+    assert cluster_tree(pts2, k=3, metric=Minkowski(1.5)).n_points == len(pts2)
+    assert cluster_tree(pts2, k=3, metric="l1").n_points == len(pts2)
+
+    # 3. Precomputed symmetry & zero-diagonal validation.
+    bad_diag = dmat.copy()
+    bad_diag[0, 0] = 0.25
+    bad_asym = dmat.copy()
+    bad_asym[0, 1] += 1.0
+    for bad in (bad_diag, bad_asym):
+        with pytest.raises(ValueError):
+            CoverTree.from_precomputed(bad)
+
+    # 4. Large batch (m = 300 >= PAR_THRESHOLD=256) exercises parallel Python query paths.
+    q_big = np.ascontiguousarray(rng.uniform(-4.0, 4.0, size=(300, 2)), dtype=np.float64)
+    kd_e = KdTree(pts2, leaf_size=8, layout="veb")
+    res_big = kd_e.query_knn(q_big, k=4)
+    assert res_big.indices.shape == (300, 4)
+    assert np.array_equal(res_big.indices[:10], kd_e.query_knn(q_big[:10], k=4).indices)
+    means_big, wsum_big = kd_e.radius_means(q_big, radius=2.0, kernel="epanechnikov")
+    means_head, wsum_head = kd_e.radius_means(q_big[:10], radius=2.0, kernel="epanechnikov")
+    assert np.allclose(means_big[:10], means_head, atol=1e-12)
+    assert np.allclose(wsum_big[:10], wsum_head, atol=1e-12)

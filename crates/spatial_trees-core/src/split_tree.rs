@@ -533,7 +533,7 @@ impl<M: Metric> SplitTree<M> {
             let mut max_side = 0.0_f64;
             for d in 0..self.dim {
                 if aabb.min[d] > aabb.max[d] {
-                    return Err(TreeError::InvalidParameter(format!(
+                    return Err(TreeError::InvariantViolation(format!(
                         "node {idx} has inverted AABB on dim {d}"
                     )));
                 }
@@ -544,7 +544,7 @@ impl<M: Metric> SplitTree<M> {
                 center[d] = 0.5 * (aabb.min[d] + aabb.max[d]);
             }
             if (aux.max_side[idx] - max_side).abs() > 1e-10 * (1.0 + max_side) {
-                return Err(TreeError::InvalidParameter(format!(
+                return Err(TreeError::InvariantViolation(format!(
                     "node {idx} max_side mismatch: {} vs {max_side}",
                     aux.max_side[idx]
                 )));
@@ -556,7 +556,7 @@ impl<M: Metric> SplitTree<M> {
                 let pt = self.coord_at_pos(pos);
                 for d in 0..self.dim {
                     if pt[d] < aabb.min[d] - 1e-12 || pt[d] > aabb.max[d] + 1e-12 {
-                        return Err(TreeError::InvalidParameter(format!(
+                        return Err(TreeError::InvariantViolation(format!(
                             "point outside AABB at node {idx}"
                         )));
                     }
@@ -567,7 +567,7 @@ impl<M: Metric> SplitTree<M> {
                 }
             }
             if aux.enclosing_radius[idx] + 1e-10 < max_r {
-                return Err(TreeError::InvalidParameter(format!(
+                return Err(TreeError::InvariantViolation(format!(
                     "node {idx} enclosing_radius {} < max point dist {max_r}",
                     aux.enclosing_radius[idx]
                 )));
@@ -583,14 +583,14 @@ impl<M: Metric> SplitTree<M> {
                     || l_end != r_begin
                     || r_end != aux.points_begin[idx] + node.count
                 {
-                    return Err(TreeError::InvalidParameter(format!(
+                    return Err(TreeError::InvariantViolation(format!(
                         "node {idx} child point ranges are not contiguous"
                     )));
                 }
                 let sd = node.split_dim as usize;
                 let sd_len = aabb.max[sd] - aabb.min[sd];
                 if sd_len + 1e-10 * (1.0 + max_side) < max_side {
-                    return Err(TreeError::InvalidParameter(format!(
+                    return Err(TreeError::InvariantViolation(format!(
                         "node {idx} split_dim {sd} is not longest axis"
                     )));
                 }

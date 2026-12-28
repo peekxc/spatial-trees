@@ -8,11 +8,12 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from ._core import _CoverTree
-from .metrics import MetricSpec, normalize_cover_metric
+from .metrics import MetricSpec, normalize_cover_metric, parse_metric_name
 from .types import (
     CoverTreeStructure,
     Indices,
     KnnResult,
+    LayoutName,
     Points,
     RadiusGraph,
     as_indices,
@@ -21,6 +22,7 @@ from .types import (
     as_precomputed_distances,
     knn_search,
     radius_search,
+    validate_choice,
 )
 from .utility import ensure, validate_radius
 
@@ -71,11 +73,15 @@ class CoverTree:
         metric: MetricSpec = "euclidean",
         p: float | None = None,
         base: float = 1.3,
+        layout: LayoutName = "dfs",
     ) -> None:
         pts = as_points(points, name="points")
         metric_name, order = normalize_cover_metric(metric, p=p)
         b = _validate_base(base)
+        validate_choice(layout, LayoutName, "layout")
         self._core = _CoverTree(pts, metric=metric_name, p=order, base=b)
+        if layout != "dfs":
+            self._core.compact(layout)
 
     @classmethod
     def from_precomputed(
@@ -84,6 +90,7 @@ class CoverTree:
         *,
         n_points: int | None = None,
         base: float = 1.3,
+        layout: LayoutName = "dfs",
     ) -> CoverTree:
         """Construct a cover tree over an arbitrary finite metric space.
 
@@ -95,11 +102,13 @@ class CoverTree:
             n_points: Optional vertex count required only to disambiguate ``n=0`` vs ``n=1``
                 for an empty condensed vector.
             base: Geometric scale base $b > 1$ (default ``1.3``).
+            layout: Contiguous arena layout (``"dfs"``, ``"bfs"``, or ``"veb"``).
 
         Returns:
             Constructed [CoverTree][spatial_trees.covertree.CoverTree] over the finite space.
         """
         b = _validate_base(base)
+        validate_choice(layout, LayoutName, "layout")
         arr, n = as_precomputed_distances(distances, n_points=n_points)
         inst = cls.__new__(cls)
         inst._core = (
@@ -107,6 +116,8 @@ class CoverTree:
             if n is None
             else _CoverTree.from_condensed(n, arr, base=b)
         )
+        if layout != "dfs":
+            inst._core.compact(layout)
         return inst
 
     def __len__(self) -> int:
@@ -117,8 +128,34 @@ class CoverTree:
         """Return a concise summary representation of this cover tree."""
         return (
             f"CoverTree(n_points={self.n_points}, dim={self.dim}, "
-            f"metric={self.metric!r}, base={self.base}, n_nodes={self.n_nodes})"
+            f"metric={self.metric!r}, base={self.base}, n_nodes={self.n_nodes}, "
+            f"layout={self.layout!r})"
         )
+
+    def __getstate__(self) -> tuple[str, object, int, str, float, str]:
+        condensed = self._core.condensed_distances()
+        if condensed is not None:
+            return ("precomputed", condensed, self.n_points, self.metric, self.base, self.layout)
+        return ("coords", self.points, self.n_points, self.metric, self.base, self.layout)
+
+    def __setstate__(self, state: tuple[str, object, int, str, float, str]) -> None:
+        kind, payload, n_points, metric_str, base, layout = state
+        if kind == "precomputed":
+            self._core = _CoverTree.from_condensed(
+                n_points, np.asarray(payload, dtype=np.float64), base=base
+            )
+        else:
+            metric_name, order = parse_metric_name(metric_str)
+            self._core = _CoverTree(
+                np.asarray(payload, dtype=np.float64), metric=metric_name, p=order, base=base
+            )
+        if layout != "dfs":
+            self._core.compact(layout)
+
+    @property
+    def layout(self) -> str:
+        """Return the active arena memory layout (``"dfs"``, ``"bfs"``, or ``"veb"``)."""
+        return self._core.layout
 
     @property
     def n_points(self) -> int:
@@ -242,13 +279,17 @@ class CoverTree:
         ensure(self.metric != "precomputed", "remove is not supported for precomputed cover trees")
         self._core.remove(as_indices(np.atleast_1d(indices), name="indices"))
 
-    def compact(self) -> CoverTree:
-        """Rebuild the flat contiguous dual-tree arena in $O(n)$ preorder.
+    def compact(self, layout: LayoutName = "veb") -> CoverTree:
+        """Rebuild the flat contiguous dual-tree arena in ``layout`` order.
+
+        Args:
+            layout: Target contiguous arena ordering (``"dfs"``, ``"bfs"``, or ``"veb"``).
 
         Returns:
             This cover tree instance for chaining.
         """
-        self._core.compact()
+        validate_choice(layout, LayoutName, "layout")
+        self._core.compact(layout)
         return self
 
     def verify_invariants(self) -> None:

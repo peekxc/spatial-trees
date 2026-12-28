@@ -127,6 +127,21 @@ impl PyNNDescent {
         self.inner.metric_name()
     }
 
+    fn points<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        let rows = if self.inner.dim() == 0 {
+            0
+        } else {
+            self.inner.num_points()
+        };
+        to_pyarray2(py, rows, self.inner.dim(), self.inner.coords().to_vec())
+    }
+
+    fn condensed_distances<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArray1<f64>>> {
+        self.inner
+            .condensed_distances()
+            .map(|s| PyArray1::from_slice(py, s))
+    }
+
     #[getter]
     fn stats(&self) -> StatsTuple {
         let s = self.inner.stats();

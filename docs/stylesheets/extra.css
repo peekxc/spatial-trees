@@ -238,6 +238,8 @@ p:has(> .doc-section-title) {
 .mt-badge-key {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  align-self: stretch;
   gap: 0.24rem;
   padding: 0.1rem 0.3rem;
   font-weight: 600;
@@ -737,24 +739,33 @@ p:has(> .doc-section-title) {
 }
 
 .sp-root.sp-compact .sp-workspace {
-  grid-template-columns: minmax(0, 1fr) 210px;
-}
-
-@media (max-width: 900px) {
-  .sp-root.sp-compact .sp-workspace {
-    grid-template-columns: 1fr;
-  }
+  grid-template-columns: 1fr;
 }
 
 .sp-root.sp-compact .sp-controls {
-  gap: 0.48rem;
-  padding: 0.6rem 0.7rem;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem 0.85rem;
+  padding: 0.55rem 0.75rem;
+  border-left: 0;
+  border-top: 1px solid var(--md-default-fg-color--lightest, rgba(148, 163, 184, 0.25));
+}
+
+.sp-root.sp-compact .sp-field {
+  flex: 1 1 110px;
+  min-width: 100px;
+}
+
+.sp-root.sp-compact .sp-btn-row {
+  flex: 0 1 auto;
+  align-self: flex-end;
 }
 
 .sp-root.sp-compact .sp-canvas-wrap {
   aspect-ratio: 16 / 9;
-  min-height: 330px;
-  max-height: 440px;
+  min-height: 320px;
+  max-height: 410px;
 }
 
 .sp-root.sp-compact .sp-telemetry {
@@ -1190,4 +1201,27 @@ p:has(> .doc-section-title) {
   height: auto;
   margin: 0 auto;
   user-select: none;
+}
+
+/* shortcut: Algorithms section has no index.md so attach its Lucide icon via #__nav_3_label; move to frontmatter icon if algorithms/index.md is added */
+#__nav_3_label::before {
+  content: "";
+  display: inline-block;
+  flex-shrink: 0;
+  width: 1.3em;
+  height: 1.3em;
+  opacity: 0.5;
+  background-color: currentColor;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  -webkit-mask-image: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="8" height="8" x="3" y="3" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect width="8" height="8" x="13" y="13" rx="2"/></svg>');
+  mask-image: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="8" height="8" x="3" y="3" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect width="8" height="8" x="13" y="13" rx="2"/></svg>');
+}
+
+.md-nav__item--active > #__nav_3_label::before {
+  opacity: 1;
 }

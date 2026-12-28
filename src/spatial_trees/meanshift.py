@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, cast
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -443,7 +443,7 @@ def mean_shift(
 
     if kernel in _COMPACT_MS_KERNELS:
         ensure(chol is None, f"{kernel} kernel requires a scalar positive bandwidth")
-        ck: CompactKernelName = kernel  # pyrefly: ignore[bad-assignment]
+        ck = cast(CompactKernelName, kernel)
         shifted, n_iter, hist = _run_compact_flow(
             pts,
             init,

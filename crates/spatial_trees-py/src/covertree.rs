@@ -5,7 +5,7 @@ use std::sync::Arc;
 use numpy::{PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use spatial_trees_core::{CoverMetric, CoverTree, MetricTree, PointId};
+use spatial_trees_core::{CoverMetric, CoverTree, MetricTree, PointId, TreeLayout};
 
 use crate::convert::{
     detached, impl_py_tree, node_ids_to_i64, to_py_err, to_pyarray2, widen_u32, widen_u32_slice,
@@ -120,6 +120,13 @@ impl PyCoverTree {
         to_pyarray2(py, rows, self.inner.dim(), self.inner.coords().to_vec())
     }
 
+    fn condensed_distances<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArray1<f64>>> {
+        self.inner
+            .metric()
+            .condensed_distances()
+            .map(|s| PyArray1::from_slice(py, s))
+    }
+
     fn net_at_level<'py>(&self, py: Python<'py>, level: i32) -> Bound<'py, PyArray1<i64>> {
         PyArray1::from_vec(py, widen_u32(self.inner.net_at_level(level)))
     }
@@ -158,8 +165,16 @@ impl PyCoverTree {
         detached(py, || Arc::make_mut(&mut self.inner).remove(&ids))
     }
 
-    fn compact(&mut self, py: Python<'_>) {
-        py.allow_threads(|| Arc::make_mut(&mut self.inner).compact());
+    #[getter]
+    fn layout(&self) -> &'static str {
+        self.inner.layout().as_str()
+    }
+
+    #[pyo3(signature = (layout="veb"))]
+    fn compact(&mut self, py: Python<'_>, layout: &str) -> PyResult<()> {
+        let lay = TreeLayout::from_name(layout).map_err(to_py_err)?;
+        py.allow_threads(|| Arc::make_mut(&mut self.inner).compact_layout(lay));
+        Ok(())
     }
 
     fn structure<'py>(&self, py: Python<'py>) -> PyResult<CoverStructureTuple<'py>> {

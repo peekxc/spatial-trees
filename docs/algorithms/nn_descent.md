@@ -1,10 +1,14 @@
+---
+icon: lucide/network
+---
+
 # NN-Descent
 
 --8<-- "docs/_includes/attribution.html"
 
 <p class="mt-page-badges">
-  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/nn_descent.rs" title="Rust module spatial_trees_core::nn_descent"><span class="mt-badge-key">rust</span><span class="mt-badge-val">nn_descent</span></a>
-  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/metric-trees (59.5 KB gz)"><span class="mt-badge-key">wasm/metric-trees</span><span class="mt-badge-val">59.5 KB gz</span></a>
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/nn_descent.rs" title="Rust module spatial_trees_core::nn_descent"><span class="mt-badge-key"></span><span class="mt-badge-val">nn_descent</span></a>
+--8<-- "docs/_includes/badges/wasm_metric_trees.html"
 </p>
 
 **NN-Descent**[^1] constructs an approximate $k$-nearest-neighbor graph over a finite metric space $(X, d)$ by iterating the local heuristic that *a neighbor of a neighbor is likely a neighbor*. Starting from an initial directed $k$-NN graph $G^{(0)}$, each round partitions each vertex's forward and reverse neighbors into newly added vertices $N(u)$ and previously joined vertices $O(u)$ and evaluates the local join
@@ -23,6 +27,21 @@ updating both endpoints' size-$k$ neighbor heaps until the fraction of accepted 
     $$
 
     Reverse edges are then added and out-degrees are capped at $\lceil \gamma k \rceil$ (`pruning_degree_multiplier`). Given a query $q$, `query_knn(q, k, epsilon)` routes $q$ through the RP-tree forest to seed a best-first frontier and expands candidates while their distance remains within $(1 + \varepsilon)$ of the current $k$-th best distance.
+
+```python exec="on" html="1" session="nnd-fig"
+import numpy as np
+from spatial_trees import NNDescent, to_svg
+
+rng = np.random.default_rng(7)
+pts = np.vstack(
+    [
+        rng.normal(loc=[-3.0, 0.0], scale=0.65, size=(45, 2)),
+        rng.normal(loc=[3.0, 0.5], scale=0.65, size=(45, 2)),
+        rng.normal(loc=[0.0, 4.0], scale=0.65, size=(45, 2)),
+    ]
+)
+print(to_svg(NNDescent(pts, n_neighbors=10, seed=42), width=720, height=280))
+```
 
 ## Building an approximate $k$-NN graph
 
@@ -49,14 +68,6 @@ print(
     f"recall@10={recall:.3f}, iters={index.stats.iterations}, "
     f"search_edges={index.stats.search_graph_edges}"
 )
-```
-
-The diagram below draws the converged $k$-NN graph (blue) overlaid with the RNG-diversified search graph (crimson) beside the search-graph out-degree distribution.
-
-```python exec="on" html="1" session="nnd-2d"
-from spatial_trees import to_svg  # markdown-exec: hide
-
-print(to_svg(index, width=720, height=280))
 ```
 
 ## High-dimensional search and general metrics

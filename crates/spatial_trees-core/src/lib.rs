@@ -2767,4 +2767,56 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn validation_tombstone_reuse_cover_layouts_and_quadtree_eps() {
+        // 1. Precomputed::from_square rejects asymmetric and non-zero-diagonal matrices.
+        assert!(Precomputed::from_square(2, &[0.5, 1.0, 1.0, 0.0]).is_err());
+        assert!(Precomputed::from_square(2, &[0.0, 1.0, 2.0, 0.0]).is_err());
+        assert!(Precomputed::from_square(2, &[0.0, 1.0, 1.0, 0.0]).is_ok());
+
+        // 2. SpatialBTree reuses freed slots under churn and clears storage when emptied.
+        let mut sbt =
+            SpatialBTree::build(&[[0.0, 0.0], [1.0, 1.0], [2.0, 2.0], [3.0, 3.0]], None, 8)
+                .expect("sbt");
+        assert_eq!(sbt.remove(&[1, 2]), vec![true, true]);
+        let reused = sbt.insert(&[[1.5, 1.5], [2.5, 2.5]]).expect("reinsert");
+        let mut sorted_reused = reused.clone();
+        sorted_reused.sort_unstable();
+        assert_eq!(sorted_reused, vec![1, 2]);
+        assert_eq!(sbt.len(), 4);
+        assert_eq!(sbt.remove(&[0, 1, 2, 3]), vec![true, true, true, true]);
+        assert!(sbt.is_empty());
+        assert_eq!(sbt.insert(&[[5.0, 5.0]]).expect("fresh"), vec![0]);
+
+        // 3. CoverTree::compact_layout works for Dfs/Bfs/Veb and stays dynamically mutable.
+        let mut rng = Rng(0xC0FE_BABEu64);
+        let pts = rng.uniform_matrix(80, 3);
+        let queries = rng.uniform_matrix(12, 3);
+        let mut ct = CoverTree::build(pts.view(), GeneralMetric::Euclidean, 1.3).expect("ct");
+        let exact = ct.query_knn(queries.view(), 5).expect("ct exact");
+        for layout in [TreeLayout::Veb, TreeLayout::Bfs, TreeLayout::Dfs] {
+            ct.compact_layout(layout);
+            assert_eq!(ct.layout(), layout);
+            ct.verify_invariants().expect("ct inv after layout");
+            let got = ct.query_knn(queries.view(), 5).expect("ct knn");
+            assert_eq!(got.indices, exact.indices);
+        }
+        ct.compact_layout(TreeLayout::Veb);
+        let extra = rng.uniform_matrix(4, 3);
+        let inserted = ct.insert(extra.view()).expect("insert after veb");
+        assert_eq!(inserted.len(), 4);
+        ct.verify_invariants().expect("inv after insert");
+
+        // 4. QuadTree::query_knn_approx obeys (1 + eps) guarantee and rejects invalid eps.
+        let pts2 = rng.uniform_matrix(120, 2);
+        let q2 = rng.uniform_matrix(20, 2);
+        let qt = QuadTree::build(pts2.view(), None, 8, 24).expect("qt");
+        let q_exact = qt.query_knn(q2.view(), 5).expect("qt exact");
+        let q_approx = qt.query_knn_approx(q2.view(), 5, 0.25).expect("qt approx");
+        for (a, e) in q_approx.distances.iter().zip(q_exact.distances.iter()) {
+            assert!(*a <= *e * 1.25 + 1e-11);
+        }
+        assert!(qt.query_knn_approx(q2.view(), 5, -0.1).is_err());
+    }
 }

@@ -16,9 +16,7 @@ from spatial_trees import (
     GreedyTree,
     IntervalTree,
     KdTree,
-    MstResult,
     QuadTree,
-    RadiusGraph,
     SegmentTree,
     dual_radius_graph,
     mst,
@@ -137,14 +135,10 @@ def test_register_ipython_display_detects_active_shell() -> None:
         sys.modules["IPython"] = stub_mod
 
         assert register_ipython_display() is True
-        assert KdTree in html_fmt.registered
-        assert CoverTree in html_fmt.registered
-        assert QuadTree in html_fmt.registered
-        assert SegmentTree in html_fmt.registered
-        assert IntervalTree in html_fmt.registered
-        assert BTree in html_fmt.registered
-        assert MstResult in html_fmt.registered
-        assert RadiusGraph in html_fmt.registered
+        from spatial_trees.display import _RENDERERS
+
+        for cls, _ in _RENDERERS:
+            assert cls in html_fmt.registered
         sample = KdTree([[0.0, 0.0], [1.0, 1.0]], leaf_size=1)
         rendered = html_fmt.registered[KdTree](sample)
         assert "<svg " in rendered

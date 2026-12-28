@@ -1255,6 +1255,20 @@ impl NNDescent {
         self.metric.name()
     }
 
+    /// Returns flat row-major `(n_points, dim)` coordinates (empty for precomputed metrics).
+    #[inline]
+    #[must_use]
+    pub fn coords(&self) -> &[f64] {
+        &self.coords
+    }
+
+    /// Returns condensed upper-triangle distances when constructed from a precomputed metric.
+    #[inline]
+    #[must_use]
+    pub fn condensed_distances(&self) -> Option<&[Distance]> {
+        self.metric.condensed_distances()
+    }
+
     /// Returns construction diagnostics.
     #[inline]
     #[must_use]

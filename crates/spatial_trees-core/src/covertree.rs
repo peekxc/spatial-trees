@@ -24,6 +24,7 @@ use crate::types::{
     CsrGraph, Distance, FlatMatrix, KnnResult, NULL_NODE, NodeId, PointId, TreeError,
     ensure_all_finite, ensure_eps, ensure_radius, ensure_u32_capacity, err_msg,
 };
+use crate::veb::{TreeLayout, compute_bfs_order, compute_veb_order, permute_in_place};
 
 /// Metric specification supported by [`CoverTree`].
 pub type CoverMetric = GeneralMetric;
@@ -97,6 +98,8 @@ pub struct CoverTree {
     children_arena: Vec<NodeId>,
     /// Contiguous DFS-preorder caller point IDs referenced by `CoverNode::points_begin..points_end`.
     order: Vec<PointId>,
+    /// Current arena memory layout (`Dfs`, `Bfs`, or `Veb`).
+    layout: TreeLayout,
 }
 
 impl CoverTree {
@@ -153,6 +156,7 @@ impl CoverTree {
             arena: Vec::new(),
             children_arena: Vec::new(),
             order: Vec::new(),
+            layout: TreeLayout::Dfs,
         };
         if n_points > 0 {
             tree.rebuild_bulk();
@@ -178,6 +182,7 @@ impl CoverTree {
             arena: Vec::new(),
             children_arena: Vec::new(),
             order: Vec::new(),
+            layout: TreeLayout::Dfs,
         };
         if n_points > 0 {
             tree.rebuild_bulk();
@@ -190,6 +195,13 @@ impl CoverTree {
     #[must_use]
     pub fn base(&self) -> f64 {
         self.base
+    }
+
+    /// Returns the current arena memory layout (`Dfs`, `Bfs`, or `Veb`).
+    #[inline]
+    #[must_use]
+    pub fn layout(&self) -> TreeLayout {
+        self.layout
     }
 
     /// Returns the representative center point ID of arena node `node`.
@@ -580,11 +592,66 @@ impl CoverTree {
     /// Rebuilds the flat contiguous [`MetricTree`] arena in $O(n)$ DFS preorder and releases
     /// any auxiliary dynamic-mutation heap graph.
     pub fn compact(&mut self) {
+        self.compact_layout(TreeLayout::Dfs);
+    }
+
+    /// Reorders the flat contiguous [`MetricTree`] arena into `layout` (`Dfs`, `Bfs`, or `Veb`)
+    /// in $O(n)$ time and releases any auxiliary dynamic-mutation heap graph.
+    pub fn compact_layout(&mut self, layout: TreeLayout) {
         if self.logical.is_some() {
             self.compact_from_logical();
             self.recompute_arena_max_dists();
             self.logical = None;
+            self.layout = TreeLayout::Dfs;
         }
+        let n_nodes = self.arena.len();
+        if n_nodes <= 1 || self.layout == layout {
+            self.layout = layout;
+            return;
+        }
+        let mut new_to_old = match layout {
+            TreeLayout::Dfs => {
+                let mut order = Vec::with_capacity(n_nodes);
+                let mut stack = vec![0u32];
+                while let Some(u) = stack.pop() {
+                    order.push(u);
+                    let n = self.arena[u as usize];
+                    let children =
+                        &self.children_arena[n.children_begin as usize..n.children_end as usize];
+                    for &c in children.iter().rev() {
+                        stack.push(c);
+                    }
+                }
+                order
+            }
+            TreeLayout::Bfs => compute_bfs_order(0, n_nodes, |u, out| {
+                let n = self.arena[u as usize];
+                out.extend_from_slice(
+                    &self.children_arena[n.children_begin as usize..n.children_end as usize],
+                );
+            }),
+            TreeLayout::Veb => compute_veb_order(0, n_nodes, |u, out| {
+                let n = self.arena[u as usize];
+                out.extend_from_slice(
+                    &self.children_arena[n.children_begin as usize..n.children_end as usize],
+                );
+            }),
+        };
+        let mut old_to_new = vec![NULL_NODE; n_nodes];
+        for (new_id, &old_id) in new_to_old.iter().enumerate() {
+            old_to_new[old_id as usize] = new_id as NodeId;
+        }
+        for cid in &mut self.children_arena {
+            *cid = old_to_new[*cid as usize];
+        }
+        for node in &mut self.arena {
+            if node.parent != NULL_NODE {
+                node.parent = old_to_new[node.parent as usize];
+            }
+        }
+        drop(old_to_new);
+        permute_in_place(&mut self.arena, &mut new_to_old);
+        self.layout = layout;
     }
 
     /// Verifies all four cover-tree invariants (nesting, covering, sibling separation,
@@ -986,11 +1053,6 @@ impl CoverTree {
             }
             let lid = nodes.len() as NodeId;
             arena_to_log[aid] = lid;
-            let p_lid = if u.parent == NULL_NODE {
-                NULL_NODE
-            } else {
-                arena_to_log[u.parent as usize]
-            };
             let duplicates = if u.is_leaf() {
                 self.order[u.points_begin as usize + 1..u.points_end as usize].to_vec()
             } else {
@@ -1001,13 +1063,19 @@ impl CoverTree {
             nodes.push(LogicalNode {
                 point_id: u.point_id,
                 level: u.level,
-                parent: p_lid,
+                parent: NULL_NODE,
                 children: Vec::new(),
                 duplicates,
             });
-            if p_lid != NULL_NODE {
-                nodes[p_lid as usize].children.push(lid);
+        }
+        for (aid, u) in self.arena.iter().enumerate() {
+            let lid = arena_to_log[aid];
+            if lid == NULL_NODE || u.parent == NULL_NODE {
+                continue;
             }
+            let p_lid = arena_to_log[u.parent as usize];
+            nodes[lid as usize].parent = p_lid;
+            nodes[p_lid as usize].children.push(lid);
         }
         self.logical = Some(nodes);
     }
@@ -1016,6 +1084,7 @@ impl CoverTree {
     /// flat single-allocation scratch buffers and intrusive child/duplicate lists.
     fn rebuild_bulk(&mut self) {
         self.logical = None;
+        self.layout = TreeLayout::Dfs;
         self.arena.clear();
         self.children_arena.clear();
         self.order.clear();
@@ -1578,6 +1647,7 @@ impl CoverTree {
             }
         }
         self.compact_from_flat(&graph);
+        self.layout = TreeLayout::Dfs;
     }
 
     /// Computes exact tight `max_dist` bottom-up directly on the compacted DFS-preorder arena

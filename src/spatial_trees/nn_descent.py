@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import numpy as np
 from numpy.typing import ArrayLike
 
 from ._core import NNDescent as _CoreNNDescent
-from .metrics import MetricSpec, normalize_cover_metric
+from .metrics import MetricSpec, normalize_cover_metric, parse_metric_name
 from .types import (
     KnnResult,
     NNDescentStats,
@@ -122,6 +123,7 @@ class NNDescent:
         )
         pts = as_points(points, name="points")
         canonical, order = normalize_cover_metric(metric, p=p)
+        self._cfg: _NNConfig = cfg
         self._core = _CoreNNDescent(pts, cfg, metric=canonical, p=order)
 
     @classmethod
@@ -167,6 +169,7 @@ class NNDescent:
         )
         arr, n = as_precomputed_distances(distances, n_points=n_points)
         inst = cls.__new__(cls)
+        inst._cfg = cfg
         inst._core = (
             _CoreNNDescent.from_precomputed_square(arr, cfg)
             if n is None
@@ -175,7 +178,34 @@ class NNDescent:
         return inst
 
     def __len__(self) -> int:
+        """Return the number of indexed points."""
         return self._core.n_points
+
+    def __repr__(self) -> str:
+        """Return a concise summary representation of this NN-Descent index."""
+        return (
+            f"NNDescent(n_points={self.n_points}, dim={self.dim}, "
+            f"n_neighbors={self.n_neighbors}, metric={self.metric!r})"
+        )
+
+    def __getstate__(self) -> tuple[str, object, int, str, _NNConfig]:
+        condensed = self._core.condensed_distances()
+        if condensed is not None:
+            return ("precomputed", condensed, self.n_points, self.metric, self._cfg)
+        return ("coords", self._core.points(), self.n_points, self.metric, self._cfg)
+
+    def __setstate__(self, state: tuple[str, object, int, str, _NNConfig]) -> None:
+        kind, payload, n_points, metric_str, cfg = state
+        self._cfg = cfg
+        if kind == "precomputed":
+            self._core = _CoreNNDescent.from_precomputed_condensed(
+                n_points, np.asarray(payload, dtype=np.float64), cfg
+            )
+            return
+        metric_name, order = parse_metric_name(metric_str)
+        self._core = _CoreNNDescent(
+            np.asarray(payload, dtype=np.float64), cfg, metric=metric_name, p=order
+        )
 
     @property
     def n_points(self) -> int:
@@ -224,6 +254,7 @@ class NNDescent:
         k: int = 10,
         *,
         epsilon: float = 0.1,
+        eps: float | None = None,
     ) -> KnnResult:
         """Answer approximate $k$-NN queries via greedy beam search.
 
@@ -232,11 +263,13 @@ class NNDescent:
             k: Number of nearest neighbors requested per query.
             epsilon: Non-negative beam expansion tolerance; larger values widen the search
                 frontier for higher recall.
+            eps: Optional alias for ``epsilon`` matching the exact-tree ``query_knn`` API.
 
         Returns:
             [KnnResult][spatial_trees.types.KnnResult] of shape ``(m, min(k, n))``.
         """
-        eps_f = validate_nonneg_finite(epsilon, "epsilon")
+        raw_eps = epsilon if eps is None else eps
+        eps_f = validate_nonneg_finite(raw_eps, "eps" if eps is not None else "epsilon")
         q_pts, _ = as_point_batch(queries, dim=self.dim, name="queries")
         return knn_search(self._core.query_knn, q_pts, k, self.dim, eps_f)
 

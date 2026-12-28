@@ -3,8 +3,8 @@
 --8<-- "docs/_includes/attribution.html"
 
 <p class="mt-page-badges">
-  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/greedy_tree.rs" title="Rust module spatial_trees_core::{greedy_tree,nn_descent}"><span class="mt-badge-key">rust</span><span class="mt-badge-val">greedy_tree·nn_descent</span></a>
-  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/metric-trees (70.4 KB gz)"><span class="mt-badge-key">wasm/metric-trees</span><span class="mt-badge-val">70.4 KB gz</span></a>
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/greedy_tree.rs" title="Rust module spatial_trees_core::{greedy_tree,nn_descent}"><span class="mt-badge-key"></span><span class="mt-badge-val">greedy_tree·nn_descent</span></a>
+--8<-- "docs/_includes/badges/wasm_metric_trees.html"
 </p>
 
 Downsampling a large dataset before landmark embedding, active learning, or geometric meshing fails silently under uniform random sampling whenever small rare populations sit beside a dense majority cluster. [Farthest-first traversal](https://en.wikipedia.org/wiki/Farthest-first_traversal) (the Gonzalez greedy permutation) selects each new landmark to maximize distance from the previously chosen set, guaranteeing that *every* prefix covers the entire metric space evenly—including rare outlier modes.
@@ -174,19 +174,6 @@ t_rows = [
     },
 ]
 print(
-    render_heat_table(
-        row_header="Method",
-        columns=cols,
-        rows=t_rows,
-        orient="cols",
-        col_unit="ms",
-        ref_row_idx=2,
-        ref_label="NumPy Gonzalez FPS",
-        unit="ms (k=64 landmarks, 1T, f64)",
-        footnote="Exact covering radius verified against NumPy Gonzalez within 1e-10; reproduce via `just bench-data apps`.",
-    )
-)
-print(
     render_scaling_chart(
         "Farthest-Point Coreset Scaling (k=64 Landmarks, 2D Imbalanced Cloud, 1T)",
         [f"n={v:,}" for v in ns],
@@ -202,6 +189,18 @@ print(
         plot_height=200,
     )
 )
+tbl = render_heat_table(
+    row_header="Method",
+    columns=cols,
+    rows=t_rows,
+    orient="cols",
+    col_unit="ms",
+    ref_row_idx=2,
+    ref_label="NumPy Gonzalez FPS",
+    unit="ms (k=64 landmarks, 1T, f64)",
+    footnote="Exact covering radius verified against NumPy Gonzalez within 1e-10; reproduce via `just bench-data apps`.",
+)
+print(f'<details class="info"><summary>Data table</summary>\n{tbl}\n</details>')
 ```
 
 At $n = 32{,}000$, exact `greedy_permutation` selects 64 landmarks in **3.42 ms** versus **16.75 ms** for vectorized NumPy Gonzalez (**4.9×** faster) while keeping the compiled inner loop cache-resident without allocating temporary $(n, d)$ difference arrays.

@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import importlib.metadata
 import sys
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .display import to_html, to_svg
 
 try:
     __version__ = importlib.metadata.version("spatial-trees")
@@ -39,7 +43,6 @@ from .cluster import (
     rsl,
 )
 from .covertree import CoverTree
-from .display import register_ipython_display, to_html, to_svg
 from .dual_tree import dual_kernel_sum, dual_knn, dual_radius_graph
 from .greedy_tree import GreedyTree, greedy_permutation
 from .kde import kde, nadaraya_watson, scott_cholesky, silverman_cholesky
@@ -94,7 +97,20 @@ from .wspd import (
 )
 
 if "IPython" in sys.modules:
-    register_ipython_display()
+    from .display import register_ipython_display as _register_ipython_display
+
+    _register_ipython_display()
+
+
+def __getattr__(name: str) -> object:
+    """Lazily expose isolated display helpers without importing rendering code at startup."""
+    if name in ("to_html", "to_svg"):
+        from . import display
+
+        return getattr(display, name)
+    msg = f"module {__name__!r} has no attribute {name!r}"
+    raise AttributeError(msg)
+
 
 __all__ = [
     "__version__",

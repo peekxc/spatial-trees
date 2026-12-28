@@ -128,9 +128,14 @@ class RadiusGraph:
     points: Points | None = None
 
     @property
-    def num_rows(self) -> int:
+    def n_rows(self) -> int:
         """Return the number of query rows encoded in this graph."""
         return max(0, int(self.indptr.shape[0]) - 1)
+
+    @property
+    def num_rows(self) -> int:
+        """Return the number of query rows encoded in this graph (alias of ``n_rows``)."""
+        return self.n_rows
 
     @property
     def nnz(self) -> int:

@@ -1,10 +1,15 @@
+---
+hide:
+  - toc
+---
+
 # Mean-Shift Mode Seeking & Clustering
 
 --8<-- "docs/_includes/attribution.html"
 
 <p class="mt-page-badges">
-  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/dual_tree/fmm.rs" title="Rust module spatial_trees_core::dual_tree::fmm"><span class="mt-badge-key">rust</span><span class="mt-badge-val">fmm·kdtree</span></a>
-  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/kernels (42.5 KB gz)"><span class="mt-badge-key">wasm/kernels</span><span class="mt-badge-val">42.5 KB gz</span></a>
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/dual_tree/fmm.rs" title="Rust module spatial_trees_core::dual_tree::fmm"><span class="mt-badge-key"></span><span class="mt-badge-val">fmm·kdtree</span></a>
+--8<-- "docs/_includes/badges/wasm_kernels.html"
 </p>
 
 What *is* a cluster? In parametric clustering—such as $k$-means or Gaussian mixtures—you choose the number of groups $k$ in advance and partition space into convex cells around $k$ centers. As Larry Wasserman emphasizes in his classic essay *"The Amazing Mean-Shift Algorithm"*[^1], nonparametric statistics offers a far more natural answer: treat the data as samples from an unknown probability density $p(x)$, define **clusters as the basins of attraction of the local maxima (modes) of $p$**, and let the geometry of the density decide both how many clusters exist and what shapes they take.

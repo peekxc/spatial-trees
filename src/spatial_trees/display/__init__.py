@@ -10,31 +10,30 @@ from typing import Any
 
 import numpy as np
 
-from .btree import BTree
-from .cluster import ClusterHierarchy, ClusterResult, CondensedTree, DensityClusterTree
-from .covertree import CoverTree
-from .greedy_tree import GreedyTree
-from .kdtree import KdTree
-from .nn_descent import NNDescent
-from .quadtree import QuadTree
-from .segment_tree import IntervalTree, SegmentTree
-from .split_tree import SplitTree
-from .types import (
+from ..btree import BTree
+from ..cluster import ClusterHierarchy, ClusterResult, CondensedTree, DensityClusterTree
+from ..covertree import CoverTree
+from ..greedy_tree import GreedyTree
+from ..kdtree import KdTree
+from ..nn_descent import NNDescent
+from ..quadtree import QuadTree
+from ..segment_tree import IntervalTree, SegmentTree
+from ..split_tree import SplitTree
+from ..types import (
     BTreeStructure,
     CoverTreeStructure,
     GreedyTreeStructure,
     IntervalTreeStructure,
     KdTreeStructure,
     MstResult,
-    NNDescentStructure,
     Points,
     QuadTreeStructure,
     RadiusGraph,
     SegmentTreeStructure,
     SplitTreeStructure,
 )
-from .utility import ensure
-from .wspd import Wspd
+from ..utility import ensure
+from ..wspd import Wspd
 
 type Displayable = (
     KdTree
@@ -509,24 +508,147 @@ def _draw_histogram_panel(
     _text(parts, x0 + w - pad_x, y0 + h - 7, end_lbl, "mt-sub", ' text-anchor="end"')
 
 
-def _draw_mst_2d_panel(
+def _balanced_tree_x(
+    children: Callable[[int], Sequence[int]],
+    visible: Sequence[int],
+) -> dict[int, float]:
+    """Assign normalized x in [0, 1] by centering each parent over its children."""
+    vis_set = set(visible)
+    x_pos: dict[int, float] = {}
+    counter = 0
+
+    def _assign(nid: int) -> float:
+        nonlocal counter
+        kids = [c for c in children(nid) if c in vis_set]
+        if not kids:
+            pos = float(counter)
+            counter += 1
+            x_pos[nid] = pos
+            return pos
+        child_xs = [_assign(c) for c in kids]
+        pos = 0.5 * (child_xs[0] + child_xs[-1])
+        x_pos[nid] = pos
+        return pos
+
+    _assign(0)
+    span = max(float(counter - 1), 1.0)
+    return {nid: (0.5 if counter <= 1 else val / span) for nid, val in x_pos.items()}
+
+
+def _dsu_find(parent: list[int], x: int) -> int:
+    while parent[x] != x:
+        parent[x] = parent[parent[x]]
+        x = parent[x]
+    return x
+
+
+def _boruvka_best_edges(
+    edges: np.ndarray,
+    weights: np.ndarray,
+    rounds: np.ndarray,
+    parent: list[int],
+) -> dict[int, tuple[float, int]]:
+    best: dict[int, tuple[float, int]] = {}
+    for idx in range(int(edges.shape[0])):
+        if rounds[idx] != 0:
+            continue
+        ru, rv = _dsu_find(parent, int(edges[idx, 0])), _dsu_find(parent, int(edges[idx, 1]))
+        if ru == rv:
+            continue
+        w = float(weights[idx])
+        if ru not in best or w < best[ru][0]:
+            best[ru] = (w, idx)
+        if rv not in best or w < best[rv][0]:
+            best[rv] = (w, idx)
+    return best
+
+
+def _boruvka_edge_rounds(edges: np.ndarray, weights: np.ndarray) -> tuple[np.ndarray, list[int]]:
+    """Assign each MST edge its Borůvka merge round (1-based) and track component counts."""
+    n_edges = int(edges.shape[0])
+    n_comps = n_edges + 1
+    parent = list(range(n_comps))
+    rounds = np.zeros(n_edges, dtype=np.int64)
+    comp_counts = [n_comps]
+    rnd = 0
+    while n_comps > 1:
+        best = _boruvka_best_edges(edges, weights, rounds, parent)
+        if not best:
+            break
+        rnd += 1
+        merges = 0
+        for _w, idx in best.values():
+            ru, rv = _dsu_find(parent, int(edges[idx, 0])), _dsu_find(parent, int(edges[idx, 1]))
+            if ru != rv:
+                parent[ru] = rv
+                rounds[idx] = rnd
+                merges += 1
+        if merges == 0:
+            break
+        n_comps -= merges
+        comp_counts.append(n_comps)
+    return rounds, comp_counts
+
+
+def _draw_mst_round_panel(
     parts: list[str],
     result: MstResult,
     pts: Points,
+    rounds: np.ndarray,
     rect: _Rect,
     max_points: int,
+    *,
+    only_first_round: bool,
 ) -> None:
-    _panel_bg(parts, rect)
-    xf = _Transform2D.from_points(rect, pts)
-    w_max = float(np.max(result.weights)) if result.weights.size > 0 else 1.0
-    w_scale = w_max if w_max > 0.0 else 1.0
-    for idx in range(min(result.edges.shape[0], max_points * 2)):
+    title = (
+        "Borůvka round 1 (local components)"
+        if only_first_round
+        else "Converged MST (later bridges in red)"
+    )
+    _panel_bg(parts, rect, title=title)
+    plot_rect = (rect[0], rect[1] + 18.0, rect[2], max(rect[3] - 18.0, 40.0))
+    xf = _Transform2D.from_points(plot_rect, pts, isotropic=True)
+    limit = min(result.edges.shape[0], max_points * 2)
+    for idx in range(limit):
+        r = int(rounds[idx])
+        if only_first_round and r != 1:
+            continue
         u, v = int(result.edges[idx, 0]), int(result.edges[idx, 1])
-        frac = float(result.weights[idx]) / w_scale
-        stroke = "#d63031" if frac > 0.65 else "#0984e3"
-        style = f'stroke="{stroke}" stroke-width="{1.2 + 1.4 * frac:.2f}" stroke-opacity="0.85"'
+        is_bridge = r >= 2
+        stroke = "#d63031" if is_bridge else "#0984e3"
+        sw = 2.1 if is_bridge else 1.4
+        style = f'stroke="{stroke}" stroke-width="{sw:.2f}" stroke-opacity="0.86"'
         _line(parts, *xf.at(pts, u), *xf.at(pts, v), style)
     xf.scatter(parts, pts, max_points)
+
+
+def _draw_boruvka_contraction_panel(
+    parts: list[str],
+    comp_counts: list[int],
+    rect: _Rect,
+) -> None:
+    _panel_bg(parts, rect, title="Borůvka component contraction across rounds")
+    x0, y0, w, h = rect
+    pad_x, top_y, bot_y = 32.0, y0 + 38.0, y0 + h - 26.0
+    n_steps = len(comp_counts)
+    span_x = max(w - 2.0 * pad_x, 20.0)
+    span_y = max(bot_y - top_y, 20.0)
+    max_c = max(comp_counts[0], 1)
+    pts_xy = [
+        (
+            x0 + pad_x + (0.5 if n_steps <= 1 else i / (n_steps - 1)) * span_x,
+            bot_y - (c / max_c) * span_y,
+        )
+        for i, c in enumerate(comp_counts)
+    ]
+    if len(pts_xy) >= 2:
+        poly = " ".join(f"{px:.1f},{py:.1f}" for px, py in pts_xy)
+        parts.append(f'<polyline points="{poly}" fill="none" stroke="#0984e3" stroke-width="2.0"/>')
+    for i, ((px, py), cnt) in enumerate(zip(pts_xy, comp_counts, strict=True)):
+        col = "#d63031" if i == n_steps - 1 else "#0984e3"
+        _circle(parts, px, py, 4.2, f'fill="{col}" stroke="#ffffff" stroke-width="1.2"')
+        _text(parts, px, py - 8.0, cnt, "mt-lbl", ' style="font-weight:600"')
+        _text(parts, px, y0 + h - 9.0, f"r{i}", "mt-sub", ' text-anchor="middle"')
 
 
 def _render_mst_svg(result: MstResult, opts: _SvgOpts) -> str:
@@ -540,48 +662,63 @@ def _render_mst_svg(result: MstResult, opts: _SvgOpts) -> str:
     if n_edges == 0:
         return _render_empty_svg(header, f"empty spanning tree ({sub})", opts.width)
     parts, body = _open_card(opts, header, sub)
+    rounds, comp_counts = _boruvka_edge_rounds(result.edges, result.weights)
     if result.points is not None and result.points.shape[1] == 2:
         left, right = _split_rect(body)
-        _draw_mst_2d_panel(parts, result, result.points, left, opts.max_points)
-        _draw_histogram_panel(parts, result.weights, "Edge weight distribution", right)
+        _draw_mst_round_panel(
+            parts, result, result.points, rounds, left, opts.max_points, only_first_round=True
+        )
+        _draw_mst_round_panel(
+            parts, result, result.points, rounds, right, opts.max_points, only_first_round=False
+        )
     else:
-        _draw_histogram_panel(parts, result.weights, "Edge weight distribution", body)
+        _draw_boruvka_contraction_panel(parts, comp_counts, body)
     return _close_svg(parts)
 
 
-def _draw_nn_descent_edges(
+def _draw_nn_descent_graph_panel(
     parts: list[str],
-    xf: _Transform2D,
     pts: Points,
-    struct: NNDescentStructure,
-    search_csr: RadiusGraph,
-    n_draw: int,
-) -> None:
-    k_draw = min(struct.k, 4)
-    rows = np.repeat(np.arange(n_draw), k_draw)
-    knn = np.column_stack((rows, struct.neighbor_indices[:n_draw, :k_draw].ravel()))
-    knn_style = 'stroke="#0984e3" stroke-width="0.7" opacity="0.26"'
-    _draw_point_edges(parts, xf, pts, _edges_within(knn, n_draw), knn_style)
-    search = _csr_edges(search_csr.indptr, search_csr.indices, per_row=3)
-    search_style = 'stroke="#d63031" stroke-width="0.95" opacity="0.45"'
-    _draw_point_edges(parts, xf, pts, _edges_within(search, n_draw), search_style)
-
-
-def _draw_nn_descent_2d_panel(
-    parts: list[str],
-    struct: NNDescentStructure,
-    search_csr: RadiusGraph,
+    edges: np.ndarray,
     rect: _Rect,
+    title: str,
+    edge_style: str,
     max_points: int,
 ) -> None:
-    pts = struct.points
-    if pts is None or pts.shape[0] == 0:
-        return
-    _panel_bg(parts, rect)
-    xf = _Transform2D.from_points(rect, pts, isotropic=True)
+    _panel_bg(parts, rect, title=title)
+    plot_rect = (rect[0], rect[1] + 18.0, rect[2], max(rect[3] - 18.0, 40.0))
+    xf = _Transform2D.from_points(plot_rect, pts, isotropic=True)
     n_draw = min(pts.shape[0], max_points)
-    _draw_nn_descent_edges(parts, xf, pts, struct, search_csr, n_draw)
+    _draw_point_edges(parts, xf, pts, _edges_within(edges, n_draw), edge_style)
     xf.scatter(parts, pts[:n_draw], n_draw, r=2.2)
+
+
+def _draw_nn_descent_schematic(parts: list[str], rect: _Rect) -> None:
+    """Render a minimal conceptual schematic for non-2D NN-Descent indices."""
+    left, right = _split_rect(rect)
+    _panel_bg(parts, left, title="1. Local join (neighbors of neighbors)")
+    _panel_bg(parts, right, title="2. RNG occlusion pruning")
+    lx, ly, lw, lh = left
+    u = (lx + 0.5 * lw, ly + 0.36 * lh)
+    p = (lx + 0.28 * lw, ly + 0.72 * lh)
+    q = (lx + 0.72 * lw, ly + 0.72 * lh)
+    _line(parts, *u, *p, 'stroke="#0984e3" stroke-width="1.6"')
+    _line(parts, *u, *q, 'stroke="#0984e3" stroke-width="1.6"')
+    _line(parts, *p, *q, 'stroke="#d63031" stroke-width="1.7" stroke-dasharray="4,3"')
+    for pt, lbl, col in ((u, "u", "#0f172a"), (p, "p", "#0984e3"), (q, "q", "#0984e3")):
+        _circle(parts, *pt, 10.0, f'fill="{col}" stroke="#ffffff" stroke-width="1.2"')
+        _text(parts, pt[0], pt[1] + 3.0, lbl, "mt-nlbl")
+
+    rx, ry, rw, rh = right
+    ru = (rx + 0.22 * rw, ry + 0.60 * rh)
+    rw_pt = (rx + 0.52 * rw, ry + 0.42 * rh)
+    rv = (rx + 0.80 * rw, ry + 0.62 * rh)
+    _line(parts, *ru, *rw_pt, 'stroke="#16a34a" stroke-width="1.8"')
+    _line(parts, *rw_pt, *rv, 'stroke="#94a3b8" stroke-width="1.3" stroke-dasharray="3,2"')
+    _line(parts, *ru, *rv, 'stroke="#d63031" stroke-width="1.5" stroke-dasharray="4,3"')
+    for pt, lbl, col in ((ru, "u", "#0f172a"), (rw_pt, "w", "#16a34a"), (rv, "v", "#64748b")):
+        _circle(parts, *pt, 10.0, f'fill="{col}" stroke="#ffffff" stroke-width="1.2"')
+        _text(parts, pt[0], pt[1] + 3.0, lbl, "mt-nlbl")
 
 
 def _render_nn_descent_svg(index: NNDescent, opts: _SvgOpts) -> str:
@@ -595,19 +732,35 @@ def _render_nn_descent_svg(index: NNDescent, opts: _SvgOpts) -> str:
     if struct.n_points == 0 or struct.k == 0:
         return _render_empty_svg(header, f"empty graph ({sub})", opts.width)
     parts, body = _open_card(opts, header, sub)
-    left, right = _split_rect(body)
-    if struct.points is not None and struct.points.shape[1] == 2:
-        _draw_nn_descent_2d_panel(parts, struct, index.search_graph(), left, opts.max_points)
-    else:
-        _draw_histogram_panel(
-            parts, struct.neighbor_distances.ravel(), "Neighbor distance distribution", left
+    pts = struct.points
+    if pts is not None and pts.shape[0] > 0 and pts.shape[1] == 2:
+        left, right = _split_rect(body)
+        n_draw = min(pts.shape[0], opts.max_points)
+        k_draw = min(struct.k, 5)
+        rows = np.repeat(np.arange(n_draw), k_draw)
+        knn_edges = np.column_stack((rows, struct.neighbor_indices[:n_draw, :k_draw].ravel()))
+        search_csr = index.search_graph()
+        search_edges = _csr_edges(search_csr.indptr, search_csr.indices, per_row=4)
+        _draw_nn_descent_graph_panel(
+            parts,
+            pts,
+            knn_edges,
+            left,
+            "Converged k-NN graph",
+            'stroke="#0984e3" stroke-width="0.9" opacity="0.38"',
+            opts.max_points,
         )
-    _draw_histogram_panel(
-        parts,
-        struct.search_degrees.astype(np.float64),
-        "Diversified search-graph out-degree",
-        right,
-    )
+        _draw_nn_descent_graph_panel(
+            parts,
+            pts,
+            search_edges,
+            right,
+            "RNG-diversified search graph",
+            'stroke="#d63031" stroke-width="1.15" opacity="0.58"',
+            opts.max_points,
+        )
+    else:
+        _draw_nn_descent_schematic(parts, body)
     return _close_svg(parts)
 
 
@@ -665,24 +818,17 @@ def _cover_level_coords(
     rect: _Rect,
 ) -> tuple[dict[int, tuple[float, float]], list[tuple[int, float]]]:
     x0, y0, w, h = rect
-    vis_set = set(visible)
-    order: list[int] = []
-    stack = [0]
-    while stack:
-        nid = stack.pop()
-        order.append(nid)
-        stack.extend(cid for cid in reversed(children[nid]) if cid in vis_set)
-
+    x_norm = _balanced_tree_x(children.__getitem__, visible)
     levels = sorted({int(struct.level[n]) for n in visible}, reverse=True)
     lvl_rank = {lvl: idx for idx, lvl in enumerate(levels)}
     left_margin, pad_r, pad_y = 36.0, 16.0, 22.0
     span_x, span_y = max(w - left_margin - pad_r, 1.0), max(h - 2.0 * pad_y, 1.0)
-    denom_x, denom_y = max(len(order) - 1, 1), max(len(levels) - 1, 1)
+    denom_y = max(len(levels) - 1, 1)
 
     level_ys = [(lvl, y0 + pad_y + (idx / denom_y) * span_y) for idx, lvl in enumerate(levels)]
     coords: dict[int, tuple[float, float]] = {}
-    for rank, nid in enumerate(order):
-        fx = 0.5 if len(order) == 1 else rank / denom_x
+    for nid in visible:
+        fx = x_norm[nid]
         fy = 0.0 if len(levels) == 1 else lvl_rank[int(struct.level[nid])] / denom_y
         coords[nid] = (x0 + left_margin + fx * span_x, y0 + pad_y + fy * span_y)
     return coords, level_ys
@@ -793,6 +939,45 @@ def _draw_quad_cells_panel(
     xf.scatter(parts, struct.points, opts.max_points, r=pt_r)
 
 
+def _quad_children(struct: QuadTreeStructure, nid: int) -> list[int]:
+    return [int(c) for c in struct.children[nid] if int(c) >= 0]
+
+
+def _draw_quad_hierarchy_panel(
+    parts: list[str],
+    struct: QuadTreeStructure,
+    rect: _Rect,
+    max_nodes: int,
+) -> None:
+    _panel_bg(parts, rect)
+    x0, y0, w, h = rect
+    visible, _ = _bfs_nodes(lambda n: _quad_children(struct, n), max_nodes)
+    x_norm = _balanced_tree_x(lambda n: _quad_children(struct, n), visible)
+    max_d = max((int(struct.depth[n]) for n in visible), default=0)
+    pad_x, pad_y = 18.0, 22.0
+    span_x, span_y = max(w - 2.0 * pad_x, 1.0), max(h - 2.0 * pad_y, 1.0)
+    coords = {
+        nid: (
+            x0 + pad_x + x_norm[nid] * span_x,
+            y0 + pad_y + (0.0 if max_d == 0 else int(struct.depth[nid]) / max_d) * span_y,
+        )
+        for nid in visible
+    }
+    _draw_tree_edges(parts, coords, visible, lambda n: int(struct.parent[n]))
+    radius = 9.5 if len(visible) <= 31 else 6.5
+    for nid in visible:
+        cx, cy = coords[nid]
+        is_leaf = not _quad_children(struct, nid)
+        if is_leaf:
+            _circle(parts, cx, cy, radius, 'class="mt-leaf"')
+            if radius >= 8.5:
+                _text(parts, cx, cy + 3.0, int(struct.counts[nid]), "mt-lbl")
+        else:
+            _circle(parts, cx, cy, radius, 'fill="#0984e3" stroke="#ffffff" stroke-width="1"')
+            if radius >= 8.5:
+                _text(parts, cx, cy + 3.0, int(struct.counts[nid]), "mt-nlbl")
+
+
 def _render_quadtree_svg(tree: QuadTree, opts: _SvgOpts) -> str:
     struct = tree.structure()
     header = f"QuadTree (leaf_size={tree.leaf_size}, max_depth={tree.max_depth})"
@@ -802,7 +987,7 @@ def _render_quadtree_svg(tree: QuadTree, opts: _SvgOpts) -> str:
     parts, body = _open_card(opts, header, sub)
     left, right = _split_rect(body)
     _draw_quad_cells_panel(parts, struct, left, opts)
-    _draw_histogram_panel(parts, struct.depth.astype(np.float64), "Node depth distribution", right)
+    _draw_quad_hierarchy_panel(parts, struct, right, opts.max_nodes)
     return _close_svg(parts)
 
 

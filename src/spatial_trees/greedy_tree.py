@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
 from numpy.typing import ArrayLike
 
 from ._core import _GreedyTree, py_greedy_permutation
-from .metrics import MetricSpec, normalize_cover_metric
+from .metrics import MetricSpec, normalize_cover_metric, parse_metric_name
 from .types import (
     GreedyMethodName,
     GreedyPermutation,
@@ -138,8 +139,44 @@ class GreedyTree:
         """Return a concise summary representation of this greedy tree."""
         return (
             f"GreedyTree(n_points={self.n_points}, dim={self.dim}, metric={self.metric!r}, "
-            f"n_nodes={self.n_nodes}, height={self.height})"
+            f"n_nodes={self.n_nodes}, height={self.height}, layout={self.layout!r})"
         )
+
+    def __getstate__(self) -> tuple[str, object, int, str, int, float, str]:
+        start = int(self.prefix_net(1)[0]) if self.n_points > 0 else 0
+        condensed = self._core.condensed_distances()
+        if condensed is not None:
+            return (
+                "precomputed",
+                condensed,
+                self.n_points,
+                self.metric,
+                start,
+                self.approx,
+                self.layout,
+            )
+        return ("coords", self.points, self.n_points, self.metric, start, self.approx, self.layout)
+
+    def __setstate__(self, state: tuple[str, object, int, str, int, float, str]) -> None:
+        kind, payload, n_points, metric_str, start, approx, layout = state
+        if kind == "precomputed":
+            self._core = _GreedyTree.from_condensed(
+                n_points,
+                np.asarray(payload, dtype=np.float64),
+                start=start,
+                layout=layout,
+                approx=approx,
+            )
+        else:
+            metric_name, order = parse_metric_name(metric_str)
+            self._core = _GreedyTree(
+                np.asarray(payload, dtype=np.float64),
+                metric=metric_name,
+                p=order,
+                start=start,
+                layout=layout,
+                approx=approx,
+            )
 
     @property
     def n_points(self) -> int:
@@ -184,9 +221,7 @@ class GreedyTree:
     @property
     def root_radius(self) -> float:
         """Return the exact covering radius of the root ball (``0.0`` when $n \\le 1$)."""
-        if self.n_points <= 1:
-            return 0.0
-        return float(self.permutation.radii[1])
+        return self._core.root_radius
 
     @property
     def permutation(self) -> GreedyPermutation:

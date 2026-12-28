@@ -1,10 +1,16 @@
+---
+hide:
+  - toc
+---
+
 # Kernel Density Estimation
 
 --8<-- "docs/_includes/attribution.html"
 
 <p class="mt-page-badges">
-  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/dual_tree/fmm.rs" title="Rust modules spatial_trees_core::dual_tree::{fmm,barnes_hut} and spatial_trees_core::kdtree"><span class="mt-badge-key">rust</span><span class="mt-badge-val">fmm·barnes_hut·kdtree</span></a>
-  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/kernels (44.5 KB gz) &amp; wasm/kdtree (46.6 KB gz)"><span class="mt-badge-key">wasm</span><span class="mt-badge-val">kernels·kdtree</span></a>
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/dual_tree/fmm.rs" title="Rust modules spatial_trees_core::dual_tree::{fmm,barnes_hut} and spatial_trees_core::kdtree"><span class="mt-badge-key"></span><span class="mt-badge-val">fmm·barnes_hut·kdtree</span></a>
+--8<-- "docs/_includes/badges/wasm_kernels.html"
+--8<-- "docs/_includes/badges/wasm_kdtree.html"
 </p>
 
 [Kernel density estimation](https://en.wikipedia.org/wiki/Kernel_density_estimation) (KDE)[^1][^2] reconstructs a smooth probability density $p(x)$ directly from observations $X = \{x_1, \dots, x_n\} \subset \mathbb{R}^d$ without forcing a parametric shape or suffering the discontinuities and bin-origin artifacts of a histogram. Instead of tallying points inside fixed boxes, KDE places a smooth radially symmetric kernel bump $K_h(x, x_j)$ of width $h > 0$ on every observation and averages them:
@@ -104,19 +110,6 @@ t_rows = [
     },
 ]
 print(
-    render_heat_table(
-        row_header="Solver",
-        columns=cols,
-        rows=t_rows,
-        orient="cols",
-        col_unit="ms · rel L₂",
-        ref_row_idx=3,
-        ref_label="scipy.stats.gaussian_kde",
-        unit="ms (all-points 2D KDE, 1T)",
-        footnote="Muted tag = relative L₂ error vs. exact scipy.stats.gaussian_kde.",
-    )
-)
-print(
     render_scaling_chart(
         "2D All-Points KDE — spatial-trees vs. SciPy & scikit-learn (1T)",
         [f"n={v:,}" for v in ns],
@@ -134,6 +127,18 @@ print(
         plot_height=210,
     )
 )
+tbl = render_heat_table(
+    row_header="Solver",
+    columns=cols,
+    rows=t_rows,
+    orient="cols",
+    col_unit="ms · rel L₂",
+    ref_row_idx=3,
+    ref_label="scipy.stats.gaussian_kde",
+    unit="ms (all-points 2D KDE, 1T)",
+    footnote="Muted tag = relative L₂ error vs. exact scipy.stats.gaussian_kde.",
+)
+print(f'<details class="info"><summary>Data table</summary>\n{tbl}\n</details>')
 ```
 
 At $n = 16{,}000$, `QuadTree.barnes_hut(order=2)` evaluates all 16,000 densities in **40.0 ms** (`dual_kernel_sum(order=1)` in **42.7 ms**, relative $L_2$ error $6.3 \times 10^{-3}$) versus **591.1 ms** in `scipy.stats.gaussian_kde` (**14.8× faster**) and **1.12 s** in `sklearn.neighbors.KernelDensity(rtol=1e-2)` (**27.9× faster**).

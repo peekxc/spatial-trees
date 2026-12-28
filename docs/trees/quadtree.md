@@ -1,10 +1,14 @@
+---
+icon: lucide/grid-2x2
+---
+
 # Quadtrees
 
 --8<-- "docs/_includes/attribution.html"
 
 <p class="mt-page-badges">
-  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/quadtree.rs" title="Rust module spatial_trees_core::quadtree"><span class="mt-badge-key">rust</span><span class="mt-badge-val">quadtree</span></a>
-  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/quadtree (21.8 KB gz)"><span class="mt-badge-key">wasm/quadtree</span><span class="mt-badge-val">21.8 KB gz</span></a>
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/quadtree.rs" title="Rust module spatial_trees_core::quadtree"><span class="mt-badge-key"></span><span class="mt-badge-val">quadtree</span></a>
+--8<-- "docs/_includes/badges/wasm_quadtree.html"
 </p>
 
 A [quadtree](https://en.wikipedia.org/wiki/Quadtree) recursively partitions a planar point set $X \subset \mathbb{R}^2$ into four square sub-cells (`SW`, `SE`, `NW`, `NE`) until each leaf holds at most `leaf_size` points or reaches `max_depth`. Each node $u$ stores its tight bounding box for exact spatial and dual-tree queries alongside its accumulated weight $W_u$ and weighted centroid $c_u$:
@@ -14,6 +18,16 @@ W_u = \sum_{x \in X_u} w_x, \qquad c_u = \frac{1}{W_u} \sum_{x \in X_u} w_x \, x
 $$
 
 Because every node tracks both exact geometric bounds and hierarchical moments, the same [QuadTree][spatial_trees.quadtree.QuadTree] answers exact rectangle range queries, $k$-nearest-neighbor searches, closed-disk radius graphs, dual-tree minimum spanning trees, and $O(n \log n)$ [hierarchical kernel sums](../algorithms/kernel_sums.md).
+
+```python exec="on" html="1" session="qt-fig"
+import numpy as np
+from spatial_trees import QuadTree, to_svg
+
+rng = np.random.default_rng(9)
+pts = rng.normal(scale=2.5, size=(36, 2))
+weights = rng.uniform(0.5, 2.5, size=36)
+print(to_svg(QuadTree(pts, weights=weights, leaf_size=4), width=720, height=300))
+```
 
 ## Spatial queries
 
@@ -29,14 +43,6 @@ weights = rng.uniform(0.5, 2.5, size=80)
 tree = QuadTree(pts, weights=weights, leaf_size=4)
 inside = tree.query_box([-1.5, -1.5], [1.5, 1.5])
 print(f"nodes={tree.n_nodes}, height={tree.height}, points in box={len(inside)}")
-```
-
-The figure below shows the adaptive square quadrant subdivision, points, and top-level weighted centroids beside the node depth distribution.
-
-```python exec="on" html="1" session="qt"
-from spatial_trees import to_svg  # markdown-exec: hide
-
-print(to_svg(tree, width=720, height=300))
 ```
 
 ## Hierarchical kernel sums

@@ -1,10 +1,14 @@
+---
+icon: lucide/waypoints
+---
+
 # Greedy Permutations and Greedy Trees
 
 --8<-- "docs/_includes/attribution.html"
 
 <p class="mt-page-badges">
-  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/greedy_tree.rs" title="Rust module spatial_trees_core::greedy_tree"><span class="mt-badge-key">rust</span><span class="mt-badge-val">greedy_tree</span></a>
-  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/metric-trees (59.5 KB gz)"><span class="mt-badge-key">wasm/metric-trees</span><span class="mt-badge-val">59.5 KB gz</span></a>
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/greedy_tree.rs" title="Rust module spatial_trees_core::greedy_tree"><span class="mt-badge-key"></span><span class="mt-badge-val">greedy_tree</span></a>
+--8<-- "docs/_includes/badges/wasm_metric_trees.html"
 </p>
 
 A **greedy permutation** (also called a [farthest-first traversal](https://en.wikipedia.org/wiki/Farthest-first_traversal) or Gonzalez ordering[^1]) of a finite metric space $(P, d)$ starts from a seed point $p_0 \in P$ and iteratively selects the point farthest from the prefix $P_i = \{p_0, \dots, p_{i-1}\}$ already chosen:
@@ -29,6 +33,15 @@ $$
 
 Because every left descent reuses its parent's exact distance $d(q, c(u))$ with zero extra distance evaluations, best-first search achieves theoretically optimal proximity bounds in doubling metric spaces.
 
+```python exec="on" html="1" session="gt-fig"
+import numpy as np
+from spatial_trees import GreedyTree, to_svg
+
+rng = np.random.default_rng(21)
+pts = rng.normal(size=(120, 2))
+print(to_svg(GreedyTree(pts, metric="euclidean", layout="veb"), width=720, height=280))
+```
+
 ## Greedy permutations and $r$-nets
 
 Compute an exact greedy permutation directly with [greedy_permutation][spatial_trees.greedy_tree.greedy_permutation], or build a [GreedyTree][spatial_trees.greedy_tree.GreedyTree] to extract $r$-nets and run proximity queries over any supported [metric](../algorithms/metrics.md) ($L_p$, spherical, discrete/statistical, or precomputed distance matrices).
@@ -52,14 +65,6 @@ net_r = tree.net_at_radius(1.5)
 print(
     f"nodes={tree.n_nodes}, height={tree.height}, |net_10|={len(net_10)}, |net(1.5)|={len(net_r)}"
 )
-```
-
-The figure below illustrates a fixed-$k$ greedy prefix $P_k$ (red landmarks) with its pairwise-disjoint packing spheres of radius $r_{k-1}/2$ (solid red) and covering spheres of radius $r_k$ (dashed blue) beside the monotonically decreasing insertion-radius profile $r_i$.
-
-```python exec="on" html="1" session="gt"
-from spatial_trees import to_svg  # markdown-exec: hide
-
-print(to_svg(tree, width=720, height=280))
 ```
 
 ## Permutation builders and early stopping

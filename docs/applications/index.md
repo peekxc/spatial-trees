@@ -25,7 +25,7 @@ Each guide below pairs one recurring computational-geometry or machine-learning 
 
 - **[Mean-Shift Mode Seeking](mean_shift.md)**
 
-    Follow gradient-flow integral curves to density modes and non-convex basins of attraction via `dual_kernel_sum` and `KdTree.query_radius`, featuring an interactive flow-time slider and benchmarks against `sklearn.cluster.MeanShift`.
+    Follow gradient-flow integral curves to density modes and non-convex basins of attraction via `dual_kernel_sum` and `KdTree.radius_means`, featuring an interactive flow-time slider and benchmarks against `sklearn.cluster.MeanShift`.
 
 - **[Geometric Network Spanners](geometric_spanners.md)**
 

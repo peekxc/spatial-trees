@@ -1,3 +1,7 @@
+---
+icon: lucide/database
+---
+
 # Synthetic Datasets
 
 --8<-- "docs/_includes/attribution.html"

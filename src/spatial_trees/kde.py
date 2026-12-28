@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import Literal
+from typing import Literal, cast
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -300,7 +300,7 @@ def kde(
     chol, h = _resolve_cholesky(src, bandwidth)
     if kernel in _COMPACT_KDE_KERNELS:
         ensure(chol is None, f"{kernel} kernel requires a scalar positive bandwidth")
-        ck: CompactKernelName = kernel  # pyrefly: ignore[bad-assignment]
+        ck = cast(CompactKernelName, kernel)
         raw = KdTree(src, leaf_size=16).radius_kernel_sum(tgt, radius=h, kernel=ck, weights=w_arr)
         denom = total_mass * _compact_kernel_integral(kernel, d) * (h**d) if normalize else 1.0
         return np.ascontiguousarray(raw / denom, dtype=np.float64)

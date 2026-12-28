@@ -488,7 +488,7 @@ impl LpMetric {
                 }
             }
             other => Err(TreeError::UnsupportedMetric(format!(
-                "KdTree requires an Lp metric ('euclidean', 'manhattan', 'chebyshev', 'minkowski'), got '{other}'"
+                "LpMetric requires an Lp metric ('euclidean', 'manhattan', 'chebyshev', 'minkowski'), got '{other}'"
             ))),
         }
     }
@@ -936,6 +936,16 @@ impl GeneralMetric {
             Self::Precomputed(_) => 0.0,
         }
     }
+
+    /// Returns the condensed upper-triangle distances when this metric is [`Self::Precomputed`].
+    #[inline]
+    #[must_use]
+    pub fn condensed_distances(&self) -> Option<&[Distance]> {
+        match self {
+            Self::Precomputed(p) => Some(p.condensed()),
+            _ => None,
+        }
+    }
 }
 
 impl Metric for GeneralMetric {
@@ -980,21 +990,34 @@ impl Precomputed {
 
     /// Creates a precomputed metric from a row-major square $n \times n$ symmetric distance matrix.
     pub fn from_square(n: usize, matrix: &[Distance]) -> Result<Self, TreeError> {
-        if matrix.len() != n * n {
+        let expected = n.checked_mul(n).ok_or_else(|| {
+            TreeError::InvalidParameter("square matrix size overflow".to_string())
+        })?;
+        if matrix.len() != expected {
             return Err(TreeError::InvalidParameter(format!(
-                "square distance matrix must have length {}, got {}",
-                n * n,
+                "square distance matrix must have length {expected}, got {}",
                 matrix.len()
             )));
         }
         ensure_all_finite(matrix, "precomputed distance matrix")?;
         let mut condensed = Vec::with_capacity(n.saturating_mul(n.saturating_sub(1)) / 2);
         for i in 0..n {
+            if matrix[i * n + i].abs() > 1e-12 {
+                return Err(TreeError::InvalidParameter(
+                    "precomputed distance matrix must have a zero diagonal".to_string(),
+                ));
+            }
             for j in (i + 1)..n {
                 let dij = matrix[i * n + j];
-                if dij < 0.0 {
+                let dji = matrix[j * n + i];
+                if dij < 0.0 || dji < 0.0 {
                     return Err(TreeError::InvalidParameter(
                         "precomputed distances must be non-negative".to_string(),
+                    ));
+                }
+                if (dij - dji).abs() > 1e-12 * (1.0 + dij.max(dji)) {
+                    return Err(TreeError::InvalidParameter(
+                        "precomputed distance matrix must be symmetric".to_string(),
                     ));
                 }
                 condensed.push(dij);
@@ -1015,6 +1038,13 @@ impl Precomputed {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.n == 0
+    }
+
+    /// Returns the stored condensed upper-triangle distance vector of length $\binom{n}{2}$.
+    #[inline]
+    #[must_use]
+    pub fn condensed(&self) -> &[Distance] {
+        &self.condensed
     }
 
     /// Returns $d(i, j)$ in $O(1)$ time for point indices `i, j < n`.

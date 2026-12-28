@@ -1923,7 +1923,6 @@ impl<M: Metric> MetricTree for KdTree<M> {
         if !matches!(self.metric.lp_kind(), Some(LpMetric::Euclidean)) {
             return None;
         }
-        #[allow(irrefutable_let_patterns)]
         let CoordStorage::OwnedTreeOrder(coords) = &self.coords else {
             return None;
         };
@@ -2076,13 +2075,21 @@ impl<M: Metric> MetricTree for KdTree<M> {
             };
         }
         count += match dim {
-            #[cfg(not(target_arch = "wasm32"))]
             2 => run_boruvka!(2),
-            #[cfg(not(target_arch = "wasm32"))]
             3 => run_boruvka!(3),
             _ => run_boruvka!(0),
         };
         Some(count)
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::KdNode;
+
+    #[test]
+    fn kd_node_is_48_bytes() {
+        assert_eq!(std::mem::size_of::<KdNode>(), 48);
     }
 }
 

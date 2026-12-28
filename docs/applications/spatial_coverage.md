@@ -3,9 +3,9 @@
 --8<-- "docs/_includes/attribution.html"
 
 <p class="mt-page-badges">
-  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/btree.rs" title="Rust module spatial_trees_core::{btree,segment_tree}"><span class="mt-badge-key">rust</span><span class="mt-badge-val">btree·segment_tree</span></a>
-  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/btree (31.5 KB gz)"><span class="mt-badge-key">wasm/btree</span><span class="mt-badge-val">31.5 KB gz</span></a>
-  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/segment-tree (44.4 KB gz)"><span class="mt-badge-key">wasm/segment-tree</span><span class="mt-badge-val">44.4 KB gz</span></a>
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/btree.rs" title="Rust module spatial_trees_core::{btree,segment_tree}"><span class="mt-badge-key"></span><span class="mt-badge-val">btree·segment_tree</span></a>
+--8<-- "docs/_includes/badges/wasm_btree.html"
+--8<-- "docs/_includes/badges/wasm_segment_tree.html"
 </p>
 
 Interactive map viewers, autonomous drone fleets, and 2D physics broad phases face two recurring geometric queries as objects move across a plane. First, a panning camera or radar *viewport* must retrieve only the active entities inside an axis-aligned rectangle without rebuilding a static index from scratch on every frame. Second, when each active entity projects a rectangular sensor or map-tile *footprint*, reporting the true ground area covered requires solving [Klee's measure problem](https://en.wikipedia.org/wiki/Klee%27s_measure_problem)—deduplicating arbitrary multi-way overlaps rather than summing individual box areas.
@@ -274,19 +274,6 @@ t_rows = [
     },
 ]
 print(
-    render_heat_table(
-        row_header="Index",
-        columns=cols,
-        rows=t_rows,
-        orient="cols",
-        col_unit="ms",
-        ref_row_idx=2,
-        ref_label="scipy.cKDTree rebuild",
-        unit="ms (200 moves + 200 boxes, 1T)",
-        footnote="Exact hit counts verified across all four methods on [0, 100]².",
-    )
-)
-print(
     render_scaling_chart(
         "Dynamic 2D Culling — 200 Live Moves + 200 Viewport Box Queries (1T)",
         [f"n={v:,}" for v in ns],
@@ -303,6 +290,18 @@ print(
         plot_height=200,
     )
 )
+tbl = render_heat_table(
+    row_header="Index",
+    columns=cols,
+    rows=t_rows,
+    orient="cols",
+    col_unit="ms",
+    ref_row_idx=2,
+    ref_label="scipy.cKDTree rebuild",
+    unit="ms (200 moves + 200 boxes, 1T)",
+    footnote="Exact hit counts verified across all four methods on [0, 100]².",
+)
+print(f'<details class="info"><summary>Data table</summary>\n{tbl}\n</details>')
 ```
 
 At $n = 50{,}000$, `SpatialBTree(order=32)` processes 200 live moves and 200 exact viewport queries in **1.63 ms** versus **13.5 ms** to rebuild and query `scipy.cKDTree` (**8.3×** faster) and **12.1 ms** for vectorized NumPy masking (**7.4×** faster). For Klee's sweep line over overlapping footprints, `union_area_2d` finishes 50,000 rectangles in **58.4 ms** and `union_perimeter_2d` in **124.0 ms**.

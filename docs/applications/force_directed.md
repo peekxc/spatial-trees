@@ -3,8 +3,8 @@
 --8<-- "docs/_includes/attribution.html"
 
 <p class="mt-page-badges">
-  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/dual_tree/barnes_hut.rs" title="Rust module spatial_trees_core::dual_tree::barnes_hut"><span class="mt-badge-key">rust</span><span class="mt-badge-val">barnes_hut</span></a>
-  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/kernels (36.5 KB gz)"><span class="mt-badge-key">wasm/kernels</span><span class="mt-badge-val">36.5 KB gz</span></a>
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/src/dual_tree/barnes_hut.rs" title="Rust module spatial_trees_core::dual_tree::barnes_hut"><span class="mt-badge-key"></span><span class="mt-badge-val">barnes_hut</span></a>
+--8<-- "docs/_includes/badges/wasm_kernels.html"
 </p>
 
 [Force-directed graph drawing](https://en.wikipedia.org/wiki/Force-directed_graph_drawing) embeds a graph $G = (V, E)$ in the plane by modeling vertices as mutually repelling particles and edges as elastic springs. Because every vertex repels every other vertex, naive implementations such as NetworkX's `spring_layout` evaluate all $\binom{n}{2}$ pairwise differences per iteration and scale as $O(n^2)$.
@@ -214,20 +214,6 @@ rows = [
     },
 ]
 print(
-    render_heat_table(
-        row_header="Solver",
-        columns=cols,
-        rows=rows,
-        orient="cols",
-        col_unit="ms",
-        ref_row_idx=2,
-        ref_label="networkx.spring_layout",
-        unit="ms (50 iters)",
-        precision=1,
-        footnote="Barabási–Albert graphs (m=3), single-threaded f64; reproduce via `just bench-data apps`.",
-    )
-)
-print(
     render_scaling_chart(
         "50-Iteration Fruchterman–Reingold Runtime (1T, Barabási–Albert m=3)",
         [f"n={v:,}" for v in ns],
@@ -243,12 +229,25 @@ print(
         plot_height=205,
     )
 )
+tbl = render_heat_table(
+    row_header="Solver",
+    columns=cols,
+    rows=rows,
+    orient="cols",
+    col_unit="ms",
+    ref_row_idx=2,
+    ref_label="networkx.spring_layout",
+    unit="ms (50 iters)",
+    precision=1,
+    footnote="Barabási–Albert graphs (m=3), single-threaded f64; reproduce via `just bench-data apps`.",
+)
+print(f'<details class="info"><summary>Data table</summary>\n{tbl}\n</details>')
 ```
 
 At $n = 4{,}000$, fifty iterations finish in **0.13 s** with `QuadTree.barnes_hut` versus **12.7 s** in `networkx.spring_layout(method="force")` (a **101×** single-threaded speedup). Enabling `--features parallel` accelerates larger layouts further across all CPU cores via Rayon.
 
 ??? info "Notes on NetworkX `method='auto'` and accuracy"
-    - Starting in NetworkX 3.5+, `spring_layout(..., method="auto")` switches from `method="force"` to SciPy L-BFGS energy minimization (`method="energy"`) for $n \ge 500$. That solver still evaluates an $O(n^2)$ objective per step and required `15.1 s` at $n = 4{,}000$ (`76×` slower than `order=0` Barnes–Hut).
+    - Starting in NetworkX 3.5+, `spring_layout(..., method="auto")` switches from `method="force"` to SciPy L-BFGS energy minimization (`method="energy"`) for $n \ge 500$. That solver still evaluates an $O(n^2)$ objective per step and required `15.1 s` at $n = 4{,}000$ (`120×` slower than `order=0` Barnes–Hut).
     - During layout annealing, `order=0` with $\theta \in [0.7, 1.0]$ and `leaf_size=8` is usually sufficient because small far-field force approximations do not alter qualitative graph structure. Switching to `order=2` adds second-moment terms at roughly 10% extra runtime when tighter force fidelity is desired.
     - For very large graphs, calling [dual_kernel_sum][spatial_trees.dual_tree.dual_kernel_sum] (`dual_kernel_sum(qt, kernel=InverseDistance(eps=1e-4), order=1, theta=0.8)`) evaluates the same repulsive kernel via three-pass dual-tree Taylor FMM in $O(n)$ post-build time instead of $O(n \log n)$.
 

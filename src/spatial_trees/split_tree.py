@@ -5,7 +5,7 @@ from __future__ import annotations
 from numpy.typing import ArrayLike
 
 from ._core import _SplitTree
-from .metrics import MetricSpec, normalize_lp_metric
+from .metrics import MetricSpec, normalize_lp_metric, parse_metric_name
 from .types import (
     Distances,
     Indices,
@@ -72,6 +72,16 @@ class SplitTree:
             f"metric={self.metric!r}, n_nodes={self.n_nodes}, height={self.height}, "
             f"layout={self.layout!r})"
         )
+
+    def __getstate__(self) -> tuple[Points, str, str]:
+        return (self.points, self.metric, self.layout)
+
+    def __setstate__(self, state: tuple[Points, str, str]) -> None:
+        pts, metric_str, layout = state
+        metric_name, order = parse_metric_name(metric_str)
+        self._core = _SplitTree(pts, metric=metric_name, p=order)
+        if layout != "dfs":
+            self._core.compact(layout)
 
     @property
     def n_points(self) -> int:

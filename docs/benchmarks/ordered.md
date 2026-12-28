@@ -1,11 +1,15 @@
+---
+icon: lucide/list-ordered
+---
+
 # Ordered & Interval Tree Benchmarks
 
 --8<-- "docs/_includes/attribution.html"
 
 <p class="mt-page-badges">
-  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/benches/ordered_bench.rs" title="Rust module spatial_trees_core::{segment_tree,btree}"><span class="mt-badge-key">rust</span><span class="mt-badge-val">segment_tree·btree</span></a>
-  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/segment-tree (40.3 KB gz)"><span class="mt-badge-key">wasm/segment-tree</span><span class="mt-badge-val">40.3 KB gz</span></a>
-  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/btree (28.1 KB gz)"><span class="mt-badge-key">wasm/btree</span><span class="mt-badge-val">28.1 KB gz</span></a>
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/benches/ordered_bench.rs" title="Rust module spatial_trees_core::{segment_tree,btree}"><span class="mt-badge-key"></span><span class="mt-badge-val">segment_tree·btree</span></a>
+--8<-- "docs/_includes/badges/wasm_segment_tree.html"
+--8<-- "docs/_includes/badges/wasm_btree.html"
 </p>
 
 This page benchmarks the ordered and interval indices in `spatial-trees`—[SegmentTree][spatial_trees.segment_tree.SegmentTree], [IntervalTree][spatial_trees.segment_tree.IntervalTree], [BTree][spatial_trees.btree.BTree], and dynamic [SpatialBTree][spatial_trees.btree.SpatialBTree]—from $n = 5{,}000$ to $100{,}000$. Compiled-Rust vs. Python/NumPy comparisons are separated from compiled-Rust vs. Rust crate comparisons so language overhead is never confused with algorithmic scaling, and you can expand **Data table** beneath any plot for exact timings[^env].

@@ -1,10 +1,14 @@
+---
+icon: lucide/sigma
+---
+
 # Kernel Sums (Barnes-Hut) Benchmarks
 
 --8<-- "docs/_includes/attribution.html"
 
 <p class="mt-page-badges">
-  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/benches/quadtree_bench.rs" title="Rust module spatial_trees_core::dual_tree::{barnes_hut,fmm}"><span class="mt-badge-key">rust</span><span class="mt-badge-val">barnes_hut·fmm</span></a>
-  <a class="mt-badge mt-badge-wasm" href="../playground/" title="WebAssembly wasm/kernels (36.5 KB gz)"><span class="mt-badge-key">wasm/kernels</span><span class="mt-badge-val">36.5 KB gz</span></a>
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/benches/quadtree_bench.rs" title="Rust module spatial_trees_core::dual_tree::{barnes_hut,fmm}"><span class="mt-badge-key"></span><span class="mt-badge-val">barnes_hut·fmm</span></a>
+--8<-- "docs/_includes/badges/wasm_kernels.html"
 </p>
 
 This page benchmarks planar $O(n \log n)$ kernel summation in [QuadTree.barnes_hut][spatial_trees.quadtree.QuadTree.barnes_hut] using centroid (`order=0`) and quadratic (`order=2`) Taylor summaries—see [Kernel Sums](../algorithms/kernel_sums.md#cell-summaries-and-taylor-expansion) for why the linear moment vanishes about the weighted centroid. Because Barnes-Hut is an approximate method, you can expand **Data table** beneath any chart to inspect verified relative $L_2$ errors alongside exact runtimes[^env].
