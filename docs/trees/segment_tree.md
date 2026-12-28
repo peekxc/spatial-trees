@@ -42,7 +42,7 @@ Any point $x \in I$ meets exactly one stored copy of $I$ along its root-to-leaf 
   <div class="sp-loading">Loading WebAssembly...</div>
 </div>
 
-<script type="module" src="../../javascripts/segment-tree-widget.js"></script>
+<script type="module" src="../javascripts/segment-tree-widget.js"></script>
 
 ## Intervals and measure
 

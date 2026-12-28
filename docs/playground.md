@@ -18,4 +18,4 @@ Explore `spatial-trees` directly in the browser via the compiled Rust WebAssembl
 
 <div data-spatial-playground></div>
 
-<script type="module" src="../javascripts/spatial-playground.js"></script>
+<script type="module" src="javascripts/spatial-playground.js"></script>
