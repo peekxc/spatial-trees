@@ -12,9 +12,9 @@ hide:
 
 --8<-- "docs/_includes/attribution.html"
 
-`spatial-trees` provides _data structures_ and _algorithms_ that solve many exact or approximate computational geometry problems—proximity search, metric minimum spanning trees, hierarchical kernel sums, and 1D/2D range queries—all behind a consistent API.
+`spatial-trees` provides _data structures_ and _algorithms_ that solves many computational geometry problems, such as proximity/neighborhood search, metric minimum spanning trees, hierarchical kernel sums, and 1D/2D range queries.
 
-The goal is to provide [competitive performance](benchmarks/index.md) *without* pulling hundreds of megabytes into your dependency chain[^1]. In particular, one pure-Rust core compiles to a ~1 MB NumPy-only Python wheel and tree-shakable WebAssembly modules (< 75 KB gzipped each).
+The goal is to provide [competitive performance](benchmarks/index.md) *without* pulling hundreds of megabytes into your dependency chain[^1]. In particular, the Rust core compiles to a ~1 MB NumPy-only Python wheel and splits into tree-shakable WebAssembly modules (< 75 KB gzipped each).
 
 You can try the WASM modules live in the [Playground](playground/).
 
