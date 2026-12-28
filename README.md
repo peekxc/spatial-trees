@@ -4,7 +4,7 @@
 
 [![CI](https://img.shields.io/github/actions/workflow/status/peekxc/spatial-trees/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=)](https://github.com/peekxc/spatial-trees/actions/workflows/ci.yml)
 [![Docs](https://img.shields.io/github/actions/workflow/status/peekxc/spatial-trees/docs.yml?branch=main&style=flat-square&logo=zensical&logoColor=white&label=)](https://peekxc.github.io/spatial-trees/)
-[![Version](https://img.shields.io/badge/-v0.1.2-ea580c?style=flat-square&logo=pypi&logoColor=white)](https://github.com/peekxc/spatial-trees/releases)
+[![Version](https://img.shields.io/badge/-v0.1.3-ea580c?style=flat-square&logo=pypi&logoColor=white)](https://github.com/peekxc/spatial-trees/releases)
 [![Python](https://img.shields.io/badge/-3.12--3.14-3776ab?style=flat-square&logo=python&logoColor=white)](https://github.com/peekxc/spatial-trees/blob/main/pyproject.toml)
 [![Rust](https://img.shields.io/badge/-spatial__trees--core-dea584?style=flat-square&logo=rust&logoColor=black)](https://github.com/peekxc/spatial-trees/tree/main/crates/spatial_trees-core)
 [![WASM](https://img.shields.io/badge/-%3C%2075%20KB%20gzip%20%2F%20module-654ff0?style=flat-square&logo=webassembly&logoColor=white)](https://peekxc.github.io/spatial-trees/playground/)

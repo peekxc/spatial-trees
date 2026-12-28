@@ -92,24 +92,15 @@ jobs:
           if-no-files-found: error
 
   build-macos:
-    name: Wheel macOS (${{ matrix.target }})
+    name: Wheels macOS (arm64 + x86_64)
     needs: verify
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-latest
-            target: aarch64-apple-darwin
-            native_test: true
-          - runner: macos-latest
-            target: x86_64-apple-darwin
-            native_test: false
+    runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-python@v5
         with:
@@ -118,23 +109,27 @@ jobs:
         with:
           python-version: "3.13"
       - uses: extractions/setup-just@v3
-      - name: Build ABI3 wheel with maturin
+      - name: Build ABI3 wheel (aarch64-apple-darwin)
         uses: PyO3/maturin-action@v1
         with:
-          target: ${{ matrix.target }}
+          target: aarch64-apple-darwin
           args: --release --out dist
-      - name: Smoke-test ABI3 wheel on Python 3.12, 3.13, and 3.14
-        if: matrix.native_test
+      - name: Build ABI3 wheel (x86_64-apple-darwin)
+        uses: PyO3/maturin-action@v1
+        with:
+          target: x86_64-apple-darwin
+          args: --release --out dist
+      - name: Smoke-test native arm64 ABI3 wheel on Python 3.12, 3.13, and 3.14
         shell: bash
         run: |
-          for whl in dist/*.whl; do
+          for whl in dist/*arm64*.whl; do
             just test-wheel "$whl" 3.12
             just test-wheel "$whl" 3.13
             just test-wheel "$whl" 3.14
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: wheels-macos-${{ matrix.target }}
+          name: wheels-macos
           path: dist/*.whl
           if-no-files-found: error
 
