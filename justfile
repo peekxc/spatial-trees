@@ -453,11 +453,164 @@ test-wheel artifact python="":
     PYTHONPATH="{{proj_dir}}" uv run --isolated --no-project ${py_args[@]+"${py_args[@]}"} --with "$1" --with pytest \
         pytest tests
 
-# Verify versions and git cleanliness, create annotated tag v<version>, and push to trigger GitHub Release.
-release version:
+# Bump version across all manifests, lockfiles, and badges (part: patch|minor|major|X.Y.Z; flags: --dry-run, --tag, --release).
+bump part="patch" *flags:
     #!/usr/bin/env bash
     set -euo pipefail
-    ver="${1#v}"
+    raw_part="{{part}}"
+    raw_flags="{{flags}}"
+    # Allow `just bump --dry-run` / `just bump --tag` / `just bump --release` without repeating `patch`.
+    if [[ "$raw_part" == --* ]]; then
+        raw_flags="${raw_part}${raw_flags:+ ${raw_flags}}"
+        raw_part="patch"
+    fi
+
+    dry_run=0
+    do_tag=0
+    do_release=0
+    for f in $raw_flags; do
+        case "$f" in
+            --dry-run) dry_run=1 ;;
+            --tag) do_tag=1 ;;
+            --release) do_tag=1; do_release=1 ;;
+            *) echo "Error: unknown flag '${f}' (expected --dry-run, --tag, or --release)" >&2; exit 1 ;;
+        esac
+    done
+
+    if [ "$do_tag" -eq 1 ] && [ "$dry_run" -eq 0 ] && [ -n "$(git status --porcelain)" ]; then
+        echo "Error: working tree is not clean. Commit or stash changes before using --tag or --release." >&2
+        exit 1
+    fi
+
+    just version-check
+
+    new_ver=$(python3 - "$raw_part" "$dry_run" <<'PY'
+    import json, pathlib, re, sys, tomllib
+
+    spec = sys.argv[1].strip()
+    dry_run = sys.argv[2] == "1"
+
+    cur = tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"]
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", cur)
+    if not m:
+        sys.exit(f"Error: current version {cur!r} is not X.Y.Z SemVer")
+    maj, min_, pat = map(int, m.groups())
+
+    key = spec.lower()
+    if key == "patch":
+        nxt = f"{maj}.{min_}.{pat + 1}"
+    elif key == "minor":
+        nxt = f"{maj}.{min_ + 1}.0"
+    elif key == "major":
+        nxt = f"{maj + 1}.0.0"
+    else:
+        cand = spec.removeprefix("v")
+        if not re.fullmatch(r"\d+\.\d+\.\d+", cand):
+            sys.exit(f"Error: part must be patch, minor, major, or X.Y.Z (got {spec!r})")
+        nxt = cand
+
+    if nxt == cur:
+        sys.exit(f"Error: new version {nxt} equals current version {cur}")
+
+    esc = re.escape(cur)
+    edits = [
+        ("pyproject.toml", rf'(?m)^version = "{esc}"$', f'version = "{nxt}"', 1),
+        ("Cargo.toml", rf'(?m)^version = "{esc}"$', f'version = "{nxt}"', 1),
+        ("src/spatial_trees/__init__.py", rf'__version__ = "{esc}"', f'__version__ = "{nxt}"', 1),
+        ("docs/javascripts/spatial-playground.js", rf'return "{esc}";', f'return "{nxt}";', 1),
+        ("README.md", rf'-v{esc}-', f'-v{nxt}-', 0),
+        (
+            "Cargo.lock",
+            rf'(name = "spatial_trees-(?:core|py|wasm)"\nversion = "){esc}(")',
+            rf"\g<1>{nxt}\g<2>",
+            0,
+        ),
+        (
+            "uv.lock",
+            rf'(name = "spatial-trees"\nversion = "){esc}(")',
+            rf"\g<1>{nxt}\g<2>",
+            0,
+        ),
+    ]
+
+    touched = []
+    for rel, pattern, repl, req in edits:
+        p = pathlib.Path(rel)
+        if not p.exists():
+            continue
+        src = p.read_text()
+        out, n = re.subn(pattern, repl, src)
+        if req and n < req:
+            sys.exit(f"Error: expected to update {rel}, but pattern matched {n} times")
+        if n > 0:
+            touched.append(rel)
+            if not dry_run:
+                p.write_text(out)
+
+    js_pkg = pathlib.Path("packages/spatial_trees/package.json")
+    if js_pkg.exists():
+        data = json.loads(js_pkg.read_text())
+        if data.get("version") != cur:
+            sys.exit(f"Error: {js_pkg} has version {data.get('version')!r}, expected {cur!r}")
+        data["version"] = nxt
+        touched.append(str(js_pkg))
+        if not dry_run:
+            js_pkg.write_text(json.dumps(data, indent=2) + "\n")
+
+    tag = f"v{nxt}"
+    mode = "[dry-run] " if dry_run else ""
+    print(f"{mode}Bumping version: {cur} -> {nxt} ({len(touched)} files)", file=sys.stderr)
+    for rel in touched:
+        print(f"  {rel}", file=sys.stderr)
+    print(nxt)
+    PY
+    )
+
+    tag="v${new_ver}"
+    if [ "$dry_run" -eq 1 ]; then
+        if [ "$do_release" -eq 1 ]; then
+            echo "[dry-run] Would commit 'chore: release ${tag}', push HEAD, and push tag ${tag}"
+        elif [ "$do_tag" -eq 1 ]; then
+            echo "[dry-run] Would commit 'chore: release ${tag}' and create local annotated tag ${tag}"
+        fi
+        exit 0
+    fi
+
+    if [ -f docs/assets/wasm/kdtree/spatial_trees_wasm_bg.wasm ]; then
+        python3 docs/_gen_badges.py
+    fi
+    just version-check "$new_ver"
+
+    if [ "$do_tag" -eq 1 ]; then
+        if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+            echo "Error: tag ${tag} already exists locally." >&2
+            exit 1
+        fi
+        git add -u
+        git commit -m "chore: release ${tag}"
+        if [ "$do_release" -eq 1 ]; then
+            git push
+            just release "$new_ver"
+        else
+            git tag -a "$tag" -m "Release ${tag}"
+            echo "Committed and tagged ${tag} locally. Push when ready:"
+            echo "  git push && git push origin ${tag}"
+        fi
+    else
+        echo "Updated manifests to ${new_ver}. Next steps:"
+        echo "  1. Update CHANGELOG.md if needed and review 'git diff'"
+        echo "  2. git commit -am \"chore: release ${tag}\" && just release"
+    fi
+
+# Verify versions and git cleanliness, create annotated tag v<version> (defaults to pyproject.toml), and push to trigger GitHub Release.
+release version="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    ver="{{version}}"
+    if [ -z "$ver" ]; then
+        ver=$(python3 -c 'import pathlib, tomllib; print(tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"])')
+    fi
+    ver="${ver#v}"
     tag="v${ver}"
     just version-check "$ver"
     if [ -n "$(git status --porcelain)" ]; then
