@@ -70,7 +70,7 @@ function wasmVersion() {
   for (const mod of wasmModules.values()) {
     if (typeof mod.version === "function") return mod.version();
   }
-  return "0.1.3";
+  return "0.1.4";
 }
 
 // ---------------------------------------------------------------------------

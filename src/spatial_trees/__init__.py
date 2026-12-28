@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 try:
     __version__ = importlib.metadata.version("spatial-trees")
 except importlib.metadata.PackageNotFoundError:
-    __version__ = "0.1.3"
+    __version__ = "0.1.4"
 
 from . import data
 from ._core import has_parallel

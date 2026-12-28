@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "spatial-trees"
-version = "0.1.3"
+version = "0.1.4"
 description = "Spatial, metric, and ordered indexing trees backed by a pure-Rust core."
 readme = "README.md"
 classifiers = [
