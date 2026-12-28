@@ -175,6 +175,28 @@ p:has(> .doc-section-title) {
   line-height: 1.15;
 }
 
+.mt-hero-logo {
+  display: flex;
+  justify-content: center;
+  margin: 0 0 0.2rem !important;
+}
+
+.mt-hero-logo svg {
+  width: min(360px, 90vw);
+  height: auto;
+  display: block;
+}
+
+[data-md-color-scheme="slate"] .st-logo-region { fill: #ef4444; fill-opacity: 0.16; }
+[data-md-color-scheme="slate"] .st-logo-ball   { fill: #ef4444; fill-opacity: 0.10; stroke: #f87171; stroke-opacity: 0.90; }
+[data-md-color-scheme="slate"] .st-logo-grid   { stroke: #94A3B8; stroke-opacity: 0.45; }
+[data-md-color-scheme="slate"] .st-logo-edge   { stroke: #f87171; }
+[data-md-color-scheme="slate"] .st-logo-node   { fill: #F8FAFC; stroke: #0D1117; }
+[data-md-color-scheme="slate"] .st-logo-query  { fill: #f87171; stroke: #0D1117; }
+[data-md-color-scheme="slate"] .st-logo-main   { fill: #F8FAFC; }
+[data-md-color-scheme="slate"] .st-logo-dash,
+[data-md-color-scheme="slate"] .st-logo-trees  { fill: #f87171; }
+
 .mt-hero-header h1 code {
   background: transparent;
   padding: 0;

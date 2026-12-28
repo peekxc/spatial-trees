@@ -1,18 +1,22 @@
-# `spatial-trees`
+<div align="center">
+  <img src="docs/assets/logo.svg" alt="spatial-trees" width="360">
 
-*Spatial, metric, and interval trees and algorithms for Python, Rust, and WebAssembly.*
+  <p><em>Spatial, metric, and interval trees and algorithms for Python, Rust, and WebAssembly.</em></p>
 
-[![CI](https://img.shields.io/github/actions/workflow/status/peekxc/spatial-trees/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=)](https://github.com/peekxc/spatial-trees/actions/workflows/ci.yml)
-[![Docs](https://img.shields.io/github/actions/workflow/status/peekxc/spatial-trees/docs.yml?branch=main&style=flat-square&logo=zensical&logoColor=white&label=)](https://peekxc.github.io/spatial-trees/)
-[![Version](https://img.shields.io/badge/-v0.1.3-ea580c?style=flat-square&logo=pypi&logoColor=white)](https://github.com/peekxc/spatial-trees/releases)
-[![Python](https://img.shields.io/badge/-3.12--3.14-3776ab?style=flat-square&logo=python&logoColor=white)](https://github.com/peekxc/spatial-trees/blob/main/pyproject.toml)
-[![Rust](https://img.shields.io/badge/-spatial__trees--core-dea584?style=flat-square&logo=rust&logoColor=black)](https://github.com/peekxc/spatial-trees/tree/main/crates/spatial_trees-core)
-[![WASM](https://img.shields.io/badge/-%3C%2075%20KB%20gzip%20%2F%20module-654ff0?style=flat-square&logo=webassembly&logoColor=white)](https://peekxc.github.io/spatial-trees/playground/)
-[![License](https://img.shields.io/badge/-Apache--2.0-16a34a?style=flat-square&logo=apache&logoColor=white)](https://github.com/peekxc/spatial-trees/blob/main/LICENSE)
+  <p>
+    <a href="https://github.com/peekxc/spatial-trees/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/peekxc/spatial-trees/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=" alt="CI"></a>
+    <a href="https://peekxc.github.io/spatial-trees/"><img src="https://img.shields.io/github/actions/workflow/status/peekxc/spatial-trees/docs.yml?branch=main&style=flat-square&logo=zensical&logoColor=white&label=" alt="Docs"></a>
+    <a href="https://github.com/peekxc/spatial-trees/releases"><img src="https://img.shields.io/badge/-v0.1.3-ea580c?style=flat-square&logo=pypi&logoColor=white" alt="Version"></a>
+    <a href="https://github.com/peekxc/spatial-trees/blob/main/pyproject.toml"><img src="https://img.shields.io/badge/-3.12--3.14-3776ab?style=flat-square&logo=python&logoColor=white" alt="Python"></a>
+    <a href="https://github.com/peekxc/spatial-trees/tree/main/crates/spatial_trees-core"><img src="https://img.shields.io/badge/-spatial__trees--core-dea584?style=flat-square&logo=rust&logoColor=black" alt="Rust"></a>
+    <a href="https://peekxc.github.io/spatial-trees/playground/"><img src="https://img.shields.io/badge/-%3C%2075%20KB%20gzip%20%2F%20module-654ff0?style=flat-square&logo=webassembly&logoColor=white" alt="WASM"></a>
+    <a href="https://github.com/peekxc/spatial-trees/blob/main/LICENSE"><img src="https://img.shields.io/badge/-Apache--2.0-16a34a?style=flat-square&logo=apache&logoColor=white" alt="License"></a>
+  </p>
+</div>
 
-`spatial-trees` provides structures that solve many exact or approximate computational geometry problems—proximity search, metric minimum spanning trees, hierarchical kernel sums, and 1D/2D range queries—all behind a consistent API.
+`spatial-trees` provides _data structures_ and _algorithms_ that solve many computational geometry problems, such as proximity/neighborhood search, metric minimum spanning trees, hierarchical kernel sums, and 1D/2D range queries.
 
-The goal is to provide [competitive performance](https://peekxc.github.io/spatial-trees/benchmarks/) *without* pulling hundreds of megabytes into your dependency chain (`scipy` ~40 MB, `scikit-learn` + `scipy` ~50 MB, `numba`/`llvmlite` ~45 MB, `torch` > 800 MB). One pure-Rust core compiles to a ~1 MB NumPy-only Python wheel and tree-shakable WebAssembly modules (< 75 KB gzipped each) you can try live in the **[Playground](https://peekxc.github.io/spatial-trees/playground/)**.
+The goal is to provide [competitive performance](https://peekxc.github.io/spatial-trees/benchmarks/) *without* pulling hundreds of megabytes into your dependency chain[^1]. In particular, the Rust core compiles to a ~1 MB NumPy-only Python wheel and splits into tree-shakable WebAssembly modules (< 75 KB gzipped each) that you can try live in the **[Playground](https://peekxc.github.io/spatial-trees/playground/)**.
 
 **[Documentation](https://peekxc.github.io/spatial-trees/)** · **[Trees](https://peekxc.github.io/spatial-trees/trees/)** · **[Benchmarks](https://peekxc.github.io/spatial-trees/benchmarks/)** · **[Playground](https://peekxc.github.io/spatial-trees/playground/)**
 
@@ -70,3 +74,6 @@ just check              # Rust + Python formatting, lints, types, DAG, and tests
 just docs               # build Zensical documentation site
 just bump [patch|minor|major] [--dry-run|--tag|--release]
 ```
+
+
+[^1]: For comparison, `scipy` (~40 MB), `scikit-learn` + `scipy` (~50 MB), `numba`/`llvmlite` (~45 MB, used by `pynndescent` and `fast-hdbscan`), and [PyTorch](https://pypi.org/project/torch/#files) (> 800 MB) each dwarf a standalone ~1 MB compiled wheel.

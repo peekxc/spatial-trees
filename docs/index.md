@@ -5,7 +5,9 @@ hide:
 ---
 
 <div class="mt-hero-header">
-  <h1><code>spatial-trees</code></h1>
+  <h1 class="mt-hero-logo">
+--8<-- "docs/assets/logo.svg"
+  </h1>
   <p class="mt-hero-tagline"><em>Spatial, metric, and interval trees and algorithms for Python, Rust, and WebAssembly.</em></p>
 --8<-- "docs/_includes/badges/hero.html"
 </div>

@@ -73,6 +73,8 @@ nav = [
 [project.theme]
 variant = "modern"
 language = "en"
+logo = "assets/icon.svg"
+favicon = "assets/icon.svg"
 features = [
     "content.action.edit",
     "content.action.view",
