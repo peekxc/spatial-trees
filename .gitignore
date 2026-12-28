@@ -20,3 +20,4 @@ site/
 node_modules/
 docs/assets/wasm/
 docs/_includes/badges/
+.vscode
