@@ -1,5 +1,5 @@
 ---
-icon: lucide/git-fork
+icon: lucide/tree-pine
 hide:
   - toc
 ---

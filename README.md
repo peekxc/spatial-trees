@@ -30,11 +30,14 @@ The goal is to provide [competitive performance](https://peekxc.github.io/spatia
 
 ## Installation
 
-Requires a Rust toolchain and Python 3.12+:
+Install prebuilt wheels from [PyPI](https://pypi.org/project/spatial-trees/) (Python 3.12+, NumPy only):
 
 ```sh
-pip install .                                                      # single-threaded (NumPy only)
-pip install . --config-settings=build-args="--features=parallel"   # optional Rayon parallelism
+# Prebuilt wheel (single-threaded, NumPy only)
+pip install spatial-trees
+
+# Optional Rayon parallelism (builds from source; requires a Rust toolchain)
+pip install spatial-trees --no-binary=spatial-trees --config-settings=build-args="--features=parallel"
 ```
 
 In Rust, depend on `spatial_trees-core` directly (`wasm32-unknown-unknown`-clean; add `features = ["parallel"]` for Rayon).

@@ -14,9 +14,10 @@ hide:
 
 --8<-- "docs/_includes/attribution.html"
 
-`spatial-trees` provides _data structures_ and _algorithms_ that solves many computational geometry problems, such as proximity/neighborhood search, metric minimum spanning trees, hierarchical kernel sums, and 1D/2D range queries.
+`spatial-trees` provides _tree-based data structures_ and _algorithms_ for common computational geometry problems on data of low intrinsic dimension, including proximity search, metric minimum spanning trees, hierarchical kernel sums, and range queries.
 
-The goal is to provide [competitive performance](benchmarks/index.md) *without* pulling hundreds of megabytes into your dependency chain[^1]. In particular, the Rust core compiles to a ~1 MB NumPy-only Python wheel and splits into tree-shakable WebAssembly modules (< 75 KB gzipped each).
+You shouldn't need to install half the scientific Python ecosystem[^1] to query a nearest-neighbor or build a spanning tree.
+Backed by a cache-friendly Rust core, `spatial-trees` provides [competitive performance](benchmarks/index.md) *without* a JIT compiler or hundreds of megabytes of dependencies[^2]. It ships as a standalone Rust crate, a ~1 MB NumPy-only Python wheel, and independent WebAssembly modules.
 
 You can try the WASM modules live in the [Playground](playground/).
 
@@ -43,25 +44,25 @@ You can try the WASM modules live in the [Playground](playground/).
 
 ## Quickstart
 
-Install from source (requires a Rust toolchain and `pip` or `uv`):
+Install prebuilt wheels from [PyPI](https://pypi.org/project/spatial-trees/) (Python 3.12+, NumPy only):
 
 === "pip"
 
     ```bash
-    pip install .
+    pip install spatial-trees
     ```
 
 === "uv"
 
     ```bash
-    uv pip install .
+    uv pip install spatial-trees
     ```
 
 === "Parallel (Rayon)"
 
     ```bash
-    # Enable multi-threaded tree builds, batch queries, dual-tree traversals, and kernel sums
-    pip install . --config-settings=build-args="--features=parallel"
+    # Build from source with Rayon multi-threading (requires a Rust toolchain)
+    pip install spatial-trees --no-binary=spatial-trees --config-settings=build-args="--features=parallel"
 
     # Or for local editable development
     just develop --features parallel
@@ -186,4 +187,5 @@ Build an index and query NumPy arrays directly in Rust with the GIL released:
 
 Compare every index side by side on the [Trees overview](trees/), inspect latency and `memray` footprints in [Benchmarks](benchmarks/), or experiment live in the browser [Playground](playground/).
 
-[^1]: For comparison, `scipy` (~40 MB), `scikit-learn` + `scipy` (~50 MB), `numba`/`llvmlite` (~45 MB, used by `pynndescent` and `fast-hdbscan`), and [PyTorch](https://pypi.org/project/torch/#files) (> 800 MB) each dwarf a standalone ~1 MB compiled wheel.
+[^1]: Covering these operations in Python typically spans several packages and their transitive stacks: `scipy` for $k$-d trees, `scikit-learn` (`scipy`, `joblib`, `threadpoolctl`) for ball trees, and `pynndescent` or `fast-hdbscan` (`numba`, `llvmlite`, `scikit-learn`, `scipy`) for metric neighbor graphs and dual-tree MSTs, and so on.
+[^2]: For comparison, `scipy` (~40 MB), `scikit-learn` + `scipy` (~50 MB), `numba`/`llvmlite` (~45 MB), and [PyTorch](https://pypi.org/project/torch/#files) (> 800 MB) each dwarf a ~1 MB compiled wheel.
