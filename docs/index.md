@@ -12,11 +12,11 @@ hide:
 
 --8<-- "docs/_includes/attribution.html"
 
-`spatial-trees` provides spatial, metric, and interval trees for common problems (both exact and approximate) in computational geometry—proximity search, metric minimum spanning trees, hierarchical kernel sums, and range or interval queries. 
+`spatial-trees` provides structures that solve many exact or approximate computational geometry problems—proximity search, metric minimum spanning trees, hierarchical kernel sums, and 1D/2D range queries—all behind a consistent API.
 
-The goal of `spatial-trees` is to provide [competitive performance](benchmarks/index.md) across a unified geometric API *without* inflating your dependency chain by hundreds of megabytes[^1]. In particular, a single pure-Rust core compiles to a ~1 MB Python wheel whose only runtime dependency is NumPy, and cross-compiles to tree-shakable WebAssembly submodules which are all ~26–72 KB gzipped each (or ~215 KB combined). 
+The goal is to provide [competitive performance](benchmarks/index.md) *without* pulling hundreds of megabytes into your dependency chain[^1]. In particular, one pure-Rust core compiles to a ~1 MB NumPy-only Python wheel and tree-shakable WebAssembly modules (< 75 KB gzipped each).
 
-You can try them live in the [Playground](playground/).
+You can try the WASM modules live in the [Playground](playground/).
 
 
 === "Trees"
@@ -78,7 +78,7 @@ Install from source (requires a Rust toolchain and `pip` or `uv`):
 
 Build an index and query NumPy arrays directly in Rust with the GIL released:
 
-=== "k-d Tree"
+=== "Proximity"
 
     ```python exec="on" source="material-block" session="home-kd"
     import numpy as np
@@ -87,47 +87,99 @@ Build an index and query NumPy arrays directly in Rust with the GIL released:
     rng = np.random.default_rng(0)
     pts = rng.uniform(-1.0, 1.0, size=(200, 2))
     tree = KdTree(pts)
-    res = tree.query_knn([[0.0, 0.0]], k=4)
-    print("nearest indices:", res.indices[0])
-    print("nearest distances:", np.round(res.distances[0], 4))
+    knn = tree.query_knn([[0.0, 0.0]], k=4)
+    rad = tree.query_radius([[0.0, 0.0]], radius=0.35)
+    box = tree.query_box([-0.25, -0.25], [0.25, 0.25])
+    print("k-NN ids:", knn.indices[0].tolist())
+    print("k-NN dists:", np.round(knn.distances[0], 3).tolist())
+    print(f"radius hits={len(rad.row(0)[0])}, box hits={len(box)}")
     ```
 
-=== "Cover Tree (Geodesic)"
+=== "Metrics"
 
     ```python exec="on" source="material-block" session="home-ct"
     import numpy as np
-    from spatial_trees import CoverTree
+    from spatial_trees import CoverTree, GreedyTree
 
     cities = np.radians([[42.36, -71.06], [40.71, -74.01], [51.51, -0.13], [35.68, 139.65]])
     ct = CoverTree(cities, metric="haversine")
     res = ct.query_knn(cities[[0]], k=2)
-    print("nearest indices:", res.indices[0])
-    print("distances (km):", np.round(res.distances[0] * 6371.0, 1))
+    print("haversine (km):", np.round(res.distances[0] * 6371.0, 1))
+
+    gt = GreedyTree(cities, metric="haversine")
+    print("r-net (0.5 rad):", gt.net_at_radius(0.5).tolist())
     ```
 
-=== "Metric MST"
+=== "MST"
 
     ```python exec="on" source="material-block" session="home-mst"
     import numpy as np
-    from spatial_trees import mst
+    from spatial_trees import MutualReachability, mst
 
     rng = np.random.default_rng(4)
     pts = rng.normal(size=(500, 2))
-    res = mst(pts)
-    print(f"edges={len(res.edges)}, total_weight={res.total_weight:.3f}, rounds={res.stats.rounds}")
+    emst = mst(pts)
+    mr = mst(pts, metric=MutualReachability(k=5))
+    print(f"Euclidean MST: weight={emst.total_weight:.3f}, rounds={emst.stats.rounds}")
+    print(f"Mutual-reach MST: weight={mr.total_weight:.3f}, rounds={mr.stats.rounds}")
     ```
 
-=== "Segment & Interval Trees"
+=== "WSPD"
 
-    ```python exec="on" source="material-block" session="home-seg"
-    from spatial_trees import IntervalTree, SegmentTree
+    ```python exec="on" source="material-block" session="home-wspd"
+    import numpy as np
+    from spatial_trees import SplitTree, Wspd, closest_pair, t_spanner
+
+    rng = np.random.default_rng(7)
+    pts = rng.uniform(-5.0, 5.0, size=(120, 2))
+    st = SplitTree(pts)
+    w = Wspd(st, s=2.5)
+    cp = closest_pair(w)
+    sp = t_spanner(st, t=2.0)
+    print(f"WSPD pairs={w.n_pairs}, closest_pair={cp}, 2-spanner edges={len(sp.edges)}")
+    ```
+
+=== "Kernel Sums"
+
+    ```python exec="on" source="material-block" session="home-ker"
+    import numpy as np
+    from spatial_trees import Gaussian, InverseSquare, QuadTree, dual_kernel_sum
+
+    rng = np.random.default_rng(2)
+    pts = rng.uniform(-4.0, 4.0, size=(200, 2))
+    qt = QuadTree(pts, leaf_size=4)
+    bh = qt.barnes_hut(kernel=InverseSquare(0.25), order=2, theta=0.5)
+    fmm = dual_kernel_sum(qt, kernel=Gaussian(1.5), order=1, theta=0.5)
+    print(f"Barnes-Hut shape={bh.values.shape}, far_evals={bh.far_field_evals}")
+    print(f"Taylor FMM shape={fmm.values.shape}, m2l={fmm.m2l_evals}")
+    ```
+
+=== "NN-Descent"
+
+    ```python exec="on" source="material-block" session="home-nnd"
+    import numpy as np
+    from spatial_trees import NNDescent
+
+    rng = np.random.default_rng(11)
+    pts = rng.normal(size=(400, 32))
+    queries = rng.normal(size=(8, 32))
+    idx = NNDescent(pts, n_neighbors=12, metric="cosine", seed=7)
+    res = idx.query_knn(queries, k=5, epsilon=0.15)
+    print(f"32D cosine shape={res.indices.shape}, iters={idx.stats.iterations}")
+    ```
+
+=== "Ordered"
+
+    ```python exec="on" source="material-block" session="home-ord"
+    from spatial_trees import IntervalTree, SegmentTree, SpatialBTree
 
     st = SegmentTree([3.0, 1.0, 4.0, 1.0, 5.0, 9.0])
     st.range_add(1, 4, 2.0)
-    print("range sum [1, 5):", st.query(1, 5))
-
     it = IntervalTree([(0.0, 3.0), (2.0, 5.0), (4.0, 7.0)])
-    print("intervals containing 2.5:", it.stab(2.5).tolist())
+    sbt = SpatialBTree([[1.0, 2.0], [5.0, 5.0]], bounds=(0.0, 0.0, 10.0, 10.0))
+    sbt.insert([4.2, 5.1])
+    print("sum[1, 5):", st.query(1, 5), "stab(2.5):", it.stab(2.5).tolist())
+    print("box hits:", sbt.query_box([3.0, 3.0], [6.0, 6.0]).tolist())
     ```
 
 Compare every index side by side on the [Trees overview](trees/), inspect latency and `memray` footprints in [Benchmarks](benchmarks/), or experiment live in the browser [Playground](playground/).
