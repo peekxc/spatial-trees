@@ -61,6 +61,7 @@ jobs:
   python-test:
     name: Test (${{ matrix.os }}, Python ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     env:
       UV_PYTHON: ${{ matrix.python-version }}
     strategy:
@@ -83,7 +84,10 @@ jobs:
             python-version: "3.13"
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      # shortcut: pin Windows MSVC to Rust 1.100.0 due to rustc 1.101.0 ICE on numpy 0.25.0; revert to stable once fixed
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.os == 'windows-latest' && '1.100.0' || 'stable' }}
       - uses: Swatinem/rust-cache@v2
       - uses: astral-sh/setup-uv@v6
         with:

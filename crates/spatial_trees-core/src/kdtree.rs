@@ -2083,16 +2083,6 @@ impl<M: Metric> MetricTree for KdTree<M> {
     }
 }
 
-#[cfg(test)]
-mod size_tests {
-    use super::KdNode;
-
-    #[test]
-    fn kd_node_is_48_bytes() {
-        assert_eq!(std::mem::size_of::<KdNode>(), 48);
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Zero-overhead coordinate accessors & k-NN candidate sinks
 // ---------------------------------------------------------------------------
@@ -3010,4 +3000,14 @@ fn max_spread_axis(tight_min: &[f64], tight_max: &[f64]) -> (usize, f64) {
         }
     }
     (best_dim, best_spread)
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::KdNode;
+
+    #[test]
+    fn kd_node_is_48_bytes() {
+        assert_eq!(std::mem::size_of::<KdNode>(), 48);
+    }
 }

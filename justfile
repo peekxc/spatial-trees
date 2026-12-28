@@ -727,3 +727,44 @@ publish-pypi-local version target="pypi":
         testpypi) uv publish --publish-url https://test.pypi.org/legacy/ --check-url https://test.pypi.org/simple/ "$stage"/*.whl "$stage"/*.tar.gz ;;
         *) echo "Error: target must be 'pypi' or 'testpypi' (got '${target}')" >&2; exit 1 ;;
     esac
+
+## GitHub Actions / CI inspection recipes
+
+# List recent GitHub Actions workflow runs (optional workflow filter, e.g. ci.yml, docs.yml, release.yml).
+ci-status workflow="" limit="10":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    args=(--limit "{{limit}}")
+    if [ -n "{{workflow}}" ]; then args+=(--workflow "{{workflow}}"); fi
+    gh run list "${args[@]}"
+
+# Pull failed step logs for a run ID, or automatically for the latest failed run (optional workflow filter).
+ci-logs workflow="" run_id="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    id="{{run_id}}"
+    if [ -z "$id" ]; then
+        args=(--status failure --limit 1 --json databaseId --jq '.[0].databaseId')
+        if [ -n "{{workflow}}" ]; then args+=(--workflow "{{workflow}}"); fi
+        id=$(gh run list "${args[@]}")
+    fi
+    if [ -z "$id" ] || [ "$id" = "null" ]; then
+        echo "No failed workflow runs found." >&2
+        exit 1
+    fi
+    echo "=== Run ${id} job summary ==="
+    gh run view "$id" --json workflowName,headBranch,displayTitle,jobs \
+        --jq '"\(.workflowName) [\(.headBranch)] \(.displayTitle)", (.jobs[] | "  [\(.conclusion // .status)] \(.name)")'
+    echo ""
+    echo "=== Failed step logs (run ${id}) ==="
+    gh run view "$id" --log-failed
+
+# Watch the latest (or specified) workflow run and print failed step logs automatically on failure.
+ci-watch run_id="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    id="{{run_id}}"
+    if [ -z "$id" ]; then
+        id=$(gh run list --limit 1 --json databaseId --jq '.[0].databaseId')
+    fi
+    gh run watch "$id" --exit-status || gh run view "$id" --log-failed
