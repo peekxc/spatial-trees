@@ -1,0 +1,191 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: extractions/setup-just@v3
+      - name: Run Rust formatting, Clippy, and unit tests
+        run: just rust-check
+
+  python-quality:
+    name: Python quality gates
+    runs-on: ubuntu-latest
+    env:
+      UV_PYTHON: "3.13"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          python-version: "3.13"
+      - uses: extractions/setup-just@v3
+      - name: Install Python environment and build extension
+        run: |
+          just setup
+          just develop
+      - name: Check package manifest versions
+        run: just version-check
+      - name: Lint and format check
+        run: just lint
+      - name: Type check
+        run: just types
+      - name: Import layer check
+        run: just imports
+      - name: Cognitive complexity check
+        run: just complexity
+
+  python-test:
+    name: Test (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python-version: "3.12"
+          - os: ubuntu-latest
+            python-version: "3.13"
+          - os: ubuntu-latest
+            python-version: "3.14"
+          - os: macos-latest
+            python-version: "3.12"
+          - os: macos-latest
+            python-version: "3.13"
+          - os: windows-latest
+            python-version: "3.12"
+          - os: windows-latest
+            python-version: "3.13"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          python-version: ${{ matrix.python-version }}
+      - uses: extractions/setup-just@v3
+      - name: Install runtime and test dependencies
+        run: just setup-test
+      - name: Build PyO3 extension
+        run: just develop
+      - name: Run pytest with coverage
+        run: just coverage
+      - name: Build and test with optional Rayon parallelism
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
+        run: |
+          just develop --features parallel
+          just test
+
+  wasm:
+    name: WebAssembly & Node smoke tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Detect optional WASM crate
+        id: check
+        run: |
+          if [ -f crates/spatial_trees-wasm/Cargo.toml ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.check.outputs.present == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - if: steps.check.outputs.present == 'true'
+        uses: Swatinem/rust-cache@v2
+      - name: Read pinned wasm-bindgen version
+        if: steps.check.outputs.present == 'true'
+        id: wb
+        run: |
+          ver=$(grep -oE 'wasm-bindgen = "=?[0-9.]+"' crates/spatial_trees-wasm/Cargo.toml | grep -oE '[0-9.]+')
+          echo "version=${ver}" >> "$GITHUB_OUTPUT"
+      - if: steps.check.outputs.present == 'true'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@${{ steps.wb.outputs.version }}
+      - name: Install binaryen (wasm-opt)
+        if: steps.check.outputs.present == 'true'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends binaryen
+      - if: steps.check.outputs.present == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - if: steps.check.outputs.present == 'true'
+        uses: extractions/setup-just@v3
+      - name: Build, size-check, and smoke-test all WASM submodules
+        if: steps.check.outputs.present == 'true'
+        run: just wasm-check
+
+  docs:
+    name: Docs build check
+    runs-on: ubuntu-latest
+    env:
+      UV_PYTHON: "3.13"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Detect optional WASM crate
+        id: wasm
+        run: |
+          if [ -f crates/spatial_trees-wasm/Cargo.toml ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Read pinned wasm-bindgen version
+        if: steps.wasm.outputs.present == 'true'
+        id: wb
+        run: |
+          ver=$(grep -oE 'wasm-bindgen = "=?[0-9.]+"' crates/spatial_trees-wasm/Cargo.toml | grep -oE '[0-9.]+')
+          echo "version=${ver}" >> "$GITHUB_OUTPUT"
+      - if: steps.wasm.outputs.present == 'true'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@${{ steps.wb.outputs.version }}
+      - name: Install binaryen (wasm-opt)
+        if: steps.wasm.outputs.present == 'true'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends binaryen
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          python-version: "3.13"
+      - uses: extractions/setup-just@v3
+      - name: Build WebAssembly playground submodules
+        if: steps.wasm.outputs.present == 'true'
+        run: just wasm-build-submodules docs/assets/wasm docs
+      - name: Build full documentation site
+        run: |
+          just setup
+          just develop
+          just docs

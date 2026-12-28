@@ -1,0 +1,80 @@
+name: Documentation
+
+on:
+  push:
+    branches: ["main"]
+  release:
+    types: ["published"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build docs site
+    runs-on: ubuntu-latest
+    env:
+      UV_PYTHON: "3.13"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Detect optional WASM crate
+        id: wasm
+        run: |
+          if [ -f crates/spatial_trees-wasm/Cargo.toml ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Read pinned wasm-bindgen version
+        if: steps.wasm.outputs.present == 'true'
+        id: wb
+        run: |
+          ver=$(grep -oE 'wasm-bindgen = "=?[0-9.]+"' crates/spatial_trees-wasm/Cargo.toml | grep -oE '[0-9.]+')
+          echo "version=${ver}" >> "$GITHUB_OUTPUT"
+      - if: steps.wasm.outputs.present == 'true'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@${{ steps.wb.outputs.version }}
+      - name: Install binaryen (wasm-opt)
+        if: steps.wasm.outputs.present == 'true'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends binaryen
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          python-version: "3.13"
+      - uses: extractions/setup-just@v3
+      - name: Install Python and Rust extension
+        run: |
+          just setup
+          just develop
+      - name: Build WebAssembly playground submodules
+        if: steps.wasm.outputs.present == 'true'
+        run: just wasm-build-submodules docs/assets/wasm docs
+      - name: Build documentation via justfile
+        run: just docs
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
