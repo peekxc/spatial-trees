@@ -14,9 +14,10 @@
   </p>
 </div>
 
-`spatial-trees` provides _data structures_ and _algorithms_ that solve many computational geometry problems, such as proximity/neighborhood search, metric minimum spanning trees, hierarchical kernel sums, and 1D/2D range queries.
+`spatial-trees` provides _tree-based data structures_ and _algorithms_ for common computational geometry problems on data of low intrinsic dimension, including proximity search, metric minimum spanning trees, hierarchical kernel sums, and range queries.
 
-The goal is to provide [competitive performance](https://peekxc.github.io/spatial-trees/benchmarks/) *without* pulling hundreds of megabytes into your dependency chain[^1]. In particular, the Rust core compiles to a ~1 MB NumPy-only Python wheel and splits into tree-shakable WebAssembly modules (< 75 KB gzipped each) that you can try live in the **[Playground](https://peekxc.github.io/spatial-trees/playground/)**.
+You shouldn't need to install half the scientific Python ecosystem[^1] to query a nearest-neighbor or build a spanning tree.
+Backed by a cache-friendly Rust core, `spatial-trees` provides [competitive performance](https://peekxc.github.io/spatial-trees/benchmarks/) *without* a JIT compiler or hundreds of megabytes of dependencies[^2]. It ships as a standalone Rust crate, a ~1 MB NumPy-only Python wheel, and independent WebAssembly modules that you can try live in the **[Playground](https://peekxc.github.io/spatial-trees/playground/)**.
 
 **[Documentation](https://peekxc.github.io/spatial-trees/)** · **[Trees](https://peekxc.github.io/spatial-trees/trees/)** · **[Benchmarks](https://peekxc.github.io/spatial-trees/benchmarks/)** · **[Playground](https://peekxc.github.io/spatial-trees/playground/)**
 
@@ -78,5 +79,6 @@ just docs               # build Zensical documentation site
 just bump [patch|minor|major] [--dry-run|--tag|--release]
 ```
 
+[^1]: Covering these operations in Python typically spans several packages and their transitive stacks: `scipy` for $k$-d trees, `scikit-learn` (`scipy`, `joblib`, `threadpoolctl`) for ball trees, and `pynndescent` or `fast-hdbscan` (`numba`, `llvmlite`, `scikit-learn`, `scipy`) for metric neighbor graphs and dual-tree MSTs, and so on.
 
-[^1]: For comparison, `scipy` (~40 MB), `scikit-learn` + `scipy` (~50 MB), `numba`/`llvmlite` (~45 MB, used by `pynndescent` and `fast-hdbscan`), and [PyTorch](https://pypi.org/project/torch/#files) (> 800 MB) each dwarf a standalone ~1 MB compiled wheel.
+[^2]: For comparison, `scipy` (~40 MB), `scikit-learn` + `scipy` (~50 MB), `numba`/`llvmlite` (~45 MB), and [PyTorch](https://pypi.org/project/torch/#files) (> 800 MB) each dwarf a ~1 MB compiled wheel.
