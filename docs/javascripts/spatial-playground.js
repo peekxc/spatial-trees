@@ -1,29 +1,77 @@
 /**
  * Interactive WebAssembly playground for `spatial-trees`.
  *
- * Loads the compiled `spatial_trees-wasm` module directly via ES modules (zero bundler)
- * and provides five interactive visual labs:
+ * Lazily loads only the compiled `spatial_trees-wasm` submodule required by the active tab
+ * and index family via native ES modules (zero bundler), providing six interactive visual labs:
  *   1. Trees & Live Proximity (`KdTree`, `SplitTree`, `CoverTree`, `GreedyTree`, `QuadTree`, `SpatialBTree`)
  *   2. Well-Separated Pair Decomposition (`Wspd`: t-spanner, pairs, k-closest, diameter, all-NN)
  *   3. Minimum Spanning Trees (Dual-Tree Boruvka across metrics, WSPD BCP / approx)
- *   4. Barnes-Hut Kernel Sums (all 8 compiled kernels, order 0 vs 2, hover cell-opening inspector)
- *   5. Ordered & Interval (1D) (`IntervalTree` stabbing/overlap & `SegmentTree` lazy range ops)
+ *   4. Kernel Sums (Barnes-Hut, Dual-Tree Taylor FMM, & exact compact-support KdTree kernels)
+ *   5. Interval Tree (1D) (centered `IntervalTree` stabbing and draggable overlap window)
+ *   6. Segment Tree (1D) (Lee's 2m - 1 elementary-interval partition & lazy range aggregates)
  */
 
-import initWasm, {
-  CoverTree,
-  GreedyTree,
-  IntervalTree,
-  KdTree,
-  QuadTree,
-  SegmentTree,
-  SpatialBTree,
-  SplitTree,
-  Wspd,
-  mst_mutual_reachability,
-  morton_encode_2d,
-  version as wasmVersion,
-} from "../assets/wasm/spatial_trees_wasm.js";
+// ---------------------------------------------------------------------------
+// Per-Tab / Per-Family Lazy WASM Submodule Loader
+// ---------------------------------------------------------------------------
+
+const wasmModules = new Map();
+const wasmPromises = new Map();
+
+function loadWasmSubmodule(name) {
+  if (wasmModules.has(name)) {
+    return Promise.resolve(wasmModules.get(name));
+  }
+  if (!wasmPromises.has(name)) {
+    const url = new URL(`../assets/wasm/${name}/spatial_trees_wasm.js`, import.meta.url);
+    const p = import(url.href).then(async (mod) => {
+      await mod.default();
+      wasmModules.set(name, mod);
+      return mod;
+    });
+    wasmPromises.set(name, p);
+  }
+  return wasmPromises.get(name);
+}
+
+const COMPACT_KERNELS = new Set([
+  "uniform",
+  "triangular",
+  "epanechnikov",
+  "biweight",
+  "triweight",
+  "tricube",
+  "cosine",
+]);
+
+function isCompactKernel(kernel) {
+  return COMPACT_KERNELS.has(kernel);
+}
+
+function requiredSubmoduleForState(s) {
+  if (s.tab === "trees") {
+    if (s.treeKind === "kdtree") return "kdtree";
+    if (s.treeKind === "splittree") return "wspd";
+    if (s.treeKind === "covertree" || s.treeKind === "greedytree") return "metric-trees";
+    if (s.treeKind === "quadtree") return "quadtree";
+    return "btree";
+  }
+  if (s.tab === "wspd") return "wspd";
+  if (s.tab === "mst") {
+    return s.mstMode === "wspd_bcp" || s.mstMode === "wspd_approx" ? "wspd" : "mst";
+  }
+  if (s.tab === "barnes_hut") {
+    return isCompactKernel(s.bhKernel) ? "kdtree" : "kernels";
+  }
+  return "segment-tree";
+}
+
+function wasmVersion() {
+  for (const mod of wasmModules.values()) {
+    if (typeof mod.version === "function") return mod.version();
+  }
+  return "0.1.0";
+}
 
 // ---------------------------------------------------------------------------
 // Deterministic PRNG & Point-Cloud Presets
@@ -47,6 +95,25 @@ function randn(rng) {
 
 function clamp01(v) {
   return Math.max(0.03, Math.min(0.97, v));
+}
+
+// Log-offset slider mapping for WSPD t-spanner stretch t in [1.02, 50.0]
+const WSPD_T_MIN = 1.02;
+const WSPD_T_MAX = 50.0;
+const WSPD_T_RATIO = (WSPD_T_MAX - 1.0) / (WSPD_T_MIN - 1.0);
+
+function wspdSliderToStretch(u) {
+  const c = Math.max(0, Math.min(1, u));
+  return 1.0 + (WSPD_T_MIN - 1.0) * Math.pow(WSPD_T_RATIO, c);
+}
+
+function wspdStretchToSlider(t) {
+  const c = Math.max(WSPD_T_MIN, Math.min(WSPD_T_MAX, t));
+  return Math.log((c - 1.0) / (WSPD_T_MIN - 1.0)) / Math.log(WSPD_T_RATIO);
+}
+
+function formatStretch(t) {
+  return t < 2.0 ? t.toFixed(2) : t < 10.0 ? t.toFixed(1) : t.toFixed(0);
 }
 
 function generatePreset(preset, n, seed) {
@@ -363,15 +430,9 @@ function buildPythonSnippet(state) {
       lines.push(
         `tree = KdTree(points, metric="${m}", leaf_size=${state.leafSize}, split_rule="${state.splitRule}")`
       );
-      if (state.layout !== "dfs") {
-        lines.push(`tree.compact(layout="${state.layout}")`);
-      }
     } else if (t === "splittree") {
       lines.push("from spatial_trees import SplitTree", "");
       lines.push(`tree = SplitTree(points, metric="${m}")`);
-      if (state.layout !== "dfs") {
-        lines.push(`tree.compact(layout="${state.layout}")`);
-      }
     } else if (t === "covertree") {
       lines.push("from spatial_trees import CoverTree", "");
       lines.push(`tree = CoverTree(points, metric="${m}", base=${state.coverBase.toFixed(2)})`);
@@ -469,6 +530,18 @@ function buildPythonSnippet(state) {
   }
 
   if (state.tab === "barnes_hut") {
+    if (isCompactKernel(state.bhKernel)) {
+      return [
+        "from spatial_trees import KdTree, kde",
+        "",
+        "# Exact compact-support kernel sum via KdTree (any dimension d)",
+        "tree = KdTree(points, leaf_size=16)",
+        `raw = tree.radius_kernel_sum(targets, radius=${state.bhParam.toFixed(3)}, kernel="${state.bhKernel}")`,
+        "",
+        "# Normalized kernel density estimate",
+        `density = kde(points, targets, bandwidth=${state.bhParam.toFixed(3)}, kernel="${state.bhKernel}")`,
+      ].join("\n");
+    }
     const kernelExpr = {
       gaussian: `Gaussian(bandwidth=${state.bhParam.toFixed(3)})`,
       laplace: `Laplace(bandwidth=${state.bhParam.toFixed(3)})`,
@@ -480,17 +553,25 @@ function buildPythonSnippet(state) {
       cauchy: `Cauchy(bandwidth=${state.bhParam.toFixed(3)})`,
     }[state.bhKernel];
     const clsName = kernelExpr.split("(")[0];
+    if (state.bhMethod === "dual_tree") {
+      return [
+        `from spatial_trees import QuadTree, ${clsName}, dual_kernel_sum`,
+        "",
+        "tree = QuadTree(points, leaf_size=6)",
+        `kernel = ${kernelExpr}`,
+        `res = dual_kernel_sum(tree, kernel=kernel, order=${state.fmmOrder}, theta=${state.bhTheta.toFixed(2)}, m2p_threshold=${state.fmmM2p})`,
+      ].join("\n");
+    }
     return [
       `from spatial_trees import QuadTree, ${clsName}`,
       "",
-      "tree = QuadTree(points, leaf_size=8)",
+      "tree = QuadTree(points, leaf_size=6)",
       `kernel = ${kernelExpr}`,
       `res = tree.barnes_hut(kernel=kernel, theta=${state.bhTheta.toFixed(2)}, order=${state.bhOrder})`,
     ].join("\n");
   }
 
-  // Tab 5: 1D ordered / interval
-  if (state.oneDMode === "interval") {
+  if (state.tab === "interval_tree") {
     const lines = [
       "from spatial_trees import IntervalTree",
       "",
@@ -504,7 +585,9 @@ function buildPythonSnippet(state) {
     }
     return lines.join("\n");
   }
-  if (state.oneDMode === "seg_geom") {
+
+  // Tab 6: Segment Tree (1D)
+  if (state.segMode === "seg_geom") {
     return [
       "from spatial_trees import SegmentTree",
       "",
@@ -542,7 +625,10 @@ class SpatialPlayground {
       hoverWorld: [0.52, 0.48],
       pointerInside: false,
       dragIndex: -1,
+      boxDragMode: null,
       boxDragStart: null,
+      boxMoveOffset: null,
+      boxResizeAnchor: null,
       boxRect: [0.22, 0.22, 0.64, 0.62],
 
       // Tab 1: Trees
@@ -550,7 +636,6 @@ class SpatialPlayground {
       metric: "euclidean",
       leafSize: 8,
       splitRule: "sliding_midpoint",
-      layout: "dfs",
       coverBase: 1.4,
       showCoverBalls: true,
       showSplitBalls: false,
@@ -577,20 +662,25 @@ class SpatialPlayground {
       mrK: 5,
       colorByWeight: true,
 
-      // Tab 4: Barnes-Hut
+      // Tab 4: Kernel Sums (Barnes-Hut vs. Dual-Tree Taylor FMM)
+      bhMethod: "barnes_hut",
       bhKernel: "gaussian",
       bhTheta: 0.5,
       bhOrder: 2,
+      fmmOrder: 1,
+      fmmM2p: 4,
       bhParam: 0.12,
       bhShowCells: true,
 
-      // Tab 5: 1D
-      oneDMode: "seg_geom",
+      // Tab 5 & 6: Interval Tree & Segment Tree (1D)
+      segMode: "seg_geom",
       segClosed: "both",
       ...generateIntervals(18, 42),
       probeX: 4.8,
       overlapWin: [2.6, 5.8],
+      winDragMode: null,
       winDragStart: null,
+      winMoveOffset: null,
       segValues: generateSegmentValues(16, 42),
       segOp: "sum",
       segRange: [3, 10],
@@ -598,6 +688,8 @@ class SpatialPlayground {
     };
 
     this.cache = {};
+    this.loadToken = 0;
+    this.loadingSubmodule = null;
     this.offscreen = document.createElement("canvas");
     this.telemetryItems = [];
 
@@ -650,7 +742,8 @@ class SpatialPlayground {
       ["wspd", "WSPD"],
       ["mst", "MST"],
       ["barnes_hut", "Kernel Sums"],
-      ["one_d", "Interval & Segment (1D)"],
+      ["interval_tree", "Interval Tree"],
+      ["segment_tree", "Segment Tree"],
     ];
     this.tabButtons = new Map();
     for (const [id, label] of tabDefs) {
@@ -745,10 +838,40 @@ class SpatialPlayground {
     for (const [id, btn] of this.tabButtons.entries()) {
       btn.classList.toggle("is-active", id === tabId);
     }
-    this.rebuildActiveCache();
+    this.activateStateAndRender();
+  }
+
+  activateStateAndRender() {
+    const submod = requiredSubmoduleForState(this.state);
+    const token = ++this.loadToken;
+    if (wasmModules.has(submod)) {
+      this.loadingSubmodule = null;
+      this.rebuildActiveCache();
+      this.renderControls();
+      this.updateCodeDrawer();
+      this.draw();
+      return;
+    }
+    this.freeCache();
+    this.loadingSubmodule = submod;
     this.renderControls();
     this.updateCodeDrawer();
+    this.setTelemetry([["WASM module", `loading ${submod}...`]]);
     this.draw();
+    loadWasmSubmodule(submod)
+      .then(() => {
+        if (token !== this.loadToken) return;
+        this.loadingSubmodule = null;
+        this.rebuildActiveCache();
+        this.renderControls();
+        this.updateCodeDrawer();
+        this.draw();
+      })
+      .catch((err) => {
+        if (token !== this.loadToken) return;
+        this.loadingSubmodule = null;
+        this.setTelemetry([["WASM error", String(err)]]);
+      });
   }
 
   updateCodeDrawer() {
@@ -779,16 +902,19 @@ class SpatialPlayground {
   rebuildActiveCache() {
     this.freeCache();
     const s = this.state;
+    const submod = requiredSubmoduleForState(s);
+    const mod = wasmModules.get(submod);
+    if (!mod) return;
     const pts = s.points;
     const n = pts.length / 2;
     const t0 = performance.now();
 
     if (s.tab === "trees") {
       if (s.treeKind === "kdtree") {
-        const tree = new KdTree(pts, 2, s.metric, null, s.leafSize, s.splitRule);
-        if (s.layout !== "dfs") tree.compact(s.layout);
+        const tree = new mod.KdTree(pts, 2, s.metric, null, s.leafSize, s.splitRule);
         const st = tree.structure_flat();
         this.cache = {
+          _ready: true,
           tree,
           nNodes: st.n_nodes,
           height: tree.height,
@@ -800,10 +926,10 @@ class SpatialPlayground {
         };
         st.free();
       } else if (s.treeKind === "splittree") {
-        const tree = new SplitTree(pts, 2, s.metric, null);
-        if (s.layout !== "dfs") tree.compact(s.layout);
+        const tree = new mod.SplitTree(pts, 2, s.metric, null);
         const st = tree.structure_flat();
         this.cache = {
+          _ready: true,
           tree,
           nNodes: st.n_nodes,
           height: tree.height,
@@ -817,9 +943,10 @@ class SpatialPlayground {
         };
         st.free();
       } else if (s.treeKind === "covertree") {
-        const tree = new CoverTree(pts, 2, s.metric, null, s.coverBase);
+        const tree = new mod.CoverTree(pts, 2, s.metric, null, s.coverBase);
         const st = tree.structure_flat();
         this.cache = {
+          _ready: true,
           tree,
           nNodes: st.n_nodes,
           height: tree.height,
@@ -832,9 +959,10 @@ class SpatialPlayground {
         };
         st.free();
       } else if (s.treeKind === "greedytree") {
-        const tree = new GreedyTree(pts, 2, s.metric, null, 0);
+        const tree = new mod.GreedyTree(pts, 2, s.metric, null, 0);
         const st = tree.structure_flat();
         this.cache = {
+          _ready: true,
           tree,
           nNodes: tree.n_nodes,
           height: tree.height,
@@ -844,9 +972,10 @@ class SpatialPlayground {
         };
         st.free();
       } else if (s.treeKind === "quadtree") {
-        const tree = new QuadTree(pts, null, s.leafSize, 16);
+        const tree = new mod.QuadTree(pts, null, s.leafSize, 16);
         const st = tree.structure_flat();
         this.cache = {
+          _ready: true,
           tree,
           nNodes: st.n_nodes,
           height: tree.height,
@@ -859,7 +988,7 @@ class SpatialPlayground {
         };
         st.free();
       } else {
-        const tree = new SpatialBTree(pts, s.btreeOrder);
+        const tree = new mod.SpatialBTree(pts, s.btreeOrder);
         // Compute Morton Z-order sorting via WASM morton_encode_2d
         const xs = new Uint32Array(n);
         const ys = new Uint32Array(n);
@@ -867,11 +996,11 @@ class SpatialPlayground {
           xs[i] = Math.max(0, Math.min(65535, Math.round(pts[2 * i] * 65535)));
           ys[i] = Math.max(0, Math.min(65535, Math.round(pts[2 * i + 1] * 65535)));
         }
-        const codes = morton_encode_2d(xs, ys);
+        const codes = mod.morton_encode_2d(xs, ys);
         const order = Array.from({ length: n }, (_, i) => i).sort((a, b) =>
           codes[a] < codes[b] ? -1 : codes[a] > codes[b] ? 1 : a - b
         );
-        this.cache = { tree, mortonOrder: order };
+        this.cache = { _ready: true, tree, mortonOrder: order };
       }
       this.cache.buildMs = performance.now() - t0;
       return;
@@ -882,36 +1011,43 @@ class SpatialPlayground {
         s.wspdMode === "spanner"
           ? (4.0 * (s.wspdStretch + 1.0)) / (s.wspdStretch - 1.0)
           : s.wspdS;
-      const splitTree = new SplitTree(pts, 2, "euclidean", null);
-      const wspd = Wspd.from_split_tree(splitTree, effS);
+      const splitTree = new mod.SplitTree(pts, 2, "euclidean", null);
+      const wspd = mod.Wspd.from_split_tree(splitTree, effS);
       const nPairs = wspd.n_pairs;
       if (s.wspdPairIdx >= nPairs) s.wspdPairIdx = Math.max(0, nPairs - 1);
 
-      const closest = effS > 2.0 ? wspd.closest_pair() : new Float64Array(0);
-      const kClosestRes = wspd.k_closest_pairs(s.wspdClosestK);
-      const kClosestPairs = kClosestRes.pairs();
-      const kClosestDists = kClosestRes.distances();
-      kClosestRes.free();
-
-      const spannerRes = wspd.spanner();
-      const spannerEdges = spannerRes.edges();
-      const spannerStretch = spannerRes.stretch;
-      spannerRes.free();
-
-      const diamRes = wspd.diameter();
-      const diam = {
-        u: diamRes.u,
-        v: diamRes.v,
-        distance: diamRes.distance,
-        upperBound: diamRes.upper_bound,
-        approxRatio: diamRes.approx_ratio,
-      };
-      diamRes.free();
-
+      let closest = new Float64Array(0);
+      let kClosestPairs = new Uint32Array(0);
+      let kClosestDists = new Float64Array(0);
+      let spannerEdges = new Uint32Array(0);
+      let spannerStretch = Infinity;
+      let diam = null;
       let annExactIdx = null;
       let annApproxIdx = null;
       let annDiffs = 0;
-      if (effS > 2.0) {
+
+      if (s.wspdMode === "closest") {
+        closest = effS > 2.0 ? wspd.closest_pair() : new Float64Array(0);
+        const kClosestRes = wspd.k_closest_pairs(s.wspdClosestK);
+        kClosestPairs = kClosestRes.pairs();
+        kClosestDists = kClosestRes.distances();
+        kClosestRes.free();
+      } else if (s.wspdMode === "spanner") {
+        const spannerRes = wspd.spanner();
+        spannerEdges = spannerRes.edges();
+        spannerStretch = spannerRes.stretch;
+        spannerRes.free();
+      } else if (s.wspdMode === "diameter") {
+        const diamRes = wspd.diameter();
+        diam = {
+          u: diamRes.u,
+          v: diamRes.v,
+          distance: diamRes.distance,
+          upperBound: diamRes.upper_bound,
+          approxRatio: diamRes.approx_ratio,
+        };
+        diamRes.free();
+      } else if (s.wspdMode === "ann" && effS > 2.0) {
         const annExactRes = wspd.all_nearest_neighbors(false);
         annExactIdx = annExactRes.indices();
         annExactRes.free();
@@ -927,6 +1063,7 @@ class SpatialPlayground {
 
       const st = splitTree.structure_flat();
       this.cache = {
+        _ready: true,
         splitTree,
         wspd,
         effS,
@@ -956,7 +1093,7 @@ class SpatialPlayground {
       let edges, weights, totalWeight, coreDistances = null, exactWeight = null;
       if (s.mstMode === "wspd_bcp" || s.mstMode === "wspd_approx") {
         const sep = s.mstMode === "wspd_bcp" ? 2.5 : Math.max(2.05, 4.0 / Math.max(0.05, s.mstEps));
-        const wspd = new Wspd(pts, 2, sep);
+        const wspd = new mod.Wspd(pts, 2, sep);
         const res = wspd.mst(s.mstMode === "wspd_bcp" ? "bcp" : "approx");
         edges = res.edges();
         weights = res.weights();
@@ -969,28 +1106,18 @@ class SpatialPlayground {
         }
         wspd.free();
       } else if (s.mstMetric === "mutual_reachability") {
-        const res = mst_mutual_reachability(pts, 2, s.mrK, "euclidean", null);
+        const res = mod.mst_mutual_reachability(pts, 2, s.mrK, "euclidean", null);
         edges = res.edges();
         weights = res.weights();
         totalWeight = res.total_weight;
         coreDistances = res.core_distances();
         res.free();
-      } else if (s.mstMode === "splittree") {
-        const tree = new SplitTree(pts, 2, s.mstMetric, null);
-        const res = tree.mst();
-        edges = res.edges();
-        weights = res.weights();
-        totalWeight = res.total_weight;
-        res.free();
-        tree.free();
       } else {
-        const tree = new KdTree(pts, 2, s.mstMetric, null, 12, "sliding_midpoint");
-        const res = tree.mst();
+        const res = mod.mst(pts, 2, s.mstMetric, null, s.mstMode);
         edges = res.edges();
         weights = res.weights();
         totalWeight = res.total_weight;
         res.free();
-        tree.free();
       }
 
       let minW = Infinity, maxW = 0;
@@ -999,6 +1126,7 @@ class SpatialPlayground {
         if (weights[i] > maxW) maxW = weights[i];
       }
       this.cache = {
+        _ready: true,
         edges,
         weights,
         totalWeight,
@@ -1012,7 +1140,46 @@ class SpatialPlayground {
     }
 
     if (s.tab === "barnes_hut") {
-      const tree = new QuadTree(pts, null, 6, 16);
+      if (isCompactKernel(s.bhKernel)) {
+        const tree = new mod.KdTree(pts, 2, "euclidean", null, 8, "sliding_midpoint");
+        const st = tree.structure_flat();
+        const tEval = performance.now();
+        tree.radius_kernel_sum(pts, s.bhParam, s.bhKernel, null);
+        const evalMs = performance.now() - tEval;
+
+        const gridN = 34;
+        const targets = new Float64Array(gridN * gridN * 2);
+        for (let gy = 0; gy < gridN; gy++) {
+          const wy = (gy + 0.5) / gridN;
+          for (let gx = 0; gx < gridN; gx++) {
+            const wx = (gx + 0.5) / gridN;
+            const idx = (gy * gridN + gx) * 2;
+            targets[idx] = wx;
+            targets[idx + 1] = wy;
+          }
+        }
+        const gridVals = tree.radius_kernel_sum(targets, s.bhParam, s.bhKernel, null);
+
+        this.cache = {
+          _ready: true,
+          tree,
+          isCompact: true,
+          isVector: false,
+          gridN,
+          gridVals,
+          relL2: 0,
+          evalMs,
+          nNodes: st.n_nodes,
+          splitDim: st.split_dim(),
+          aabbMins: st.aabb_mins(),
+          aabbMaxs: st.aabb_maxs(),
+        };
+        st.free();
+        this.rebuildHeatmapBitmap();
+        return;
+      }
+
+      const tree = new mod.QuadTree(pts, null, 6, 16);
       const st = tree.structure_flat();
       const isVector =
         s.bhKernel === "inverse_square" ||
@@ -1021,12 +1188,30 @@ class SpatialPlayground {
 
       // Self-evaluation accuracy against exact theta=0
       const tEval = performance.now();
-      const approxSelf = tree.barnes_hut(s.bhKernel, s.bhOrder, s.bhTheta, s.bhParam, null, true);
+      let approxVals, directEvals = 0, farEvals = 0, p2pEvals = 0, m2lEvals = 0, m2pEvals = 0;
+      if (s.bhMethod === "dual_tree") {
+        const approxSelf = tree.dual_kernel_sum(
+          s.bhKernel,
+          s.fmmOrder,
+          s.bhTheta,
+          s.bhParam,
+          null,
+          true,
+          s.fmmM2p
+        );
+        approxVals = approxSelf.values();
+        p2pEvals = approxSelf.p2p_evals;
+        m2lEvals = approxSelf.m2l_evals;
+        m2pEvals = approxSelf.m2p_evals;
+        approxSelf.free();
+      } else {
+        const approxSelf = tree.barnes_hut(s.bhKernel, s.bhOrder, s.bhTheta, s.bhParam, null, true);
+        approxVals = approxSelf.values();
+        directEvals = approxSelf.direct_evals;
+        farEvals = approxSelf.far_field_evals;
+        approxSelf.free();
+      }
       const evalMs = performance.now() - tEval;
-      const approxVals = approxSelf.values();
-      const directEvals = approxSelf.direct_evals;
-      const farEvals = approxSelf.far_field_evals;
-      approxSelf.free();
 
       const exactSelf = tree.barnes_hut(s.bhKernel, 0, 0.0, s.bhParam, null, true);
       const exactVals = exactSelf.values();
@@ -1052,11 +1237,27 @@ class SpatialPlayground {
           targets[idx + 1] = wy;
         }
       }
-      const gridRes = tree.barnes_hut(s.bhKernel, s.bhOrder, s.bhTheta, s.bhParam, targets, false);
-      const gridVals = gridRes.values();
-      gridRes.free();
+      let gridVals;
+      if (s.bhMethod === "dual_tree") {
+        const gridRes = tree.dual_kernel_sum(
+          s.bhKernel,
+          s.fmmOrder,
+          s.bhTheta,
+          s.bhParam,
+          targets,
+          false,
+          s.fmmM2p
+        );
+        gridVals = gridRes.values();
+        gridRes.free();
+      } else {
+        const gridRes = tree.barnes_hut(s.bhKernel, s.bhOrder, s.bhTheta, s.bhParam, targets, false);
+        gridVals = gridRes.values();
+        gridRes.free();
+      }
 
       this.cache = {
+        _ready: true,
         tree,
         isVector,
         gridN,
@@ -1064,6 +1265,9 @@ class SpatialPlayground {
         relL2,
         directEvals,
         farEvals,
+        p2pEvals,
+        m2lEvals,
+        m2pEvals,
         evalMs,
         nNodes: st.n_nodes,
         children: st.children(),
@@ -1077,42 +1281,43 @@ class SpatialPlayground {
       return;
     }
 
-    if (s.tab === "one_d") {
-      if (s.oneDMode === "interval" || s.oneDMode === "seg_geom") {
-        const tree =
-          s.oneDMode === "interval"
-            ? new IntervalTree(s.intervals, s.pts1d)
-            : SegmentTree.from_intervals(s.intervals, s.segClosed, null, "sum");
-        const endpoints = s.oneDMode === "seg_geom" ? tree.endpoints() : null;
-        // Greedy lane assignment for clean non-overlapping interval bars
-        const m = s.intervals.length / 2;
-        const order = Array.from({ length: m }, (_, i) => i).sort(
-          (a, b) => s.intervals[2 * a] - s.intervals[2 * b]
-        );
-        const laneEnds = [];
-        const lanes = new Int32Array(m);
-        for (const id of order) {
-          const lo = s.intervals[2 * id];
-          const hi = s.intervals[2 * id + 1];
-          let placed = -1;
-          for (let l = 0; l < laneEnds.length; l++) {
-            if (laneEnds[l] + 0.22 <= lo) {
-              placed = l;
-              laneEnds[l] = hi;
-              break;
-            }
+    if (s.tab === "interval_tree" || (s.tab === "segment_tree" && s.segMode === "seg_geom")) {
+      const isInterval = s.tab === "interval_tree";
+      const tree = isInterval
+        ? new mod.IntervalTree(s.intervals, s.pts1d)
+        : mod.SegmentTree.from_intervals(s.intervals, s.segClosed, null, "sum");
+      const endpoints = isInterval ? null : tree.endpoints();
+      // Greedy lane assignment for clean non-overlapping interval bars
+      const m = s.intervals.length / 2;
+      const order = Array.from({ length: m }, (_, i) => i).sort(
+        (a, b) => s.intervals[2 * a] - s.intervals[2 * b]
+      );
+      const laneEnds = [];
+      const lanes = new Int32Array(m);
+      for (const id of order) {
+        const lo = s.intervals[2 * id];
+        const hi = s.intervals[2 * id + 1];
+        let placed = -1;
+        for (let l = 0; l < laneEnds.length; l++) {
+          if (laneEnds[l] + 0.22 <= lo) {
+            placed = l;
+            laneEnds[l] = hi;
+            break;
           }
-          if (placed === -1) {
-            placed = laneEnds.length;
-            laneEnds.push(hi);
-          }
-          lanes[id] = placed;
         }
-        this.cache = { tree, endpoints, lanes, nLanes: Math.max(1, laneEnds.length) };
-      } else {
-        const tree = new SegmentTree(s.segValues, s.segOp);
-        this.cache = { tree };
+        if (placed === -1) {
+          placed = laneEnds.length;
+          laneEnds.push(hi);
+        }
+        lanes[id] = placed;
       }
+      this.cache = { _ready: true, tree, endpoints, lanes, nLanes: Math.max(1, laneEnds.length) };
+      return;
+    }
+
+    if (s.tab === "segment_tree") {
+      const tree = new mod.SegmentTree(s.segValues, s.segOp);
+      this.cache = { _ready: true, tree };
     }
   }
 
@@ -1179,12 +1384,22 @@ class SpatialPlayground {
       const sel = document.createElement("select");
       sel.className = "sp-select";
       sel.disabled = disabled;
-      for (const [val, text] of options) {
+      const appendOpt = (parent, val, text) => {
         const opt = document.createElement("option");
         opt.value = val;
         opt.textContent = text;
         if (val === value) opt.selected = true;
-        sel.appendChild(opt);
+        parent.appendChild(opt);
+      };
+      for (const entry of options) {
+        if (Array.isArray(entry)) {
+          appendOpt(sel, entry[0], entry[1]);
+        } else {
+          const og = document.createElement("optgroup");
+          og.label = entry.group;
+          for (const [val, text] of entry.options) appendOpt(og, val, text);
+          sel.appendChild(og);
+        }
       }
       sel.addEventListener("change", () => onChange(sel.value));
       f.appendChild(l);
@@ -1326,10 +1541,7 @@ class SpatialPlayground {
           } else if ((v === "covertree" || v === "greedytree") && s.queryMode === "box") {
             s.queryMode = "knn";
           }
-          this.rebuildActiveCache();
-          this.renderControls();
-          this.updateCodeDrawer();
-          this.draw();
+          this.activateStateAndRender();
         }
       );
 
@@ -1372,37 +1584,7 @@ class SpatialPlayground {
             this.draw();
           }
         );
-        addSelect(
-          "Arena layout",
-          s.layout,
-          [
-            ["dfs", "DFS (build order)"],
-            ["bfs", "BFS (breadth-first)"],
-            ["veb", "vEB (van Emde Boas)"],
-          ],
-          (v) => {
-            s.layout = v;
-            this.rebuildActiveCache();
-            this.updateCodeDrawer();
-            this.draw();
-          }
-        );
       } else if (s.treeKind === "splittree") {
-        addSelect(
-          "Arena layout",
-          s.layout,
-          [
-            ["dfs", "DFS (build order)"],
-            ["bfs", "BFS (breadth-first)"],
-            ["veb", "vEB (van Emde Boas)"],
-          ],
-          (v) => {
-            s.layout = v;
-            this.rebuildActiveCache();
-            this.updateCodeDrawer();
-            this.draw();
-          }
-        );
         addCheck("Show enclosing balls", s.showSplitBalls, (c) => {
           s.showSplitBalls = c;
           this.draw();
@@ -1537,20 +1719,29 @@ class SpatialPlayground {
         sNote.className = "sp-note";
         const fmtSNote = (t) => {
           const cs = (4 * (t + 1)) / (t - 1);
-          return `Maps to WSPD separation s = 4(t+1)/(t-1) = ${cs.toFixed(2)}. Smaller t increases s and edge density.`;
+          return `Maps to WSPD separation s = 4(t+1)/(t-1) = ${cs.toFixed(2)}. As t -> 1+, the spanner approaches the complete graph; large t approaches a sparse tree-like skeleton.`;
         };
-        addSlider("Stretch factor t", s.wspdStretch, 1.5, 8.0, 0.1, (v) => v.toFixed(1), (v) => {
-          s.wspdStretch = v;
-          sNote.textContent = fmtSNote(v);
-          this.rebuildActiveCache();
-          this.updateCodeDrawer();
-          this.draw();
-        });
+        addSlider(
+          "Stretch factor t",
+          wspdStretchToSlider(s.wspdStretch),
+          0.0,
+          1.0,
+          0.005,
+          (u) => formatStretch(wspdSliderToStretch(u)),
+          (u) => {
+            const tVal = wspdSliderToStretch(u);
+            s.wspdStretch = tVal;
+            sNote.textContent = fmtSNote(tVal);
+            this.rebuildActiveCache();
+            this.updateCodeDrawer();
+            this.draw();
+          }
+        );
         sNote.textContent = fmtSNote(s.wspdStretch);
         el.appendChild(sNote);
       } else {
         addTitle("WSPD Configuration");
-        addSlider("Separation s", s.wspdS, 0.5, 10.0, 0.25, (v) => v.toFixed(2), (v) => {
+        addSlider("Separation s", s.wspdS, 0.5, 16.0, 0.25, (v) => v.toFixed(2), (v) => {
           s.wspdS = v;
           this.rebuildActiveCache();
           this.renderControls();
@@ -1628,10 +1819,7 @@ class SpatialPlayground {
         (v) => {
           s.mstMode = v;
           if (v === "wspd_bcp" || v === "wspd_approx") s.mstMetric = "euclidean";
-          this.rebuildActiveCache();
-          this.renderControls();
-          this.updateCodeDrawer();
-          this.draw();
+          this.activateStateAndRender();
         }
       );
 
@@ -1681,76 +1869,169 @@ class SpatialPlayground {
     }
 
     if (s.tab === "barnes_hut") {
-      addTitle("Kernel & Expansion");
+      const compact = isCompactKernel(s.bhKernel);
+      addTitle("Kernel");
       addSelect(
         "Kernel",
         s.bhKernel,
         [
-          ["gaussian", "Gaussian (scalar RBF)"],
-          ["laplace", "Laplace / Exponential (scalar)"],
-          ["scalar_cauchy", "Scalar Cauchy (scalar)"],
-          ["matern32", "Matern-3/2 (scalar)"],
-          ["logarithmic", "Logarithmic potential (scalar)"],
-          ["inverse_square", "Inverse Square (vector field)"],
-          ["inverse_distance", "Inverse Distance (vector field)"],
-          ["cauchy", "Cauchy 1/(r^2+eps^2) (vector)"],
+          {
+            group: "Kernel Density (Scalar)",
+            options: [
+              ["gaussian", "Gaussian"],
+              ["epanechnikov", "Epanechnikov"],
+              ["uniform", "Uniform (Boxcar / Flat)"],
+              ["triangular", "Triangular"],
+              ["laplace", "Laplace (Exponential)"],
+            ],
+          },
+          {
+            group: "Potentials & Vector Fields",
+            options: [
+              ["logarithmic", "Logarithmic potential (scalar)"],
+              ["inverse_square", "Inverse Square (vector field)"],
+              ["inverse_distance", "Inverse Distance (vector field)"],
+              ["cauchy", "Cauchy 1/(1+r^2/h^2)^2 (vector)"],
+            ],
+          },
         ],
         (v) => {
+          const wasCompact = isCompactKernel(s.bhKernel);
           s.bhKernel = v;
+          if (wasCompact !== isCompactKernel(v)) {
+            this.activateStateAndRender();
+          } else {
+            this.rebuildActiveCache();
+            this.updateCodeDrawer();
+            this.draw();
+          }
+        }
+      );
+
+      if (!compact) {
+        addTitle("Traversal & Expansion");
+        addBtnGroup([
+          {
+            label: "Barnes-Hut (Single)",
+            active: s.bhMethod === "barnes_hut",
+            onClick: () => {
+              s.bhMethod = "barnes_hut";
+              this.rebuildActiveCache();
+              this.renderControls();
+              this.updateCodeDrawer();
+              this.draw();
+            },
+          },
+          {
+            label: "Dual-Tree FMM",
+            active: s.bhMethod === "dual_tree",
+            onClick: () => {
+              s.bhMethod = "dual_tree";
+              this.rebuildActiveCache();
+              this.renderControls();
+              this.updateCodeDrawer();
+              this.draw();
+            },
+          },
+        ]);
+
+        addSlider("Opening theta", s.bhTheta, 0.0, 1.2, 0.05, (v) => v.toFixed(2), (v) => {
+          s.bhTheta = v;
+          this.rebuildActiveCache();
+          this.updateCodeDrawer();
+          this.draw();
+        });
+
+        if (s.bhMethod === "barnes_hut") {
+          addBtnGroup([
+            {
+              label: "Order 0 (Centroid)",
+              active: s.bhOrder === 0,
+              onClick: () => {
+                s.bhOrder = 0;
+                this.rebuildActiveCache();
+                this.renderControls();
+                this.updateCodeDrawer();
+                this.draw();
+              },
+            },
+            {
+              label: "Order 2 (Quadratic)",
+              active: s.bhOrder === 2,
+              onClick: () => {
+                s.bhOrder = 2;
+                this.rebuildActiveCache();
+                this.renderControls();
+                this.updateCodeDrawer();
+                this.draw();
+              },
+            },
+          ]);
+        } else {
+          addBtnGroup([
+            {
+              label: "Order 0 (Constant)",
+              active: s.fmmOrder === 0,
+              onClick: () => {
+                s.fmmOrder = 0;
+                this.rebuildActiveCache();
+                this.renderControls();
+                this.updateCodeDrawer();
+                this.draw();
+              },
+            },
+            {
+              label: "Order 1 (Linear)",
+              active: s.fmmOrder === 1,
+              onClick: () => {
+                s.fmmOrder = 1;
+                this.rebuildActiveCache();
+                this.renderControls();
+                this.updateCodeDrawer();
+                this.draw();
+              },
+            },
+          ]);
+          addSlider("M2P leaf cutoff", s.fmmM2p, 0, 8, 1, (v) => (v === 0 ? "0 (pure M2L)" : String(v)), (v) => {
+            s.fmmM2p = v;
+            this.rebuildActiveCache();
+            this.updateCodeDrawer();
+            this.draw();
+          });
+        }
+      }
+
+      addSlider(
+        compact ? "Bandwidth / radius h" : "Scale / softening",
+        s.bhParam,
+        0.02,
+        0.45,
+        0.01,
+        (v) => v.toFixed(2),
+        (v) => {
+          s.bhParam = v;
           this.rebuildActiveCache();
           this.updateCodeDrawer();
           this.draw();
         }
       );
 
-      addSlider("Opening theta", s.bhTheta, 0.0, 1.2, 0.05, (v) => v.toFixed(2), (v) => {
-        s.bhTheta = v;
-        this.rebuildActiveCache();
-        this.updateCodeDrawer();
-        this.draw();
-      });
-
-      addBtnGroup([
-        {
-          label: "Order 0 (Centroid)",
-          active: s.bhOrder === 0,
-          onClick: () => {
-            s.bhOrder = 0;
-            this.rebuildActiveCache();
-            this.renderControls();
-            this.updateCodeDrawer();
-            this.draw();
-          },
-        },
-        {
-          label: "Order 2 (Quadratic)",
-          active: s.bhOrder === 2,
-          onClick: () => {
-            s.bhOrder = 2;
-            this.rebuildActiveCache();
-            this.renderControls();
-            this.updateCodeDrawer();
-            this.draw();
-          },
-        },
-      ]);
-
-      addSlider("Scale / softening", s.bhParam, 0.02, 0.35, 0.01, (v) => v.toFixed(2), (v) => {
-        s.bhParam = v;
-        this.rebuildActiveCache();
-        this.updateCodeDrawer();
-        this.draw();
-      });
-
-      addCheck("Inspect hovered cell opening", s.bhShowCells, (c) => {
-        s.bhShowCells = c;
-        this.draw();
-      });
+      addCheck(
+        compact ? "Inspect support ball & KdTree leaves" : "Inspect hovered cell opening",
+        s.bhShowCells,
+        (c) => {
+          s.bhShowCells = c;
+          this.draw();
+        }
+      );
 
       const note = document.createElement("p");
       note.className = "sp-note";
-      note.textContent =
-        "Move pointer across the canvas: teal cells satisfy side/dist < theta (far-field summary); amber cells are opened directly.";
+      note.textContent = compact
+        ? "Exact compact-support kernel sum via KdTree.radius_kernel_sum (u = r/h <= 1). Hover to inspect support ball B(t, h), fully enclosed leaves (teal), and intersecting leaves (amber)."
+        : s.bhMethod === "dual_tree"
+          ? "Hover a target cell (crimson): teal source cells satisfy (s_u + s_v)/d < theta (M2L translation); amber leaves evaluate exact P2P."
+          : "Move pointer across the canvas: teal cells satisfy side/dist < theta (far-field summary); amber cells are opened directly.";
       el.appendChild(note);
 
       addDivider();
@@ -1758,14 +2039,48 @@ class SpatialPlayground {
       return;
     }
 
-    // Tab 5: 1D
-    addTitle("1D Data Structure");
+    if (s.tab === "interval_tree") {
+      addTitle("IntervalTree Queries");
+      addSlider("Probe line x", s.probeX, 0.0, 10.0, 0.05, (v) => v.toFixed(2), (v) => {
+        s.probeX = v;
+        this.updateCodeDrawer();
+        this.draw();
+      });
+      addBtnGroup([
+        {
+          label: "New Intervals",
+          onClick: () => {
+            s.seed = (s.seed * 1664525 + 1013904223) >>> 0;
+            Object.assign(s, generateIntervals(18, s.seed));
+            this.rebuildActiveCache();
+            this.draw();
+          },
+        },
+        {
+          label: "Clear Window",
+          onClick: () => {
+            s.overlapWin = null;
+            this.updateCodeDrawer();
+            this.draw();
+          },
+        },
+      ]);
+      const note = document.createElement("p");
+      note.className = "sp-note";
+      note.textContent =
+        "Hover horizontally to scrub stab(x). Drag inside the green window to move it, drag its edges to resize, or drag outside to draw a new overlap window.";
+      el.appendChild(note);
+      return;
+    }
+
+    // Tab 6: Segment Tree (1D)
+    addTitle("SegmentTree Mode");
     addBtnGroup([
       {
-        label: "SegTree (Intervals)",
-        active: s.oneDMode === "seg_geom",
+        label: "Elementary Intervals",
+        active: s.segMode === "seg_geom",
         onClick: () => {
-          s.oneDMode = "seg_geom";
+          s.segMode = "seg_geom";
           this.rebuildActiveCache();
           this.renderControls();
           this.updateCodeDrawer();
@@ -1773,21 +2088,10 @@ class SpatialPlayground {
         },
       },
       {
-        label: "SegTree (Lazy)",
-        active: s.oneDMode === "segment",
+        label: "Lazy Range Array",
+        active: s.segMode === "segment",
         onClick: () => {
-          s.oneDMode = "segment";
-          this.rebuildActiveCache();
-          this.renderControls();
-          this.updateCodeDrawer();
-          this.draw();
-        },
-      },
-      {
-        label: "IntervalTree",
-        active: s.oneDMode === "interval",
-        onClick: () => {
-          s.oneDMode = "interval";
+          s.segMode = "segment";
           this.rebuildActiveCache();
           this.renderControls();
           this.updateCodeDrawer();
@@ -1796,7 +2100,7 @@ class SpatialPlayground {
       },
     ]);
 
-    if (s.oneDMode === "seg_geom") {
+    if (s.segMode === "seg_geom") {
       addSelect(
         "Boundary convention",
         s.segClosed,
@@ -1833,36 +2137,6 @@ class SpatialPlayground {
       note.className = "sp-note";
       note.textContent =
         "Lee's 2m - 1 elementary-interval partition over sorted endpoints. Hover horizontally to query stab(x) and stab_count(x) with live union measure, components, and max depth.";
-      el.appendChild(note);
-    } else if (s.oneDMode === "interval") {
-      addSlider("Probe line x", s.probeX, 0.0, 10.0, 0.05, (v) => v.toFixed(2), (v) => {
-        s.probeX = v;
-        this.updateCodeDrawer();
-        this.draw();
-      });
-      addBtnGroup([
-        {
-          label: "New Intervals",
-          onClick: () => {
-            s.seed = (s.seed * 1664525 + 1013904223) >>> 0;
-            Object.assign(s, generateIntervals(18, s.seed));
-            this.rebuildActiveCache();
-            this.draw();
-          },
-        },
-        {
-          label: "Clear Window",
-          onClick: () => {
-            s.overlapWin = null;
-            this.updateCodeDrawer();
-            this.draw();
-          },
-        },
-      ]);
-      const note = document.createElement("p");
-      note.className = "sp-note";
-      note.textContent =
-        "Hover horizontally to scrub stab(x); drag horizontally to sweep a query_overlap(l, r) window.";
       el.appendChild(note);
     } else {
       addSelect(
@@ -1933,6 +2207,41 @@ class SpatialPlayground {
   // Pointer Interaction
   // -------------------------------------------------------------------------
 
+  hitTest2DBox(box, rect, px, py) {
+    const [x0, y0, x1, y1] = rect;
+    const [px0, py1] = worldToPx(box, x0, y0);
+    const [px1, py0] = worldToPx(box, x1, y1);
+    const tol = 9;
+    const corners = [
+      { cx: px0, cy: py0, anchor: [x1, y0], cursor: "nwse-resize" }, // top-left
+      { cx: px1, cy: py0, anchor: [x0, y0], cursor: "nesw-resize" }, // top-right
+      { cx: px0, cy: py1, anchor: [x1, y1], cursor: "nesw-resize" }, // bottom-left
+      { cx: px1, cy: py1, anchor: [x0, y1], cursor: "nwse-resize" }, // bottom-right
+    ];
+    for (const c of corners) {
+      if (Math.hypot(px - c.cx, py - c.cy) <= tol) {
+        return { mode: "resize", anchor: c.anchor, cursor: c.cursor };
+      }
+    }
+    if (px >= px0 && px <= px1 && py >= py0 && py <= py1) {
+      return { mode: "move", cursor: "grab" };
+    }
+    return { mode: "draw", cursor: "crosshair" };
+  }
+
+  hitTest1DWindow(win, px, width) {
+    if (!win) return { mode: "draw", cursor: "crosshair" };
+    const pad = 42;
+    const plotW = Math.max(1, width - 2 * pad);
+    const x1 = pad + (win[0] / 10) * plotW;
+    const x2 = pad + (win[1] / 10) * plotW;
+    const tol = 8;
+    if (Math.abs(px - x1) <= tol) return { mode: "resize_lo", cursor: "ew-resize" };
+    if (Math.abs(px - x2) <= tol) return { mode: "resize_hi", cursor: "ew-resize" };
+    if (px > x1 && px < x2) return { mode: "move", cursor: "grab" };
+    return { mode: "draw", cursor: "crosshair" };
+  }
+
   bindPointerEvents() {
     const getLocalPx = (e) => {
       const rect = this.canvas.getBoundingClientRect();
@@ -1943,15 +2252,30 @@ class SpatialPlayground {
       const [px, py, w, h] = getLocalPx(e);
       const s = this.state;
 
-      if (s.tab === "one_d") {
+      if (s.tab === "interval_tree") {
         this.canvas.setPointerCapture(e.pointerId);
-        if (s.oneDMode === "interval") {
-          const xVal = this.pxTo1D(px, w);
+        const xVal = this.pxTo1D(px, w);
+        const hit = this.hitTest1DWindow(s.overlapWin, px, w);
+        s.winDragMode = hit.mode;
+        if (hit.mode === "move" && s.overlapWin) {
+          s.winMoveOffset = [xVal - s.overlapWin[0], s.overlapWin[1] - s.overlapWin[0]];
+          this.canvas.style.cursor = "grabbing";
+        } else if (hit.mode === "resize_lo" && s.overlapWin) {
+          s.winDragStart = s.overlapWin[1];
+        } else if (hit.mode === "resize_hi" && s.overlapWin) {
+          s.winDragStart = s.overlapWin[0];
+        } else {
           s.winDragStart = xVal;
           s.probeX = xVal;
           s.overlapWin = null;
-          this.draw();
-        } else if (s.oneDMode === "seg_geom") {
+        }
+        this.draw();
+        return;
+      }
+
+      if (s.tab === "segment_tree") {
+        this.canvas.setPointerCapture(e.pointerId);
+        if (s.segMode === "seg_geom") {
           s.probeX = this.pxTo1D(px, w);
           this.updateCodeDrawer();
           this.draw();
@@ -1969,10 +2293,21 @@ class SpatialPlayground {
       const [wx, wy] = pxToWorld(box, px, py);
       if (wx < 0 || wx > 1 || wy < 0 || wy > 1) return;
 
-      if (s.tab === "trees" && s.queryMode === "box") {
+      if (s.tab === "trees" && (s.treeKind === "spatial_btree" || s.queryMode === "box")) {
         this.canvas.setPointerCapture(e.pointerId);
-        s.boxDragStart = [wx, wy];
-        s.boxRect = [wx, wy, wx, wy];
+        const hit = this.hitTest2DBox(box, s.boxRect, px, py);
+        s.boxDragMode = hit.mode;
+        if (hit.mode === "move") {
+          const [x0, y0, x1, y1] = s.boxRect;
+          s.boxMoveOffset = [wx - x0, wy - y0, x1 - x0, y1 - y0];
+          this.canvas.style.cursor = "grabbing";
+        } else if (hit.mode === "resize") {
+          s.boxResizeAnchor = hit.anchor;
+          this.canvas.style.cursor = hit.cursor;
+        } else {
+          s.boxDragStart = [wx, wy];
+          s.boxRect = [wx, wy, wx, wy];
+        }
         this.draw();
         return;
       }
@@ -2029,19 +2364,43 @@ class SpatialPlayground {
       const [px, py, w, h] = getLocalPx(e);
       const s = this.state;
 
-      if (s.tab === "one_d") {
-        if (s.oneDMode === "interval") {
-          const xVal = this.pxTo1D(px, w);
-          s.probeX = xVal;
-          if (s.winDragStart !== null && Math.abs(xVal - s.winDragStart) > 0.12) {
-            s.overlapWin = [
-              Math.min(s.winDragStart, xVal),
-              Math.max(s.winDragStart, xVal),
-            ];
-            this.updateCodeDrawer();
-          }
+      if (s.tab === "interval_tree") {
+        const xVal = this.pxTo1D(px, w);
+        if (s.winDragMode === "move" && s.winMoveOffset) {
+          const [offX, span] = s.winMoveOffset;
+          const lo = Math.max(0, Math.min(10 - span, xVal - offX));
+          s.overlapWin = [Number(lo.toFixed(2)), Number((lo + span).toFixed(2))];
+          this.canvas.style.cursor = "grabbing";
+          this.updateCodeDrawer();
           this.draw();
-        } else if (s.oneDMode === "seg_geom") {
+          return;
+        }
+        if ((s.winDragMode === "resize_lo" || s.winDragMode === "resize_hi") && s.winDragStart !== null) {
+          const lo = Math.min(s.winDragStart, xVal);
+          const hi = Math.max(s.winDragStart, xVal);
+          s.overlapWin = [Number(lo.toFixed(2)), Number(hi.toFixed(2))];
+          this.canvas.style.cursor = "ew-resize";
+          this.updateCodeDrawer();
+          this.draw();
+          return;
+        }
+        s.probeX = xVal;
+        if (s.winDragMode === "draw" && s.winDragStart !== null && Math.abs(xVal - s.winDragStart) > 0.12) {
+          s.overlapWin = [
+            Math.min(s.winDragStart, xVal),
+            Math.max(s.winDragStart, xVal),
+          ];
+          this.updateCodeDrawer();
+        } else if (!s.winDragMode) {
+          this.canvas.style.cursor = this.hitTest1DWindow(s.overlapWin, px, w).cursor;
+        }
+        this.draw();
+        return;
+      }
+
+      if (s.tab === "segment_tree") {
+        this.canvas.style.cursor = "";
+        if (s.segMode === "seg_geom") {
           s.probeX = this.pxTo1D(px, w);
           this.updateCodeDrawer();
           this.draw();
@@ -2061,7 +2420,28 @@ class SpatialPlayground {
         s.hoverWorld = [wx, wy];
       }
 
-      if (s.boxDragStart) {
+      if (s.boxDragMode === "move" && s.boxMoveOffset) {
+        const [ox, oy, bw, bh] = s.boxMoveOffset;
+        const x0 = Math.max(0, Math.min(1 - bw, wx - ox));
+        const y0 = Math.max(0, Math.min(1 - bh, wy - oy));
+        s.boxRect = [x0, y0, x0 + bw, y0 + bh];
+        this.canvas.style.cursor = "grabbing";
+        this.updateCodeDrawer();
+        this.draw();
+        return;
+      }
+
+      if (s.boxDragMode === "resize" && s.boxResizeAnchor) {
+        const [ax, ay] = s.boxResizeAnchor;
+        const cx = Math.max(0, Math.min(1, wx));
+        const cy = Math.max(0, Math.min(1, wy));
+        s.boxRect = [Math.min(ax, cx), Math.min(ay, cy), Math.max(ax, cx), Math.max(ay, cy)];
+        this.updateCodeDrawer();
+        this.draw();
+        return;
+      }
+
+      if (s.boxDragMode === "draw" && s.boxDragStart) {
         const [sx, sy] = s.boxDragStart;
         const cx = Math.max(0, Math.min(1, wx));
         const cy = Math.max(0, Math.min(1, wy));
@@ -2079,6 +2459,14 @@ class SpatialPlayground {
         return;
       }
 
+      if (s.tab === "trees" && (s.treeKind === "spatial_btree" || s.queryMode === "box")) {
+        this.canvas.style.cursor = s.pointerInside
+          ? this.hitTest2DBox(box, s.boxRect, px, py).cursor
+          : "";
+      } else {
+        this.canvas.style.cursor = "";
+      }
+
       if (s.tab === "trees" || s.tab === "barnes_hut") {
         this.draw();
       }
@@ -2087,14 +2475,21 @@ class SpatialPlayground {
     const release = () => {
       const s = this.state;
       s.dragIndex = -1;
+      s.boxDragMode = null;
       s.boxDragStart = null;
+      s.boxMoveOffset = null;
+      s.boxResizeAnchor = null;
+      s.winDragMode = null;
       s.winDragStart = null;
+      s.winMoveOffset = null;
       s.segDragStart = null;
+      this.canvas.style.cursor = "";
     };
     this.canvas.addEventListener("pointerup", release);
     this.canvas.addEventListener("pointercancel", release);
     this.canvas.addEventListener("pointerleave", () => {
       this.state.pointerInside = false;
+      this.canvas.style.cursor = "";
       if (this.state.tab === "barnes_hut") this.draw();
     });
   }
@@ -2138,11 +2533,24 @@ class SpatialPlayground {
     ctx.fillStyle = pal.bg;
     ctx.fillRect(0, 0, this.width, this.height);
 
+    if (this.loadingSubmodule || !this.cache._ready) {
+      ctx.fillStyle = pal.muted;
+      ctx.font = "13px ui-monospace, SFMono-Regular, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText(
+        `Loading ${this.loadingSubmodule || "WebAssembly"} submodule...`,
+        this.width / 2,
+        this.height / 2
+      );
+      ctx.restore();
+      return;
+    }
+
     if (this.state.tab === "trees") {
-      this.hintOverlay.textContent =
-        this.state.queryMode === "box"
-          ? "Drag to draw box query"
-          : "Move pointer to query · Click to add · Drag to move · Shift+click to delete";
+      const isBox = this.state.treeKind === "spatial_btree" || this.state.queryMode === "box";
+      this.hintOverlay.textContent = isBox
+        ? "Drag inside box to move · Drag corners to resize · Drag outside to redraw"
+        : "Move pointer to query · Click to add · Drag to move · Shift+click to delete";
       this.drawTreesTab(ctx, pal);
     } else if (this.state.tab === "wspd") {
       this.hintOverlay.textContent = "Click to add · Drag points live · Shift+click to delete";
@@ -2151,14 +2559,22 @@ class SpatialPlayground {
       this.hintOverlay.textContent = "Click to add · Drag points to watch MST rewire live";
       this.drawMstTab(ctx, pal);
     } else if (this.state.tab === "barnes_hut") {
-      this.hintOverlay.textContent = "Hover to inspect Barnes-Hut cell opening · Click/drag points";
+      this.hintOverlay.textContent = isCompactKernel(this.state.bhKernel)
+        ? "Hover to inspect exact KdTree support ball B(t, h) · Click/drag points"
+        : this.state.bhMethod === "dual_tree"
+          ? "Hover to inspect dual-tree M2L/P2P cell pairs · Click/drag points"
+          : "Hover to inspect Barnes-Hut cell opening · Click/drag points";
       this.drawBarnesHutTab(ctx, pal);
+    } else if (this.state.tab === "interval_tree") {
+      this.hintOverlay.textContent =
+        "Move pointer to stab(x) · Drag inside window to move · Drag edges to resize";
+      this.drawIntervalTreeTab(ctx, pal);
     } else {
       this.hintOverlay.textContent =
-        this.state.oneDMode === "interval"
-          ? "Move pointer to stab(x) · Drag to sweep overlap window [l, r]"
+        this.state.segMode === "seg_geom"
+          ? "Move pointer to scrub stab(x) and stab_count(x) across elementary intervals"
           : "Drag across bars to select range [start, end)";
-      this.drawOneDTab(ctx, pal);
+      this.drawSegmentTreeTab(ctx, pal);
     }
 
     ctx.restore();
@@ -2349,6 +2765,18 @@ class SpatialPlayground {
       ctx.strokeStyle = pal.teal;
       ctx.lineWidth = 1.8;
       ctx.strokeRect(px0, py0, px1 - px0, py1 - py0);
+      // Corner resize handles
+      const hs = 3.5;
+      ctx.fillStyle = pal.bg;
+      for (const [hx, hy] of [
+        [px0, py0],
+        [px1, py0],
+        [px0, py1],
+        [px1, py1],
+      ]) {
+        ctx.fillRect(hx - hs, hy - hs, hs * 2, hs * 2);
+        ctx.strokeRect(hx - hs, hy - hs, hs * 2, hs * 2);
+      }
       for (const id of hits) highlight.set(id, { color: pal.teal, r: 5.4 });
       querySummary = `${hits.length} inside box`;
     } else if (s.queryMode === "knn") {
@@ -2697,96 +3125,301 @@ class SpatialPlayground {
       }
     }
 
+    // 2. Compact-support KdTree hover inspection & exact telemetry
+    if (c.isCompact) {
+      const [tx, ty] = s.hoverWorld;
+      const [tpx, tpy] = worldToPx(box, tx, ty);
+      const r = s.bhParam;
+      const r2 = r * r;
+      let hoverEnclosed = 0;
+      let hoverOverlap = 0;
+      let hoverPruned = 0;
+
+      if (c.nNodes > 0) {
+        if (s.bhShowCells) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(box.x0, box.y0, box.size, box.size);
+          ctx.clip();
+        }
+        for (let u = 0; u < c.nNodes; u++) {
+          if (c.splitDim[u] >= 0) continue;
+          const xLo = c.aabbMins[2 * u];
+          const yLo = c.aabbMins[2 * u + 1];
+          const xHi = c.aabbMaxs[2 * u];
+          const yHi = c.aabbMaxs[2 * u + 1];
+          const dxMin = tx < xLo ? xLo - tx : tx > xHi ? tx - xHi : 0;
+          const dyMin = ty < yLo ? yLo - ty : ty > yHi ? ty - yHi : 0;
+          const minD2 = dxMin * dxMin + dyMin * dyMin;
+          const dxMax = Math.max(Math.abs(tx - xLo), Math.abs(tx - xHi));
+          const dyMax = Math.max(Math.abs(ty - yLo), Math.abs(ty - yHi));
+          const maxD2 = dxMax * dxMax + dyMax * dyMax;
+
+          if (maxD2 <= r2) {
+            hoverEnclosed++;
+            if (s.bhShowCells) {
+              const [x0, y1] = worldToPx(box, xLo, yLo);
+              const [x1, y0] = worldToPx(box, xHi, yHi);
+              ctx.fillStyle = pal.tealFill;
+              ctx.fillRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
+              ctx.strokeStyle = pal.teal;
+              ctx.lineWidth = 1.25;
+              ctx.strokeRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
+            }
+          } else if (minD2 <= r2) {
+            hoverOverlap++;
+            if (s.bhShowCells) {
+              const [x0, y1] = worldToPx(box, xLo, yLo);
+              const [x1, y0] = worldToPx(box, xHi, yHi);
+              ctx.fillStyle = pal.amberFill;
+              ctx.fillRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
+              ctx.strokeStyle = pal.amber;
+              ctx.lineWidth = 1.25;
+              ctx.strokeRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
+            }
+          } else {
+            hoverPruned++;
+          }
+        }
+        if (s.bhShowCells) {
+          ctx.restore();
+          drawLpBall(ctx, box, tx, ty, r, "euclidean", pal.primary, pal.primaryFill, true);
+          ctx.beginPath();
+          ctx.arc(tpx, tpy, 5.2, 0, Math.PI * 2);
+          ctx.fillStyle = pal.primary;
+          ctx.fill();
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+      }
+
+      const qFlat = new Float64Array([tx, ty]);
+      const hoverSum = c.tree.radius_kernel_sum(qFlat, r, s.bhKernel, null)[0] || 0;
+      const hoverHits = c.tree.count_radius(qFlat, r)[0] || 0;
+
+      let hlMap = null;
+      if (s.bhShowCells) {
+        hlMap = new Map();
+        const nPts = pts.length / 2;
+        for (let i = 0; i < nPts; i++) {
+          const dx = pts[2 * i] - tx;
+          const dy = pts[2 * i + 1] - ty;
+          if (dx * dx + dy * dy <= r2) {
+            hlMap.set(i, { color: pal.primary, r: 4.1 });
+          }
+        }
+      }
+      drawPoints(ctx, box, pts, pal, hlMap, 3.0);
+
+      this.setTelemetry([
+        ["Backend", "KdTree (exact)"],
+        ["Rel L2 error", "0 (exact)"],
+        ["Support pts", `${hoverHits} (Φ = ${hoverSum.toFixed(2)})`],
+        ["Leaves", `${hoverPruned} pruned · ${hoverOverlap} hit · ${hoverEnclosed} full`],
+        ["Eval", `${c.evalMs.toFixed(2)} ms`],
+      ]);
+      return;
+    }
+
     // 2. Hover cell-opening visualization on cached QuadTree structure
     let hoverFar = 0;
     let hoverDirect = 0;
     if (s.bhShowCells && c.nNodes > 0) {
       const [tx, ty] = s.hoverWorld;
       const [tpx, tpy] = worldToPx(box, tx, ty);
-      const stack = [0];
       ctx.save();
       ctx.beginPath();
       ctx.rect(box.x0, box.y0, box.size, box.size);
       ctx.clip();
 
-      while (stack.length > 0) {
-        const u = stack.pop();
-        if (c.counts[u] === 0) continue;
-        const cx = c.cellCenters[2 * u];
-        const cy = c.cellCenters[2 * u + 1];
-        const side = c.cellSides[u];
-        const half = side * 0.5;
-        const centX = c.centroids[2 * u];
-        const centY = c.centroids[2 * u + 1];
-        const dist = Math.hypot(tx - centX, ty - centY);
-
-        let hasChild = false;
-        for (let q = 0; q < 4; q++) {
-          if (c.children[4 * u + q] >= 0) hasChild = true;
-        }
-
-        const [x0, y1] = worldToPx(box, cx - half, cy - half);
-        const [x1, y0] = worldToPx(box, cx + half, cy + half);
-
-        if (hasChild && s.bhTheta > 0 && dist > 1e-12 && side / dist < s.bhTheta) {
-          // Accepted far-field cell
-          hoverFar++;
-          ctx.fillStyle = pal.tealFill;
-          ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
-          ctx.strokeStyle = pal.teal;
-          ctx.lineWidth = 1.25;
-          ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
-
-          const [cpx, cpy] = worldToPx(box, centX, centY);
-          ctx.beginPath();
-          ctx.arc(cpx, cpy, 2.5, 0, Math.PI * 2);
-          ctx.fillStyle = pal.teal;
-          ctx.fill();
-        } else if (hasChild) {
+      if (s.bhMethod === "dual_tree") {
+        // Locate target leaf cell containing or nearest to pointer
+        let targetLeaf = 0;
+        let bestLeafDist = Infinity;
+        for (let u = 0; u < c.nNodes; u++) {
+          if (c.counts[u] === 0) continue;
+          let hasChild = false;
           for (let q = 0; q < 4; q++) {
-            const ch = c.children[4 * u + q];
-            if (ch >= 0) stack.push(ch);
+            if (c.children[4 * u + q] >= 0) hasChild = true;
           }
-        } else {
-          // Opened leaf (direct evaluation)
-          hoverDirect += c.counts[u];
-          ctx.fillStyle = pal.amberFill;
-          ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
-          ctx.strokeStyle = pal.amber;
-          ctx.lineWidth = 1.25;
-          ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+          if (hasChild) continue;
+          const cx = c.cellCenters[2 * u];
+          const cy = c.cellCenters[2 * u + 1];
+          const half = c.cellSides[u] * 0.5;
+          const inside =
+            tx >= cx - half && tx <= cx + half && ty >= cy - half && ty <= cy + half;
+          const d = inside ? -1 : Math.hypot(tx - cx, ty - cy);
+          if (d < bestLeafDist) {
+            bestLeafDist = d;
+            targetLeaf = u;
+          }
         }
-      }
 
-      // Target marker
-      ctx.beginPath();
-      ctx.arc(tpx, tpy, 5.2, 0, Math.PI * 2);
-      ctx.fillStyle = pal.primary;
-      ctx.fill();
-      ctx.strokeStyle = "#ffffff";
-      ctx.lineWidth = 1.6;
-      ctx.stroke();
+        const qx = c.cellCenters[2 * targetLeaf];
+        const qy = c.cellCenters[2 * targetLeaf + 1];
+        const qSide = c.cellSides[targetLeaf];
+        const [qpx, qpy] = worldToPx(box, qx, qy);
+
+        // Walk source tree against targetLeaf using two-sided MAC (s_u + s_v) / d < theta
+        const stack = [0];
+        while (stack.length > 0) {
+          const v = stack.pop();
+          if (c.counts[v] === 0) continue;
+          const cx = c.cellCenters[2 * v];
+          const cy = c.cellCenters[2 * v + 1];
+          const vSide = c.cellSides[v];
+          const half = vSide * 0.5;
+          const centX = c.centroids[2 * v];
+          const centY = c.centroids[2 * v + 1];
+          const dist = Math.hypot(qx - centX, qy - centY);
+
+          let hasChild = false;
+          for (let q = 0; q < 4; q++) {
+            if (c.children[4 * v + q] >= 0) hasChild = true;
+          }
+
+          const [x0, y1] = worldToPx(box, cx - half, cy - half);
+          const [x1, y0] = worldToPx(box, cx + half, cy + half);
+
+          if (
+            v !== targetLeaf &&
+            s.bhTheta > 0 &&
+            dist > 1e-12 &&
+            (qSide + vSide) / dist < s.bhTheta
+          ) {
+            hoverFar++;
+            ctx.fillStyle = pal.tealFill;
+            ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+            ctx.strokeStyle = pal.teal;
+            ctx.lineWidth = 1.25;
+            ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+
+            const [cpx, cpy] = worldToPx(box, centX, centY);
+            ctx.save();
+            ctx.setLineDash([3, 3]);
+            ctx.strokeStyle = pal.teal;
+            ctx.globalAlpha = 0.45;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(cpx, cpy);
+            ctx.lineTo(qpx, qpy);
+            ctx.stroke();
+            ctx.restore();
+          } else if (hasChild) {
+            for (let q = 0; q < 4; q++) {
+              const ch = c.children[4 * v + q];
+              if (ch >= 0) stack.push(ch);
+            }
+          } else {
+            hoverDirect += c.counts[v];
+            ctx.fillStyle = pal.amberFill;
+            ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+            ctx.strokeStyle = pal.amber;
+            ctx.lineWidth = 1.25;
+            ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+          }
+        }
+
+        // Highlight target leaf cell u in primary crimson
+        const qHalf = qSide * 0.5;
+        const [qx0, qy1] = worldToPx(box, qx - qHalf, qy - qHalf);
+        const [qx1, qy0] = worldToPx(box, qx + qHalf, qy + qHalf);
+        ctx.fillStyle = pal.primaryFill;
+        ctx.fillRect(qx0, qy0, qx1 - qx0, qy1 - qy0);
+        ctx.strokeStyle = pal.primary;
+        ctx.lineWidth = 2.0;
+        ctx.strokeRect(qx0, qy0, qx1 - qx0, qy1 - qy0);
+      } else {
+        const stack = [0];
+        while (stack.length > 0) {
+          const u = stack.pop();
+          if (c.counts[u] === 0) continue;
+          const cx = c.cellCenters[2 * u];
+          const cy = c.cellCenters[2 * u + 1];
+          const side = c.cellSides[u];
+          const half = side * 0.5;
+          const centX = c.centroids[2 * u];
+          const centY = c.centroids[2 * u + 1];
+          const dist = Math.hypot(tx - centX, ty - centY);
+
+          let hasChild = false;
+          for (let q = 0; q < 4; q++) {
+            if (c.children[4 * u + q] >= 0) hasChild = true;
+          }
+
+          const [x0, y1] = worldToPx(box, cx - half, cy - half);
+          const [x1, y0] = worldToPx(box, cx + half, cy + half);
+
+          if (hasChild && s.bhTheta > 0 && dist > 1e-12 && side / dist < s.bhTheta) {
+            hoverFar++;
+            ctx.fillStyle = pal.tealFill;
+            ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+            ctx.strokeStyle = pal.teal;
+            ctx.lineWidth = 1.25;
+            ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+
+            const [cpx, cpy] = worldToPx(box, centX, centY);
+            ctx.beginPath();
+            ctx.arc(cpx, cpy, 2.5, 0, Math.PI * 2);
+            ctx.fillStyle = pal.teal;
+            ctx.fill();
+          } else if (hasChild) {
+            for (let q = 0; q < 4; q++) {
+              const ch = c.children[4 * u + q];
+              if (ch >= 0) stack.push(ch);
+            }
+          } else {
+            hoverDirect += c.counts[u];
+            ctx.fillStyle = pal.amberFill;
+            ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+            ctx.strokeStyle = pal.amber;
+            ctx.lineWidth = 1.25;
+            ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+          }
+        }
+
+        // Target marker
+        ctx.beginPath();
+        ctx.arc(tpx, tpy, 5.2, 0, Math.PI * 2);
+        ctx.fillStyle = pal.primary;
+        ctx.fill();
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      }
       ctx.restore();
     }
 
     drawPoints(ctx, box, pts, pal, null, 3.0);
 
-    const total = c.directEvals + c.farEvals;
-    const farPct = total > 0 ? (100 * c.farEvals) / total : 0;
-    this.setTelemetry([
-      ["Rel L2 error", c.relL2 < 1e-12 ? "0 (exact)" : c.relL2.toExponential(2)],
-      ["Direct", c.directEvals],
-      ["Far-field", `${c.farEvals} (${farPct.toFixed(0)}%)`],
-      ["Hover cells", `${hoverFar} far / ${hoverDirect} direct`],
-      ["Eval", `${c.evalMs.toFixed(2)} ms`],
-    ]);
+    if (s.bhMethod === "dual_tree") {
+      this.setTelemetry([
+        ["Rel L2 error", c.relL2 < 1e-12 ? "0 (exact)" : c.relL2.toExponential(2)],
+        ["P2P", c.p2pEvals],
+        ["M2L", c.m2lEvals],
+        ["M2P", c.m2pEvals],
+        ["Hover", `${hoverFar} M2L / ${hoverDirect} P2P`],
+        ["Eval", `${c.evalMs.toFixed(2)} ms`],
+      ]);
+    } else {
+      const total = c.directEvals + c.farEvals;
+      const farPct = total > 0 ? (100 * c.farEvals) / total : 0;
+      this.setTelemetry([
+        ["Rel L2 error", c.relL2 < 1e-12 ? "0 (exact)" : c.relL2.toExponential(2)],
+        ["Direct", c.directEvals],
+        ["Far-field", `${c.farEvals} (${farPct.toFixed(0)}%)`],
+        ["Hover cells", `${hoverFar} far / ${hoverDirect} direct`],
+        ["Eval", `${c.evalMs.toFixed(2)} ms`],
+      ]);
+    }
   }
 
   // -------------------------------------------------------------------------
-  // Tab 5: Ordered & Interval (1D)
+  // Tab 5: Interval Tree (1D)
   // -------------------------------------------------------------------------
 
-  drawOneDTab(ctx, pal) {
+  drawIntervalTreeTab(ctx, pal) {
     const s = this.state;
     const c = this.cache;
     const padX = 42;
@@ -2800,7 +3433,129 @@ class SpatialPlayground {
     ctx.strokeStyle = pal.border;
     ctx.strokeRect(padX, padTop, plotW, plotH);
 
-    if (s.oneDMode === "seg_geom") {
+    const toX = (v) => padX + (v / 10) * plotW;
+
+    // Vertical grid & axis ticks
+    ctx.font = "11px ui-monospace, SFMono-Regular, monospace";
+    ctx.textAlign = "center";
+    for (let t = 0; t <= 10; t += 2) {
+      const gx = toX(t);
+      ctx.strokeStyle = pal.grid;
+      ctx.beginPath();
+      ctx.moveTo(gx, padTop);
+      ctx.lineTo(gx, padTop + plotH);
+      ctx.stroke();
+      ctx.fillStyle = pal.muted;
+      ctx.fillText(String(t), gx, padTop + plotH + 16);
+    }
+
+    // Draggable overlap window shading
+    let overlapSet = new Set();
+    let pointSet = new Set();
+    if (s.overlapWin) {
+      const [lo, hi] = s.overlapWin;
+      for (const id of c.tree.query_overlap(lo, hi)) overlapSet.add(id);
+      for (const id of c.tree.query_points(lo, hi)) pointSet.add(id);
+      const x1 = toX(lo);
+      const x2 = toX(hi);
+      ctx.fillStyle = pal.tealFill;
+      ctx.fillRect(x1, padTop, x2 - x1, plotH);
+      ctx.strokeStyle = pal.teal;
+      ctx.lineWidth = 1.8;
+      ctx.strokeRect(x1, padTop, x2 - x1, plotH);
+      // Edge grip bars on left/right window edges
+      const midY = padTop + plotH * 0.5;
+      ctx.fillStyle = pal.teal;
+      ctx.fillRect(x1 - 2, midY - 14, 4, 28);
+      ctx.fillRect(x2 - 2, midY - 14, 4, 28);
+    }
+
+    // Stab query
+    const stabbed = new Set(c.tree.stab(s.probeX));
+
+    // Draw interval bars by lane
+    const m = s.intervals.length / 2;
+    const laneH = (plotH - 36) / Math.max(1, c.nLanes);
+    const barH = Math.min(14, Math.max(6, laneH * 0.56));
+    for (let i = 0; i < m; i++) {
+      const lo = s.intervals[2 * i];
+      const hi = s.intervals[2 * i + 1];
+      const y = padTop + 12 + c.lanes[i] * laneH;
+      const x1 = toX(lo);
+      const x2 = toX(hi);
+      const isStab = stabbed.has(i);
+      const isOver = overlapSet.has(i);
+
+      ctx.fillStyle = isStab ? pal.primary : isOver ? pal.teal : pal.muted;
+      ctx.globalAlpha = isStab || isOver ? 0.92 : 0.45;
+      ctx.beginPath();
+      ctx.roundRect(x1, y, Math.max(3, x2 - x1), barH, 3);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+
+    // 1D indexed points along bottom baseline
+    const baseY = padTop + plotH - 12;
+    ctx.strokeStyle = pal.border;
+    ctx.beginPath();
+    ctx.moveTo(padX, baseY);
+    ctx.lineTo(padX + plotW, baseY);
+    ctx.stroke();
+
+    for (let i = 0; i < s.pts1d.length; i++) {
+      const px = toX(s.pts1d[i]);
+      const inWin = pointSet.has(i);
+      ctx.beginPath();
+      ctx.arc(px, baseY, inWin ? 5 : 3.4, 0, Math.PI * 2);
+      ctx.fillStyle = inWin ? pal.teal : pal.point;
+      ctx.fill();
+    }
+
+    // Probe line x
+    const probePx = toX(s.probeX);
+    ctx.save();
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = pal.primary;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(probePx, padTop);
+    ctx.lineTo(probePx, padTop + plotH);
+    ctx.stroke();
+    ctx.restore();
+
+    const items = [
+      ["Intervals", m],
+      ["probe x", s.probeX.toFixed(2)],
+      ["stab(x)", `${stabbed.size} hits`],
+    ];
+    if (s.overlapWin) {
+      items.push(
+        ["Window", `[${s.overlapWin[0].toFixed(2)}, ${s.overlapWin[1].toFixed(2)}]`],
+        ["Overlaps", `${overlapSet.size} ivs · ${pointSet.size} pts`]
+      );
+    }
+    this.setTelemetry(items);
+  }
+
+  // -------------------------------------------------------------------------
+  // Tab 6: Segment Tree (1D)
+  // -------------------------------------------------------------------------
+
+  drawSegmentTreeTab(ctx, pal) {
+    const s = this.state;
+    const c = this.cache;
+    const padX = 42;
+    const padTop = 34;
+    const padBot = 46;
+    const plotW = Math.max(100, this.width - 2 * padX);
+    const plotH = Math.max(100, this.height - padTop - padBot);
+
+    ctx.fillStyle = pal.plotBg;
+    ctx.fillRect(padX, padTop, plotW, plotH);
+    ctx.strokeStyle = pal.border;
+    ctx.strokeRect(padX, padTop, plotW, plotH);
+
+    if (s.segMode === "seg_geom") {
       const toX = (v) => padX + (v / 10) * plotW;
       const eps = c.endpoints || [];
 
@@ -2884,107 +3639,6 @@ class SpatialPlayground {
       return;
     }
 
-    if (s.oneDMode === "interval") {
-      const toX = (v) => padX + (v / 10) * plotW;
-
-      // Vertical grid & axis ticks
-      ctx.font = "11px ui-monospace, SFMono-Regular, monospace";
-      ctx.textAlign = "center";
-      for (let t = 0; t <= 10; t += 2) {
-        const gx = toX(t);
-        ctx.strokeStyle = pal.grid;
-        ctx.beginPath();
-        ctx.moveTo(gx, padTop);
-        ctx.lineTo(gx, padTop + plotH);
-        ctx.stroke();
-        ctx.fillStyle = pal.muted;
-        ctx.fillText(String(t), gx, padTop + plotH + 16);
-      }
-
-      // Overlap window shading
-      let overlapSet = new Set();
-      let pointSet = new Set();
-      if (s.overlapWin) {
-        const [lo, hi] = s.overlapWin;
-        for (const id of c.tree.query_overlap(lo, hi)) overlapSet.add(id);
-        for (const id of c.tree.query_points(lo, hi)) pointSet.add(id);
-        const x1 = toX(lo);
-        const x2 = toX(hi);
-        ctx.fillStyle = pal.tealFill;
-        ctx.fillRect(x1, padTop, x2 - x1, plotH);
-        ctx.strokeStyle = pal.teal;
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(x1, padTop, x2 - x1, plotH);
-      }
-
-      // Stab query
-      const stabbed = new Set(c.tree.stab(s.probeX));
-
-      // Draw interval bars by lane
-      const m = s.intervals.length / 2;
-      const laneH = (plotH - 36) / Math.max(1, c.nLanes);
-      const barH = Math.min(14, Math.max(6, laneH * 0.56));
-      for (let i = 0; i < m; i++) {
-        const lo = s.intervals[2 * i];
-        const hi = s.intervals[2 * i + 1];
-        const y = padTop + 12 + c.lanes[i] * laneH;
-        const x1 = toX(lo);
-        const x2 = toX(hi);
-        const isStab = stabbed.has(i);
-        const isOver = overlapSet.has(i);
-
-        ctx.fillStyle = isStab ? pal.primary : isOver ? pal.teal : pal.muted;
-        ctx.globalAlpha = isStab || isOver ? 0.92 : 0.45;
-        ctx.beginPath();
-        ctx.roundRect(x1, y, Math.max(3, x2 - x1), barH, 3);
-        ctx.fill();
-        ctx.globalAlpha = 1;
-      }
-
-      // 1D indexed points along bottom baseline
-      const baseY = padTop + plotH - 12;
-      ctx.strokeStyle = pal.border;
-      ctx.beginPath();
-      ctx.moveTo(padX, baseY);
-      ctx.lineTo(padX + plotW, baseY);
-      ctx.stroke();
-
-      for (let i = 0; i < s.pts1d.length; i++) {
-        const px = toX(s.pts1d[i]);
-        const inWin = pointSet.has(i);
-        ctx.beginPath();
-        ctx.arc(px, baseY, inWin ? 5 : 3.4, 0, Math.PI * 2);
-        ctx.fillStyle = inWin ? pal.teal : pal.point;
-        ctx.fill();
-      }
-
-      // Probe line x
-      const probePx = toX(s.probeX);
-      ctx.save();
-      ctx.setLineDash([5, 4]);
-      ctx.strokeStyle = pal.primary;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(probePx, padTop);
-      ctx.lineTo(probePx, padTop + plotH);
-      ctx.stroke();
-      ctx.restore();
-
-      const items = [
-        ["Intervals", m],
-        ["probe x", s.probeX.toFixed(2)],
-        ["stab(x)", `${stabbed.size} hits`],
-      ];
-      if (s.overlapWin) {
-        items.push(
-          ["Window", `[${s.overlapWin[0].toFixed(2)}, ${s.overlapWin[1].toFixed(2)}]`],
-          ["Overlaps", `${overlapSet.size} ivs · ${pointSet.size} pts`]
-        );
-      }
-      this.setTelemetry(items);
-      return;
-    }
-
     // SegmentTree bar chart
     const vals = s.segValues;
     const n = vals.length;
@@ -3050,13 +3704,8 @@ class SpatialPlayground {
 // Bootstrap (Supports Zensical / MkDocs Instant Navigation)
 // ---------------------------------------------------------------------------
 
-let wasmReadyPromise = null;
-
-function ensureWasm() {
-  if (!wasmReadyPromise) {
-    wasmReadyPromise = initWasm();
-  }
-  return wasmReadyPromise;
+function ensureInitialWasm() {
+  return loadWasmSubmodule("kdtree");
 }
 
 async function mountPlaygrounds() {
@@ -3068,7 +3717,7 @@ async function mountPlaygrounds() {
     el.dataset.spMounted = "1";
     el.innerHTML = '<div class="sp-loading">Loading spatial-trees WebAssembly kernel...</div>';
     try {
-      await ensureWasm();
+      await ensureInitialWasm();
       new SpatialPlayground(el);
     } catch (err) {
       el.innerHTML = `<div class="sp-error">Failed to load WebAssembly module: ${String(err)}</div>`;

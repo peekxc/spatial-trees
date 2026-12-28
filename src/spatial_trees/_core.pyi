@@ -118,6 +118,7 @@ class _KdTree:
         p: float | None = None,
         leaf_size: int = 16,
         split_rule: str = "sliding_midpoint",
+        copy_data: bool = True,
     ) -> None: ...
     @property
     def n_points(self) -> int: ...
@@ -135,6 +136,8 @@ class _KdTree:
     def split_rule(self) -> str: ...
     @property
     def layout(self) -> str: ...
+    @property
+    def copy_data(self) -> bool: ...
     def bounds(self) -> tuple[NDArray[np.float64], NDArray[np.float64]] | None: ...
     def points(self) -> NDArray[np.float64]: ...
     def query_knn(
@@ -148,6 +151,19 @@ class _KdTree:
         queries: NDArray[np.float64],
         radius: float,
     ) -> NDArray[np.int64]: ...
+    def radius_means(
+        self,
+        queries: NDArray[np.float64],
+        radius: float,
+        kernel: str = "uniform",
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+    def radius_kernel_sum(
+        self,
+        queries: NDArray[np.float64],
+        radius: float,
+        kernel: str = "uniform",
+        weights: NDArray[np.float64] | None = None,
+    ) -> NDArray[np.float64]: ...
     def query_box(
         self,
         low: NDArray[np.float64],
@@ -193,6 +209,8 @@ class _CoverTree:
     @property
     def metric(self) -> str: ...
     @property
+    def layout(self) -> str: ...
+    @property
     def height(self) -> int: ...
     @property
     def root_radius(self) -> float: ...
@@ -200,11 +218,12 @@ class _CoverTree:
     def level_range(self) -> tuple[int, int] | None: ...
     def level_counts(self) -> list[tuple[int, int]]: ...
     def points(self) -> NDArray[np.float64]: ...
+    def condensed_distances(self) -> NDArray[np.float64] | None: ...
     def net_at_level(self, level: int) -> NDArray[np.int64]: ...
     def net_at_radius(self, radius: float) -> NDArray[np.int64]: ...
     def insert(self, points: NDArray[np.float64]) -> NDArray[np.int64]: ...
     def remove(self, indices: NDArray[np.int64]) -> None: ...
-    def compact(self) -> None: ...
+    def compact(self, layout: str = "veb") -> None: ...
     def verify_invariants(self) -> None: ...
     def query_knn(
         self,
@@ -260,7 +279,8 @@ class _QuadTree:
     def query_knn(
         self,
         queries: NDArray[np.float64],
-        k: int,
+        k: int = 1,
+        eps: float = 0.0,
     ) -> tuple[NDArray[np.int64], NDArray[np.float64]]: ...
     def query_radius(
         self,
@@ -288,69 +308,47 @@ class _QuadTree:
     ) -> tuple[NDArray[np.float64], BhStats]: ...
     def structure(self) -> QuadStructureTuple: ...
 
-def dual_kdtree_knn(
-    query_tree: _KdTree,
-    ref_tree: _KdTree,
+type _CoreTree = _KdTree | _CoverTree | _QuadTree | _GreedyTree | _SplitTree
+
+def dual_tree_knn(
+    query_tree: _CoreTree,
+    ref_tree: _CoreTree,
     k: int,
     config: ConfigTuple,
 ) -> tuple[NDArray[np.int64], NDArray[np.float64], StatsTuple]: ...
-def dual_kdtree_radius(
-    query_tree: _KdTree,
-    ref_tree: _KdTree,
+def dual_tree_radius(
+    query_tree: _CoreTree,
+    ref_tree: _CoreTree,
     radius: float,
     config: ConfigTuple,
 ) -> tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.float64], StatsTuple]: ...
-def dual_kdtree_mst(
-    tree: _KdTree,
+def dual_tree_mst(
+    tree: _CoreTree,
     config: ConfigTuple,
 ) -> tuple[NDArray[np.int64], NDArray[np.float64], StatsTuple]: ...
-def dual_kdtree_mutual_reachability_mst(
-    tree: _KdTree,
+def dual_tree_mutual_reachability_mst(
+    tree: _CoreTree,
     core_distances: NDArray[np.float64],
     config: ConfigTuple,
 ) -> tuple[NDArray[np.int64], NDArray[np.float64], StatsTuple]: ...
-def dual_covertree_knn(
-    query_tree: _CoverTree,
-    ref_tree: _CoverTree,
-    k: int,
-    config: ConfigTuple,
-) -> tuple[NDArray[np.int64], NDArray[np.float64], StatsTuple]: ...
-def dual_covertree_radius(
-    query_tree: _CoverTree,
-    ref_tree: _CoverTree,
-    radius: float,
-    config: ConfigTuple,
-) -> tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.float64], StatsTuple]: ...
-def dual_covertree_mst(
-    tree: _CoverTree,
-    config: ConfigTuple,
-) -> tuple[NDArray[np.int64], NDArray[np.float64], StatsTuple]: ...
-def dual_covertree_mutual_reachability_mst(
-    tree: _CoverTree,
-    core_distances: NDArray[np.float64],
-    config: ConfigTuple,
-) -> tuple[NDArray[np.int64], NDArray[np.float64], StatsTuple]: ...
-def dual_quadtree_knn(
+
+type DualKernelStatsTuple = tuple[int, int, int, StatsTuple]
+type DualKernelTravTuple = tuple[str, bool, bool, int]
+
+def dual_quadtree_kernel_sum_vector(
     query_tree: _QuadTree,
     ref_tree: _QuadTree,
-    k: int,
-    config: ConfigTuple,
-) -> tuple[NDArray[np.int64], NDArray[np.float64], StatsTuple]: ...
-def dual_quadtree_radius(
+    sources: NDArray[np.float64],
+    kernel_cfg: BhConfig,
+    trav_cfg: DualKernelTravTuple,
+) -> tuple[NDArray[np.float64], DualKernelStatsTuple]: ...
+def dual_quadtree_kernel_sum_scalar(
     query_tree: _QuadTree,
     ref_tree: _QuadTree,
-    radius: float,
-    config: ConfigTuple,
-) -> tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.float64], StatsTuple]: ...
-def dual_quadtree_mst(
-    tree: _QuadTree,
-    config: ConfigTuple,
-) -> tuple[NDArray[np.int64], NDArray[np.float64], StatsTuple]: ...
-def dual_quadtree_mutual_reachability_mst(
-    tree: _QuadTree,
-    core_distances: NDArray[np.float64],
-    config: ConfigTuple,
-) -> tuple[NDArray[np.int64], NDArray[np.float64], StatsTuple]: ...
+    sources: NDArray[np.float64],
+    kernel_cfg: BhConfig,
+    trav_cfg: DualKernelTravTuple,
+) -> tuple[NDArray[np.float64], DualKernelStatsTuple]: ...
 
 class _GreedyTree:
     def __init__(
@@ -360,12 +358,16 @@ class _GreedyTree:
         p: float | None = None,
         start: int = 0,
         layout: str = "dfs",
+        method: str = "auto",
+        approx: float = 1.0,
     ) -> None: ...
     @staticmethod
     def from_square(
         matrix: NDArray[np.float64],
         start: int = 0,
         layout: str = "dfs",
+        method: str = "auto",
+        approx: float = 1.0,
     ) -> _GreedyTree: ...
     @staticmethod
     def from_condensed(
@@ -373,6 +375,8 @@ class _GreedyTree:
         condensed: NDArray[np.float64],
         start: int = 0,
         layout: str = "dfs",
+        method: str = "auto",
+        approx: float = 1.0,
     ) -> _GreedyTree: ...
     @property
     def n_points(self) -> int: ...
@@ -386,7 +390,12 @@ class _GreedyTree:
     def metric(self) -> str: ...
     @property
     def layout(self) -> str: ...
+    @property
+    def approx(self) -> float: ...
+    @property
+    def root_radius(self) -> float: ...
     def points(self) -> NDArray[np.float64]: ...
+    def condensed_distances(self) -> NDArray[np.float64] | None: ...
     def compact(self, layout: str = "veb") -> None: ...
     def permutation(
         self,
@@ -412,27 +421,16 @@ class _GreedyTree:
     def verify_invariants(self) -> None: ...
     def structure(self) -> GreedyStructureTuple: ...
 
-def dual_greedytree_knn(
-    query_tree: _GreedyTree,
-    ref_tree: _GreedyTree,
-    k: int,
-    config: ConfigTuple,
-) -> tuple[NDArray[np.int64], NDArray[np.float64], StatsTuple]: ...
-def dual_greedytree_radius(
-    query_tree: _GreedyTree,
-    ref_tree: _GreedyTree,
-    radius: float,
-    config: ConfigTuple,
-) -> tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.float64], StatsTuple]: ...
-def dual_greedytree_mst(
-    tree: _GreedyTree,
-    config: ConfigTuple,
-) -> tuple[NDArray[np.int64], NDArray[np.float64], StatsTuple]: ...
-def dual_greedytree_mutual_reachability_mst(
-    tree: _GreedyTree,
-    core_distances: NDArray[np.float64],
-    config: ConfigTuple,
-) -> tuple[NDArray[np.int64], NDArray[np.float64], StatsTuple]: ...
+def py_greedy_permutation(
+    points: NDArray[np.float64],
+    metric: str = "euclidean",
+    p: float | None = None,
+    start: int = 0,
+    method: str = "auto",
+    approx: float = 1.0,
+    max_points: int | None = None,
+    min_radius: float | None = None,
+) -> tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.float64]]: ...
 def prim_coords_mst(
     points: NDArray[np.float64],
     metric: str = "euclidean",
@@ -700,23 +698,6 @@ class _SplitTree:
         low: NDArray[np.float64],
         high: NDArray[np.float64],
     ) -> NDArray[np.int64]: ...
-    def dual_knn(
-        self,
-        ref_tree: _SplitTree,
-        k: int,
-        config: ConfigTuple,
-    ) -> tuple[NDArray[np.int64], NDArray[np.float64], StatsTuple]: ...
-    def dual_radius(
-        self,
-        ref_tree: _SplitTree,
-        radius: float,
-        config: ConfigTuple,
-    ) -> tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.float64], StatsTuple]: ...
-    def mst(
-        self,
-        config: ConfigTuple,
-        core_distances: NDArray[np.float64] | None = None,
-    ) -> tuple[NDArray[np.int64], NDArray[np.float64], StatsTuple]: ...
     def structure(self) -> SplitStructureTuple: ...
 
 class _Wspd:
@@ -737,7 +718,11 @@ class _Wspd:
     def verify_invariants(self) -> None: ...
     def closest_pair(self) -> tuple[int, int, float] | None: ...
     def k_closest_pairs(self, k: int) -> tuple[NDArray[np.int64], NDArray[np.float64]]: ...
-    def spanner(self) -> tuple[NDArray[np.int64], NDArray[np.float64], float]: ...
+    def spanner(
+        self,
+        method: str = "wspd",
+        t: float | None = None,
+    ) -> tuple[NDArray[np.int64], NDArray[np.float64], float]: ...
     def diameter(self) -> tuple[int, int, float, float, float]: ...
     def all_nearest_neighbors(
         self,
@@ -747,3 +732,78 @@ class _Wspd:
         self,
         method: str = "approx",
     ) -> tuple[NDArray[np.int64], NDArray[np.float64], StatsTuple]: ...
+
+def wspd_build_spanner(
+    tree: _SplitTree | _GreedyTree | _CoverTree,
+    t: float = 2.0,
+    method: str = "greedy",
+) -> tuple[NDArray[np.int64], NDArray[np.float64], float]: ...
+
+type NNDescentConfigTuple = tuple[
+    int,
+    int | None,
+    int | None,
+    int | None,
+    int | None,
+    float,
+    float,
+    float,
+    int,
+]
+
+class NNDescent:
+    def __init__(
+        self,
+        points: NDArray[np.float64],
+        config: NNDescentConfigTuple,
+        metric: str = "euclidean",
+        p: float | None = None,
+    ) -> None: ...
+    @staticmethod
+    def from_precomputed_square(
+        matrix: NDArray[np.float64],
+        config: NNDescentConfigTuple,
+    ) -> NNDescent: ...
+    @staticmethod
+    def from_precomputed_condensed(
+        n_points: int,
+        condensed: NDArray[np.float64],
+        config: NNDescentConfigTuple,
+    ) -> NNDescent: ...
+    @property
+    def n_points(self) -> int: ...
+    @property
+    def dim(self) -> int: ...
+    @property
+    def n_neighbors(self) -> int: ...
+    @property
+    def metric(self) -> str: ...
+    def points(self) -> NDArray[np.float64]: ...
+    def condensed_distances(self) -> NDArray[np.float64] | None: ...
+    @property
+    def stats(self) -> tuple[int, int, int, int, int]: ...
+    def neighbor_graph(self) -> tuple[NDArray[np.int64], NDArray[np.float64]]: ...
+    def search_graph(
+        self,
+    ) -> tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.float64]]: ...
+    def query_knn(
+        self,
+        queries: NDArray[np.float64],
+        k: int = 10,
+        epsilon: float = 0.1,
+    ) -> tuple[NDArray[np.int64], NDArray[np.float64]]: ...
+    def structure(
+        self,
+    ) -> tuple[
+        int,
+        int,
+        int,
+        str,
+        NDArray[np.int64],
+        NDArray[np.float64],
+        NDArray[np.int64],
+        tuple[int, int, int, int, int],
+        NDArray[np.float64] | None,
+    ]: ...
+
+def has_parallel() -> bool: ...

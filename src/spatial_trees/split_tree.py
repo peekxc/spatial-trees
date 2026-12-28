@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import math
-
-import numpy as np
 from numpy.typing import ArrayLike
 
 from ._core import _SplitTree
-from .metrics import MetricSpec, normalize_lp_metric
+from .metrics import MetricSpec, normalize_lp_metric, parse_metric_name
 from .types import (
     Distances,
     Indices,
@@ -17,11 +14,12 @@ from .types import (
     Points,
     RadiusGraph,
     SplitTreeStructure,
+    as_box_bounds,
     as_points,
+    knn_search,
+    radius_search,
+    validate_choice,
 )
-from .utility import ensure
-
-_VALID_LAYOUTS = frozenset({"dfs", "bfs", "veb"})
 
 
 class SplitTree:
@@ -58,7 +56,7 @@ class SplitTree:
     ) -> None:
         pts = as_points(points, name="points")
         canonical, order = normalize_lp_metric(metric, p=p)
-        ensure(layout in _VALID_LAYOUTS, f"layout must be 'dfs', 'bfs', or 'veb', got {layout!r}")
+        validate_choice(layout, LayoutName, "layout")
         self._core = _SplitTree(pts, metric=canonical, p=order)
         if layout != "dfs":
             self._core.compact(layout)
@@ -74,6 +72,16 @@ class SplitTree:
             f"metric={self.metric!r}, n_nodes={self.n_nodes}, height={self.height}, "
             f"layout={self.layout!r})"
         )
+
+    def __getstate__(self) -> tuple[Points, str, str]:
+        return (self.points, self.metric, self.layout)
+
+    def __setstate__(self, state: tuple[Points, str, str]) -> None:
+        pts, metric_str, layout = state
+        metric_name, order = parse_metric_name(metric_str)
+        self._core = _SplitTree(pts, metric=metric_name, p=order)
+        if layout != "dfs":
+            self._core.compact(layout)
 
     @property
     def n_points(self) -> int:
@@ -144,7 +152,7 @@ class SplitTree:
         Returns:
             This split tree instance for chaining.
         """
-        ensure(layout in _VALID_LAYOUTS, f"layout must be 'dfs', 'bfs', or 'veb', got {layout!r}")
+        validate_choice(layout, LayoutName, "layout")
         self._core.compact(layout)
         return self
 
@@ -163,13 +171,7 @@ class SplitTree:
         Returns:
             [KnnResult][spatial_trees.types.KnnResult] with ``(m, k_eff)`` indices and distances.
         """
-        ensure(k >= 0, f"k must be non-negative, got {k}")
-        eps_f = float(eps)
-        ensure(math.isfinite(eps_f) and eps_f >= 0.0, f"eps must be finite and >= 0, got {eps}")
-        q = as_points(queries, name="queries")
-        ensure(q.shape[1] == self.dim, f"queries dim {q.shape[1]} != tree dim {self.dim}")
-        indices, distances = self._core.query_knn(q, k, eps_f)
-        return KnnResult(indices=indices, distances=distances)
+        return knn_search(self._core.query_knn, queries, k, self.dim, eps)
 
     def query_radius(self, queries: ArrayLike, radius: float) -> RadiusGraph:
         """Find all reference points within closed metric ball ``radius`` per query.
@@ -181,12 +183,7 @@ class SplitTree:
         Returns:
             [RadiusGraph][spatial_trees.types.RadiusGraph] storing CSR neighbors and distances.
         """
-        r = float(radius)
-        ensure((not math.isnan(r)) and r >= 0.0, f"radius must be non-negative, got {radius}")
-        q = as_points(queries, name="queries")
-        ensure(q.shape[1] == self.dim, f"queries dim {q.shape[1]} != tree dim {self.dim}")
-        indptr, indices, data = self._core.query_radius(q, r)
-        return RadiusGraph(indptr=indptr, indices=indices, data=data)
+        return RadiusGraph(*radius_search(self._core.query_radius, queries, radius, self.dim))
 
     def count_radius(self, queries: ArrayLike, radius: float) -> Indices:
         """Count reference points within closed metric ball ``radius`` per query.
@@ -198,11 +195,7 @@ class SplitTree:
         Returns:
             ``(m,)`` ``int64`` neighbor counts per query row.
         """
-        r = float(radius)
-        ensure((not math.isnan(r)) and r >= 0.0, f"radius must be non-negative, got {radius}")
-        q = as_points(queries, name="queries")
-        ensure(q.shape[1] == self.dim, f"queries dim {q.shape[1]} != tree dim {self.dim}")
-        return self._core.count_radius(q, r)
+        return radius_search(self._core.count_radius, queries, radius, self.dim)
 
     def query_box(self, low: ArrayLike, high: ArrayLike) -> Indices:
         """Return sorted indices of all points inside the closed box ``[low, high]``.
@@ -214,11 +207,7 @@ class SplitTree:
         Returns:
             Sorted 1D ``int64`` array of matching point indices.
         """
-        lo = np.ascontiguousarray(np.asarray(low, dtype=np.float64))
-        hi = np.ascontiguousarray(np.asarray(high, dtype=np.float64))
-        ensure(lo.shape == (self.dim,) and hi.shape == (self.dim,), "bounds shape mismatch")
-        ok = bool(np.all(np.isfinite(lo)) and np.all(np.isfinite(hi)) and np.all(lo <= hi))
-        ensure(ok, "box bounds must be finite with low <= high along every axis")
+        lo, hi = as_box_bounds(low, high, self.dim)
         return self._core.query_box(lo, hi)
 
     def structure(self) -> SplitTreeStructure:
@@ -228,36 +217,4 @@ class SplitTree:
             [SplitTreeStructure][spatial_trees.types.SplitTreeStructure] snapshot of the tree.
         """
         meta, arrays = self._core.structure()
-        n_points, dim, n_nodes, height = meta
-        (
-            left,
-            right,
-            parent,
-            depth,
-            counts,
-            split_dim,
-            split_val,
-            max_side,
-            radii,
-            aabb_mins,
-            aabb_maxs,
-            points,
-        ) = arrays
-        return SplitTreeStructure(
-            n_points=n_points,
-            dim=dim,
-            n_nodes=n_nodes,
-            height=height,
-            left=left,
-            right=right,
-            parent=parent,
-            depth=depth,
-            counts=counts,
-            split_dim=split_dim,
-            split_val=split_val,
-            max_side=max_side,
-            radii=radii,
-            aabb_mins=aabb_mins,
-            aabb_maxs=aabb_maxs,
-            points=points,
-        )
+        return SplitTreeStructure(*meta, *arrays)

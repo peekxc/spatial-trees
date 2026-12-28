@@ -19,19 +19,11 @@ from .types import (
     Points,
     SegmentOpName,
     SegmentTreeStructure,
+    as_float_1d,
+    as_points,
+    validate_choice,
 )
-from .utility import ensure
-
-_VALID_OPS = frozenset({"sum", "min", "max", "argmin", "argmax"})
-_VALID_CLOSED = frozenset({"both", "left", "right", "neither"})
-
-
-def _as_1d_float(data: ArrayLike, *, name: str) -> Distances:
-    arr = np.ascontiguousarray(np.asarray(data, dtype=np.float64))
-    ensure(arr.ndim == 1, f"{name} must be a 1D array, got {arr.ndim}D")
-    all_finite = bool(np.all(np.isfinite(arr)))
-    ensure(all_finite, f"{name} must contain only finite values")
-    return arr
+from .utility import ensure, validate_finite_interval
 
 
 def _normalize_slice(slc: slice, length: int) -> tuple[int, int]:
@@ -41,34 +33,37 @@ def _normalize_slice(slc: slice, length: int) -> tuple[int, int]:
 
 
 def _as_intervals_2d(data: ArrayLike, *, name: str = "intervals") -> Points:
-    ivs = np.ascontiguousarray(np.asarray(data, dtype=np.float64))
-    shape_ok = ivs.ndim == 2 and ivs.shape[1] == 2
-    ensure(shape_ok, f"{name} must have shape (m, 2), got {ivs.shape}")
-    all_finite = bool(np.all(np.isfinite(ivs)))
-    ensure(all_finite, f"{name} must contain only finite values")
-    ordered = bool(np.all(ivs[:, 0] <= ivs[:, 1])) if ivs.shape[0] > 0 else True
-    ensure(ordered, "each interval must satisfy low <= high")
+    ivs = as_points(data, name=name, dim=2)
+    ensure(bool(np.all(ivs[:, 0] <= ivs[:, 1])), "each interval must satisfy low <= high")
     return ivs
 
 
 def _as_rectangles_2d(data: ArrayLike) -> Points:
-    rects = np.ascontiguousarray(np.asarray(data, dtype=np.float64))
-    shape_ok = rects.ndim == 2 and rects.shape[1] == 4
-    ensure(shape_ok, f"rectangles must have shape (n, 4), got {rects.shape}")
-    all_finite = bool(np.all(np.isfinite(rects)))
-    ensure(all_finite, "rectangles must contain only finite values")
-    ordered = (
-        bool(np.all(rects[:, 0] <= rects[:, 2]) and np.all(rects[:, 1] <= rects[:, 3]))
-        if rects.shape[0] > 0
-        else True
-    )
+    rects = as_points(data, name="rectangles", dim=4)
+    ordered = bool(np.all(rects[:, 0] <= rects[:, 2]) and np.all(rects[:, 1] <= rects[:, 3]))
     ensure(ordered, "each rectangle must satisfy x0 <= x1 and y0 <= y1")
     return rects
 
 
-def _validate_closed(closed: str) -> None:
-    msg = f"closed must be 'both', 'left', 'right', or 'neither', got {closed!r}"
-    ensure(closed in _VALID_CLOSED, msg)
+def _normalize_ranges(start: int | ArrayLike, end: int | None, n: int) -> tuple[Indices, bool]:
+    if end is not None:
+        if not isinstance(start, (int, np.integer)):
+            msg = f"range start must be an int, got {start!r}"
+            raise ValueError(msg)
+        s = int(start)
+        ensure(0 <= s <= end <= n, f"invalid range [{s}, {end})")
+        return np.array([[s, end]], dtype=np.int64), True
+    arr = np.ascontiguousarray(np.asarray(start, dtype=np.int64))
+    ensure(arr.ndim == 2 and arr.shape[1] == 2, f"ranges must have shape (m, 2), got {arr.shape}")
+    return arr, False
+
+
+def _normalize_probe(x: float | ArrayLike, *, name: str = "x") -> tuple[Distances, bool]:
+    if isinstance(x, (int, float, np.number)):
+        val = float(x)
+        ensure(math.isfinite(val), f"probe {name} must be finite, got {x}")
+        return np.array([val], dtype=np.float64), True
+    return as_float_1d(x, name=name), False
 
 
 class SegmentTree:
@@ -97,13 +92,9 @@ class SegmentTree:
         values: ArrayLike,
         *,
         op: SegmentOpName = "sum",
-        _core: _SegmentTree | None = None,
     ) -> None:
-        if _core is not None:
-            self._core = _core
-            return
-        ensure(op in _VALID_OPS, f"unsupported SegmentTree op {op!r}")
-        arr = _as_1d_float(values, name="values")
+        validate_choice(op, SegmentOpName, "op")
+        arr = as_float_1d(values, name="values")
         self._core = _SegmentTree(arr, op=op)
 
     @classmethod
@@ -127,10 +118,11 @@ class SegmentTree:
         Returns:
             Initialized [SegmentTree][spatial_trees.segment_tree.SegmentTree] over $E$.
         """
-        ensure(op in _VALID_OPS, f"unsupported SegmentTree op {op!r}")
-        eps = _as_1d_float(endpoints, name="endpoints")
-        core = _SegmentTree.from_endpoints(eps, op=op)
-        return cls(np.empty(0, dtype=np.float64), _core=core)
+        validate_choice(op, SegmentOpName, "op")
+        eps = as_float_1d(endpoints, name="endpoints")
+        inst = cls.__new__(cls)
+        inst._core = _SegmentTree.from_endpoints(eps, op=op)
+        return inst
 
     @classmethod
     def from_intervals(
@@ -157,17 +149,15 @@ class SegmentTree:
         Returns:
             Populated [SegmentTree][spatial_trees.segment_tree.SegmentTree].
         """
-        ensure(op in _VALID_OPS, f"unsupported SegmentTree op {op!r}")
-        _validate_closed(closed)
+        validate_choice(op, SegmentOpName, "op")
+        validate_choice(closed, BoundaryName, "closed")
         ivs = _as_intervals_2d(intervals)
-        w_arr = None if weights is None else _as_1d_float(weights, name="weights")
-        if w_arr is not None:
-            ensure(
-                w_arr.shape[0] == ivs.shape[0],
-                f"weights length {w_arr.shape[0]} != intervals length {ivs.shape[0]}",
-            )
-        core = _SegmentTree.from_intervals(ivs, closed=closed, weights=w_arr, op=op)
-        return cls(np.empty(0, dtype=np.float64), _core=core)
+        w_arr = (
+            None if weights is None else as_float_1d(weights, name="weights", length=ivs.shape[0])
+        )
+        inst = cls.__new__(cls)
+        inst._core = _SegmentTree.from_intervals(ivs, closed=closed, weights=w_arr, op=op)
+        return inst
 
     def __len__(self) -> int:
         """Return the number of elementary leaves (``n`` or ``2m - 1``)."""
@@ -181,6 +171,29 @@ class SegmentTree:
                 f"n_intervals={self.n_intervals}, op={self.op!r})"
             )
         return f"SegmentTree(n={len(self)}, op={self.op!r})"
+
+    def __getstate__(self) -> tuple[bool, Distances, Distances, Points | None, str]:
+        s = self.structure()
+        eps = s.endpoints if s.endpoints is not None else np.zeros(0, dtype=np.float64)
+        return (self._core.has_endpoints, s.values, eps, s.intervals, self.op)
+
+    def __setstate__(
+        self,
+        state: tuple[bool, Distances, Distances, Points | None, str],
+    ) -> None:
+        has_eps, vals, eps, ivs, op = state
+        if not has_eps:
+            self._core = _SegmentTree(vals, op=op)
+            return
+        core = _SegmentTree.from_endpoints(eps, op=op)
+        if ivs is not None and len(ivs):
+            for lo, hi in ivs.tolist():
+                core.insert_interval(float(lo), float(hi))
+        if len(vals):
+            for i, v in enumerate(vals.tolist()):
+                if core.query(np.array([[i, i + 1]], dtype=np.int64))[0][0] != v:
+                    core.update_point(i, v)
+        self._core = core
 
     @property
     def op(self) -> str:
@@ -206,11 +219,11 @@ class SegmentTree:
         """Query a single element ``seg[i]`` or half-open range aggregate ``seg[l:r]``."""
         if isinstance(key, slice):
             start, stop = _normalize_slice(key, len(self))
-            vals, _ = self._core.query(np.array([[start, stop]], dtype=np.int64))
-            return float(vals[0])
-        idx = key + len(self) if key < 0 else key
-        ensure(0 <= idx < len(self), f"index {key} out of range", exc=IndexError)
-        vals, _ = self._core.query(np.array([[idx, idx + 1]], dtype=np.int64))
+        else:
+            start = key + len(self) if key < 0 else key
+            ensure(0 <= start < len(self), f"index {key} out of range", exc=IndexError)
+            stop = start + 1
+        vals, _ = self._core.query(np.array([[start, stop]], dtype=np.int64))
         return float(vals[0])
 
     def __setitem__(self, key: int | slice, value: float) -> None:
@@ -238,16 +251,9 @@ class SegmentTree:
         Returns:
             Aggregated scalar float for a single range, or ``(m,)`` float64 array for a batch.
         """
-        if end is not None:
-            s = int(start)  # pyrefly: ignore[bad-argument-type]
-            ensure(0 <= s <= end <= len(self), f"invalid range [{s}, {end})")
-            vals, _ = self._core.query(np.array([[s, end]], dtype=np.int64))
-            return float(vals[0])
-        arr = np.ascontiguousarray(np.asarray(start, dtype=np.int64))
-        ok = arr.ndim == 2 and arr.shape[1] == 2
-        ensure(ok, f"ranges must have shape (m, 2), got {arr.shape}")
+        arr, single = _normalize_ranges(start, end, len(self))
         vals, _ = self._core.query(arr)
-        return vals
+        return float(vals[0]) if single else vals
 
     def query_arg(
         self,
@@ -264,16 +270,12 @@ class SegmentTree:
             ``(value, index)`` for a single range, or ``(values, indices)`` arrays for a batch
             (with ``-1`` where no achieving index applies).
         """
-        if end is not None:
-            s = int(start)  # pyrefly: ignore[bad-argument-type]
-            ensure(0 <= s <= end <= len(self), f"invalid range [{s}, {end})")
-            vals, idxs = self._core.query(np.array([[s, end]], dtype=np.int64))
+        arr, single = _normalize_ranges(start, end, len(self))
+        vals, idxs = self._core.query(arr)
+        if single:
             idx_val = int(idxs[0])
             return float(vals[0]), (None if idx_val < 0 else idx_val)
-        arr = np.ascontiguousarray(np.asarray(start, dtype=np.int64))
-        ok = arr.ndim == 2 and arr.shape[1] == 2
-        ensure(ok, f"ranges must have shape (m, 2), got {arr.shape}")
-        return self._core.query(arr)
+        return vals, idxs
 
     def update_point(self, index: int, value: float) -> None:
         """Replace the scalar element at ``index`` in $O(\\log n)$ time.
@@ -334,7 +336,7 @@ class SegmentTree:
         Returns:
             Aggregated scalar float over the coordinate window.
         """
-        _validate_closed(closed)
+        validate_choice(closed, BoundaryName, "closed")
         val, _ = self._core.query_coord(float(low), float(high), closed=closed)
         return float(val)
 
@@ -354,7 +356,7 @@ class SegmentTree:
             delta: Finite additive offset.
             closed: Boundary inclusion convention.
         """
-        _validate_closed(closed)
+        validate_choice(closed, BoundaryName, "closed")
         d = float(delta)
         ensure(math.isfinite(d), f"delta must be finite, got {delta}")
         self._core.range_add_coord(float(low), float(high), d, closed=closed)
@@ -375,7 +377,7 @@ class SegmentTree:
             value: Finite replacement scalar value.
             closed: Boundary inclusion convention.
         """
-        _validate_closed(closed)
+        validate_choice(closed, BoundaryName, "closed")
         val = float(value)
         ensure(math.isfinite(val), f"value must be finite, got {value}")
         self._core.range_assign_coord(float(low), float(high), val, closed=closed)
@@ -399,7 +401,7 @@ class SegmentTree:
         Returns:
             Zero-based integer interval identifier usable with ``remove``.
         """
-        _validate_closed(closed)
+        validate_choice(closed, BoundaryName, "closed")
         w = float(weight)
         ensure(math.isfinite(w), f"weight must be finite, got {weight}")
         return self._core.insert_interval(float(low), float(high), closed=closed, weight=w)
@@ -427,13 +429,9 @@ class SegmentTree:
             Sorted 1D ``int64`` interval IDs for a scalar probe, or CSR
             ``(indptr, indices)`` for a 1D batch.
         """
-        if isinstance(x, (int, float, np.number)):
-            val = float(x)
-            ensure(math.isfinite(val), f"probe x must be finite, got {x}")
-            _, indices = self._core.stab(np.array([val], dtype=np.float64))
-            return indices
-        arr = _as_1d_float(x, name="x")
-        return self._core.stab(arr)
+        arr, single = _normalize_probe(x, name="x")
+        indptr, indices = self._core.stab(arr)
+        return indices if single else (indptr, indices)
 
     def stab_count(self, x: float | ArrayLike) -> float | Distances:
         """Return the stabbing multiplicity at coordinate ``x`` in $O(\\log m)$ time.
@@ -444,12 +442,9 @@ class SegmentTree:
         Returns:
             Scalar count for a single probe, or ``(q,)`` float64 array for a batch.
         """
-        if isinstance(x, (int, float, np.number)):
-            val = float(x)
-            ensure(math.isfinite(val), f"probe x must be finite, got {x}")
-            return float(self._core.stab_count(np.array([val], dtype=np.float64))[0])
-        arr = _as_1d_float(x, name="x")
-        return self._core.stab_count(arr)
+        arr, single = _normalize_probe(x, name="x")
+        vals = self._core.stab_count(arr)
+        return float(vals[0]) if single else vals
 
     def value_at(self, x: float | ArrayLike) -> float | Distances:
         """Return the scalar field value at coordinate ``x`` in $O(\\log m)$ time.
@@ -460,12 +455,9 @@ class SegmentTree:
         Returns:
             Scalar value for a single probe, or ``(q,)`` float64 array for a batch.
         """
-        if isinstance(x, (int, float, np.number)):
-            val = float(x)
-            ensure(math.isfinite(val), f"probe x must be finite, got {x}")
-            return float(self._core.value_at(np.array([val], dtype=np.float64))[0])
-        arr = _as_1d_float(x, name="x")
-        return self._core.value_at(arr)
+        arr, single = _normalize_probe(x, name="x")
+        vals = self._core.value_at(arr)
+        return float(vals[0]) if single else vals
 
     def measure(self, low: float | None = None, high: float | None = None) -> float:
         """Return the exact Lebesgue measure (covered length where value $> 0$).
@@ -480,9 +472,7 @@ class SegmentTree:
         Returns:
             Non-negative total covered length.
         """
-        lo = None if low is None else float(low)
-        hi = None if high is None else float(high)
-        return float(self._core.measure(lo, hi))
+        return float(self._core.measure(low, high))
 
     def n_components(self) -> int:
         """Return the number of disjoint maximal connected components in the covered union."""
@@ -494,9 +484,7 @@ class SegmentTree:
         high: float | None = None,
     ) -> tuple[float, float | None]:
         """Return ``(max_value, representative_coord)`` over the domain or ``[low, high]``."""
-        lo = None if low is None else float(low)
-        hi = None if high is None else float(high)
-        return self._core.max_depth(lo, hi)
+        return self._core.max_depth(low, high)
 
     def find_first_ge(self, start: int, end: int, threshold: float) -> int | None:
         """Find the smallest leaf index in ``[start, end)`` with value $\\ge \\text{threshold}$.
@@ -523,16 +511,8 @@ class SegmentTree:
 
     def structure(self) -> SegmentTreeStructure:
         """Export a read-only structural snapshot for inspection and visualization."""
-        (n, cap, op), (values, tree_values, endpoints, intervals) = self._core.structure()
-        return SegmentTreeStructure(
-            n=n,
-            cap=cap,
-            op=op,
-            values=values,
-            tree_values=tree_values,
-            endpoints=endpoints,
-            intervals=intervals,
-        )
+        meta, arrays = self._core.structure()
+        return SegmentTreeStructure(*meta, *arrays)
 
 
 def union_area_2d(rectangles: ArrayLike) -> float:
@@ -585,14 +565,8 @@ class IntervalTree:
     """
 
     def __init__(self, intervals: ArrayLike, *, points: ArrayLike | None = None) -> None:
-        ivs = np.ascontiguousarray(np.asarray(intervals, dtype=np.float64))
-        shape_ok = ivs.ndim == 2 and ivs.shape[1] == 2
-        ensure(shape_ok, f"intervals must have shape (m, 2), got {ivs.shape}")
-        all_finite = bool(np.all(np.isfinite(ivs)))
-        ensure(all_finite, "intervals must contain only finite values")
-        ordered = bool(np.all(ivs[:, 0] <= ivs[:, 1])) if ivs.shape[0] > 0 else True
-        ensure(ordered, "each interval must satisfy low <= high")
-        pts = None if points is None else _as_1d_float(points, name="points")
+        ivs = _as_intervals_2d(intervals)
+        pts = None if points is None else as_float_1d(points, name="points")
         self._core = _IntervalTree(ivs, points=pts)
 
     def __len__(self) -> int:
@@ -602,6 +576,14 @@ class IntervalTree:
     def __repr__(self) -> str:
         """Return a concise summary representation of this interval tree."""
         return f"IntervalTree(n_intervals={self.n_intervals}, n_points={self.n_points})"
+
+    def __getstate__(self) -> tuple[Points, Distances | None]:
+        s = self.structure()
+        return (s.intervals, s.points if self.n_points > 0 else None)
+
+    def __setstate__(self, state: tuple[Points, Distances | None]) -> None:
+        ivs, pts = state
+        self._core = _IntervalTree(ivs, points=pts)
 
     @property
     def n_intervals(self) -> int:
@@ -643,13 +625,9 @@ class IntervalTree:
             Sorted ``int64`` interval indices for scalar ``x``, or CSR ``(indptr, indices)``
             for a 1D batch.
         """
-        if isinstance(x, (int, float, np.number)):
-            val = float(x)
-            ensure(math.isfinite(val), f"x must be finite, got {x}")
-            _, ids = self._core.stab(np.array([val], dtype=np.float64))
-            return ids
-        arr = _as_1d_float(x, name="xs")
-        return self._core.stab(arr)
+        arr, single = _normalize_probe(x, name="xs")
+        indptr, ids = self._core.stab(arr)
+        return ids if single else (indptr, ids)
 
     def query_overlap(self, low: float, high: float) -> Indices:
         """Return sorted indices of all indexed intervals intersecting ``[low, high]``.
@@ -661,9 +639,7 @@ class IntervalTree:
         Returns:
             Sorted 1D ``int64`` array of overlapping interval indices.
         """
-        lo, hi = float(low), float(high)
-        ensure(math.isfinite(lo) and math.isfinite(hi), "query bounds must be finite")
-        ensure(lo <= hi, f"low {low} must be <= high {high}")
+        lo, hi = validate_finite_interval(low, high, name="query bounds")
         return self._core.query_overlap(lo, hi)
 
     def query_points(self, low: float, high: float) -> Indices:
@@ -676,9 +652,7 @@ class IntervalTree:
         Returns:
             Sorted 1D ``int64`` array of point indices in ``[low, high]``.
         """
-        lo, hi = float(low), float(high)
-        ensure(math.isfinite(lo) and math.isfinite(hi), "query bounds must be finite")
-        ensure(lo <= hi, f"low {low} must be <= high {high}")
+        lo, hi = validate_finite_interval(low, high, name="query bounds")
         return self._core.query_points(lo, hi)
 
     def interval_points(self, interval_id: int) -> Indices:
@@ -698,11 +672,5 @@ class IntervalTree:
 
     def structure(self) -> IntervalTreeStructure:
         """Export a read-only structural snapshot for inspection and visualization."""
-        n_intervals, (endpoints, intervals, node_counts, points) = self._core.structure()
-        return IntervalTreeStructure(
-            n_intervals=n_intervals,
-            endpoints=endpoints,
-            intervals=intervals,
-            node_counts=node_counts,
-            points=points,
-        )
+        n_intervals, arrays = self._core.structure()
+        return IntervalTreeStructure(n_intervals, *arrays)

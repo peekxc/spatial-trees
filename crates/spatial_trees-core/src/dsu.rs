@@ -74,6 +74,21 @@ impl DisjointSet {
         x
     }
 
+    /// Fully flattens all parent pointers so every element points directly to its root.
+    pub fn flatten(&mut self) {
+        for i in 0..self.parent.len() {
+            let r = self.find_const(i as PointId);
+            self.parent[i] = r;
+        }
+    }
+
+    /// Returns the direct parent entry (equals the canonical root immediately after [`Self::flatten`]).
+    #[inline]
+    #[must_use]
+    pub fn parent_of(&self, x: PointId) -> PointId {
+        self.parent[x as usize]
+    }
+
     /// Returns the cardinality of the component containing `x`.
     #[inline]
     pub fn component_size(&mut self, x: PointId) -> u32 {

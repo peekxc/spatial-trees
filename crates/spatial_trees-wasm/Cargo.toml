@@ -2,6 +2,7 @@
 name = "spatial_trees-wasm"
 version.workspace = true
 edition.workspace = true
+publish = false
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
@@ -10,9 +11,39 @@ description = "WebAssembly (wasm-bindgen) bindings for spatial_trees-core."
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = ["full"]
+full = [
+    "kdtree",
+    "covertree",
+    "greedy-tree",
+    "wspd",
+    "quadtree",
+    "kernels",
+    "segment-tree",
+    "btree",
+    "nndescent",
+    "mst",
+    "inspect",
+]
+kdtree = ["_knn", "_csr"]
+covertree = ["_knn", "_csr"]
+greedy-tree = ["_knn", "_csr"]
+metric-trees = ["covertree", "greedy-tree", "nndescent"]
+wspd = ["_knn", "_csr", "_mst-result"]
+quadtree = ["_knn", "_csr"]
+kernels = ["quadtree"]
+segment-tree = []
+btree = []
+nndescent = ["_knn"]
+mst = ["_mst-result"]
+inspect = []
+_knn = []
+_csr = []
+_mst-result = []
+
 [dependencies]
-spatial_trees-core = { path = "../spatial_trees-core" }
-ndarray = "0.16"
+spatial_trees-core = { path = "../spatial_trees-core", default-features = false, features = ["compact-errors"] }
 wasm-bindgen = "=0.2.114"
 
 [package.metadata.wasm-pack.profile.release]

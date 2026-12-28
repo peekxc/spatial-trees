@@ -7,7 +7,7 @@ from typing import Literal
 
 from numpy.typing import ArrayLike
 
-from ._core import _Wspd
+from ._core import _Wspd, wspd_build_spanner
 from .covertree import CoverTree
 from .greedy_tree import GreedyTree
 from .metrics import MetricSpec
@@ -21,19 +21,18 @@ from .types import (
     KnnResult,
     MstResult,
     Points,
+    SpannerMethod,
     SpannerResult,
     TraversalStats,
     WspdMstMethod,
     as_points,
+    validate_choice,
 )
-from .utility import ensure
+from .utility import ensure, validate_positive_finite
 
 type WspdSourceTree = SplitTree | GreedyTree | CoverTree
 type WspdTreeKind = Literal["splittree", "greedytree", "covertree"]
 type WspdInput = Wspd | WspdSourceTree | ArrayLike
-
-_VALID_TREE_KINDS = frozenset({"splittree", "greedytree", "covertree"})
-_VALID_MST_METHODS = frozenset({"approx", "bcp"})
 
 
 def _build_source_tree(
@@ -46,7 +45,7 @@ def _build_source_tree(
 ) -> WspdSourceTree:
     if isinstance(data, (SplitTree, GreedyTree, CoverTree)):
         return data
-    ensure(tree in _VALID_TREE_KINDS, f"unsupported tree kind {tree!r}")
+    validate_choice(tree, WspdTreeKind, "tree")
     pts = as_points(data, name="points")
     if tree == "greedytree":
         return GreedyTree(pts, metric=metric, p=p)
@@ -97,8 +96,7 @@ class Wspd:
         tree: WspdTreeKind = "splittree",
         base: float = 1.3,
     ) -> None:
-        s_val = float(s)
-        ensure(math.isfinite(s_val) and s_val > 0.0, f"separation s must be finite > 0, got {s}")
+        s_val = validate_positive_finite(s, "separation s")
         src_tree = _build_source_tree(data, metric=metric, p=p, tree=tree, base=base)
         self._tree: WspdSourceTree = src_tree
         self._core = _Wspd(src_tree._core, s_val)
@@ -113,6 +111,14 @@ class Wspd:
             f"Wspd(n_points={self.n_points}, n_pairs={self.n_pairs}, "
             f"s={self.s:.4g}, tree={type(self._tree).__name__})"
         )
+
+    def __getstate__(self) -> tuple[WspdSourceTree, float]:
+        return (self._tree, self.s)
+
+    def __setstate__(self, state: tuple[WspdSourceTree, float]) -> None:
+        src_tree, s_val = state
+        self._tree = src_tree
+        self._core = _Wspd(src_tree._core, s_val)
 
     @property
     def s(self) -> float:
@@ -171,15 +177,39 @@ class Wspd:
         pairs, distances = self._core.k_closest_pairs(k)
         return ClosestPairsResult(pairs=pairs, distances=distances)
 
-    def spanner(self) -> SpannerResult:
-        """Extract the representative geometric $t$-spanner graph of this WSPD.
+    def spanner(
+        self,
+        *,
+        method: SpannerMethod = "wspd",
+        t: float | None = None,
+    ) -> SpannerResult:
+        """Extract a geometric $t$-spanner graph from this WSPD.
 
-        When $s > 4$, the graph has certified stretch $t = (s + 4) / (s - 4)$.
+        This method supports direct representative extraction (``method="wspd"``),
+        two-stage pruning of the representative graph (``method="pruned"``), and the
+        linear-space WSPD-backed exact greedy $t$-spanner (``method="greedy"``).
+
+        Args:
+            method: Construction strategy: ``"wspd"`` emits one representative edge per pair
+                with certified stretch $(s + c) / (s - c)$ ($c = 2$ for ball-center trees,
+                $c = 4$ for split trees); ``"pruned"`` prunes those edges at factor $t / t_1$;
+                ``"greedy"`` computes the exact greedy $t$-spanner seeded from this WSPD
+                for any $s > 0$.
+            t: Target stretch factor $t > 1$ (required when ``method != "wspd"``; when
+                provided with ``method="wspd"``, verifies certified stretch $\\le t$).
 
         Returns:
             [SpannerResult][spatial_trees.types.SpannerResult] containing edges, weights, stretch.
         """
-        edges, weights, stretch = self._core.spanner()
+        validate_choice(method, SpannerMethod, "method")
+        t_val: float | None = None
+        if t is not None:
+            t_val = float(t)
+            ensure(math.isfinite(t_val) and t_val > 1.0, f"stretch t must be finite > 1, got {t}")
+        elif method != "wspd":
+            msg = f"stretch t must be provided when method={method!r}"
+            ensure(False, msg)
+        edges, weights, stretch = self._core.spanner(method, t_val)
         pts = self._planar_points()
         return SpannerResult(edges=edges, weights=weights, stretch=stretch, points=pts)
 
@@ -204,8 +234,7 @@ class Wspd:
         Returns:
             [KnnResult][spatial_trees.types.KnnResult] of shape ``(n, 1)``.
         """
-        indices, distances = self._core.all_nearest_neighbors(approx)
-        return KnnResult(indices=indices, distances=distances)
+        return KnnResult(*self._core.all_nearest_neighbors(approx))
 
     def mst(self, *, method: WspdMstMethod = "approx") -> MstResult:
         """Extract a minimum spanning tree from this WSPD (requires $s > 2$).
@@ -218,19 +247,12 @@ class Wspd:
         Returns:
             [MstResult][spatial_trees.types.MstResult] containing tree edges and weights.
         """
-        ensure(method in _VALID_MST_METHODS, f"method must be 'approx' or 'bcp', got {method!r}")
+        validate_choice(method, WspdMstMethod, "method")
         edges, weights, raw_stats = self._core.mst(method)
-        return MstResult(
-            edges=edges,
-            weights=weights,
-            stats=TraversalStats(*raw_stats),
-            points=self._planar_points(),
-        )
+        return MstResult(edges, weights, TraversalStats(*raw_stats), self._planar_points())
 
     def _planar_points(self) -> Points | None:
-        if self._tree.dim == 2:
-            return self._tree.points
-        return None
+        return self._tree.points if self._tree.dim == 2 else None
 
 
 def _ensure_wspd(
@@ -309,16 +331,26 @@ def t_spanner(
     data: WspdInput,
     t: float = 2.0,
     *,
+    method: SpannerMethod = "greedy",
     metric: MetricSpec = "euclidean",
     p: float | None = None,
     tree: WspdTreeKind = "splittree",
     base: float = 1.3,
 ) -> SpannerResult:
-    """Construct a certified geometric $t$-spanner using separation $s = 4(t + 1) / (t - 1)$.
+    """Construct a certified geometric $t$-spanner over a finite metric space.
+
+    This function defaults to the linear-space WSPD-backed exact greedy $t$-spanner
+    (Alewijnse–Bouts–ten Brink–Buchin 2013/2015; Bouts–ten Brink–Buchin 2014), which
+    produces the exact greedy $t$-spanner in $O(n)$ memory without materializing all
+    $\\binom{n}{2}$ pairs. Two faster WSPD-based alternatives are available via ``method``.
 
     Args:
         data: Point array ``(n, d)``, tree, or prebuilt [Wspd][spatial_trees.wspd.Wspd].
         t: Target stretch factor $t > 1$.
+        method: Spanner algorithm: ``"greedy"`` (default) for the exact greedy $t$-spanner
+            via linear-space WSPD pruning and metric A\\*; ``"pruned"`` for a two-stage
+            $\\sqrt{t}$-WSPD pruned by bounded A\\* at $\\sqrt{t}$; or ``"wspd"`` for the
+            direct Callahan–Kosaraju representative WSPD graph.
         metric: Metric specification when building from raw coordinates.
         p: Optional Minkowski order when ``metric="minkowski"``.
         tree: Underlying tree family when building from raw coordinates.
@@ -326,12 +358,24 @@ def t_spanner(
 
     Returns:
         [SpannerResult][spatial_trees.types.SpannerResult] with stretch $\\le t$.
+
+    References:
+        - Alewijnse, S. P. A., Bouts, Q. W., ten Brink, A. P., & Buchin, K. (2015).
+          *Computing the greedy spanner in linear space*. Algorithmica, 73(3), 589–606.
+        - Bouts, Q. W., ten Brink, A. P., & Buchin, K. (2014). *A framework for computing
+          the greedy spanner*. Proceedings of ALENEX 2014, 11–19.
+        - Farshi, M., & Gudmundsson, J. (2009). *Experimental study of geometric
+          $t$-spanners*. ACM Journal of Experimental Algorithmics, 14(1.3).
     """
     t_val = float(t)
     ensure(math.isfinite(t_val) and t_val > 1.0, f"stretch t must be finite > 1, got {t}")
-    req_s = 4.0 * (t_val + 1.0) / (t_val - 1.0)
-    w = _ensure_wspd(data, min_s=req_s, metric=metric, p=p, tree=tree, base=base)
-    return w.spanner()
+    validate_choice(method, SpannerMethod, "method")
+    if isinstance(data, Wspd):
+        return data.spanner(method=method, t=t_val)
+    src_tree = _build_source_tree(data, metric=metric, p=p, tree=tree, base=base)
+    edges, weights, stretch = wspd_build_spanner(src_tree._core, t_val, method)
+    pts = src_tree.points if src_tree.dim == 2 else None
+    return SpannerResult(edges=edges, weights=weights, stretch=stretch, points=pts)
 
 
 def approx_diameter(
@@ -387,8 +431,7 @@ def approx_mst(
     Returns:
         [MstResult][spatial_trees.types.MstResult] with certified total weight.
     """
-    e_val = float(eps)
-    ensure(math.isfinite(e_val) and e_val > 0.0, f"eps must be finite > 0, got {eps}")
+    e_val = validate_positive_finite(eps, "eps")
     req_s = max(4.0 / e_val, 2.05)
     w = _ensure_wspd(data, min_s=req_s, metric=metric, p=p, tree=tree, base=base)
     return w.mst(method="approx")

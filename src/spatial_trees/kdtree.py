@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import math
-
-import numpy as np
 from numpy.typing import ArrayLike
 
 from ._core import _KdTree
-from .metrics import MetricSpec, normalize_lp_metric
+from .metrics import MetricSpec, normalize_lp_metric, parse_metric_name
 from .types import (
+    CompactKernelName,
     Distances,
     Indices,
     KdTreeStructure,
@@ -18,12 +16,14 @@ from .types import (
     Points,
     RadiusGraph,
     SplitRuleName,
+    as_box_bounds,
+    as_float_1d,
     as_points,
+    knn_search,
+    radius_search,
+    validate_choice,
 )
-from .utility import ensure
-
-_VALID_SPLIT_RULES = frozenset({"sliding_midpoint", "median"})
-_VALID_LAYOUTS = frozenset({"dfs", "bfs", "veb"})
+from .utility import ensure, validate_radius
 
 
 class KdTree:
@@ -40,6 +40,9 @@ class KdTree:
         leaf_size: Maximum number of points stored in a leaf node.
         split_rule: Hyperplane splitting rule (``"sliding_midpoint"`` or ``"median"``).
         layout: Contiguous arena ordering (``"dfs"``, ``"bfs"``, or ``"veb"``).
+        copy_data: Copy coordinates into contiguous leaf order when ``True`` (default),
+            or borrow a read-only caller-owned C-contiguous ``float64`` buffer without
+            copying when ``False`` (call ``points.setflags(write=False)`` first).
 
     See Also:
         [Minkowski][spatial_trees.metrics.Minkowski], [KnnResult][spatial_trees.types.KnnResult],
@@ -87,21 +90,22 @@ class KdTree:
         leaf_size: int = 16,
         split_rule: SplitRuleName = "sliding_midpoint",
         layout: LayoutName = "dfs",
+        copy_data: bool = True,
     ) -> None:
         pts = as_points(points, name="points")
+        if not copy_data and pts is not points:
+            pts.setflags(write=False)
         metric_name, order = normalize_lp_metric(metric, p=p)
         ensure(leaf_size >= 1, f"leaf_size must be at least 1, got {leaf_size}")
-        ensure(
-            split_rule in _VALID_SPLIT_RULES,
-            f"split_rule must be 'sliding_midpoint' or 'median', got {split_rule!r}",
-        )
-        ensure(layout in _VALID_LAYOUTS, f"layout must be 'dfs', 'bfs', or 'veb', got {layout!r}")
+        validate_choice(split_rule, SplitRuleName, "split_rule")
+        validate_choice(layout, LayoutName, "layout")
         self._core = _KdTree(
             pts,
             metric=metric_name,
             p=order,
             leaf_size=leaf_size,
             split_rule=split_rule,
+            copy_data=copy_data,
         )
         if layout != "dfs":
             self._core.compact(layout)
@@ -115,8 +119,26 @@ class KdTree:
         return (
             f"KdTree(n_points={self.n_points}, dim={self.dim}, "
             f"metric={self.metric!r}, split_rule={self.split_rule!r}, "
-            f"leaf_size={self.leaf_size}, n_nodes={self.n_nodes}, height={self.height})"
+            f"leaf_size={self.leaf_size}, n_nodes={self.n_nodes}, "
+            f"height={self.height}, layout={self.layout!r})"
         )
+
+    def __getstate__(self) -> tuple[Points, str, int, str, str]:
+        return (self.points, self.metric, self.leaf_size, self.split_rule, self.layout)
+
+    def __setstate__(self, state: tuple[Points, str, int, str, str]) -> None:
+        pts, metric_str, leaf_size, split_rule, layout = state
+        metric_name, order = parse_metric_name(metric_str)
+        self._core = _KdTree(
+            pts,
+            metric=metric_name,
+            p=order,
+            leaf_size=leaf_size,
+            split_rule=split_rule,
+            copy_data=True,
+        )
+        if layout != "dfs":
+            self._core.compact(layout)
 
     @property
     def n_points(self) -> int:
@@ -159,6 +181,11 @@ class KdTree:
         return self._core.layout
 
     @property
+    def copy_data(self) -> bool:
+        """Return ``True`` when the tree owns an internal coordinate copy."""
+        return self._core.copy_data
+
+    @property
     def bounds(self) -> tuple[Distances, Distances] | None:
         """Return the root tight bounding box ``(min_coords, max_coords)``, or ``None``."""
         return self._core.bounds()
@@ -183,16 +210,7 @@ class KdTree:
         Returns:
             [KnnResult][spatial_trees.types.KnnResult] holding ``(m, k_eff)`` indices and distances.
         """
-        ensure(k >= 0, f"k must be non-negative, got {k}")
-        eps_f = float(eps)
-        ensure(math.isfinite(eps_f) and eps_f >= 0.0, f"eps must be finite and >= 0, got {eps}")
-        q = as_points(queries, name="queries")
-        dim_msg = f"query dimension {q.shape[1]} does not match tree dim {self.dim}"
-        ensure(q.shape[1] == self.dim, dim_msg)
-        indices: Indices
-        distances: Distances
-        indices, distances = self._core.query_knn(q, k, eps_f)
-        return KnnResult(indices=indices, distances=distances)
+        return knn_search(self._core.query_knn, queries, k, self.dim, eps)
 
     def count_radius(self, queries: ArrayLike, radius: float) -> Indices:
         """Count reference points within closed metric radius ``radius`` of each query.
@@ -207,13 +225,58 @@ class KdTree:
         Returns:
             ``(m,)`` ``int64`` array of neighbor counts per query row.
         """
-        r = float(radius)
-        rad_ok = (not math.isnan(r)) and r >= 0.0
-        ensure(rad_ok, f"radius must be non-negative and non-NaN, got {radius}")
-        q = as_points(queries, name="queries")
-        dim_msg = f"query dimension {q.shape[1]} does not match tree dim {self.dim}"
-        ensure(q.shape[1] == self.dim, dim_msg)
-        return self._core.count_radius(q, r)
+        return radius_search(self._core.count_radius, queries, radius, self.dim)
+
+    def radius_means(
+        self,
+        queries: ArrayLike,
+        radius: float,
+        *,
+        kernel: CompactKernelName = "uniform",
+    ) -> tuple[Points, Distances]:
+        """Compute kernel-weighted ball centroids and weight sums within closed ``radius``.
+
+        This method accumulates coordinates directly inside the Rust tree traversal without
+        materializing CSR neighbor arrays, accepting fully enclosed subtrees in $O(1)$ time
+        for ``kernel="uniform"`` (``"boxcar"`` / ``"flat"``).
+
+        Args:
+            queries: ``(m, d)`` query coordinates matching the tree's dimensionality.
+            radius: Non-negative closed search radius $r \\ge 0$ (may be ``math.inf``).
+            kernel: Compactly supported radial kernel on $u = d(q, x) / r \\in [0, 1]$.
+
+        Returns:
+            Tuple ``(means, weight_sums)`` of shapes ``(m, d)`` and ``(m,)``.
+        """
+        r = validate_radius(radius)
+        validate_choice(kernel, CompactKernelName, "kernel")
+        q = as_points(queries, name="queries", dim=self.dim)
+        return self._core.radius_means(q, r, kernel)
+
+    def radius_kernel_sum(
+        self,
+        queries: ArrayLike,
+        radius: float,
+        *,
+        kernel: CompactKernelName = "uniform",
+        weights: ArrayLike | None = None,
+    ) -> Distances:
+        """Evaluate exact compactly supported radial kernel sums within closed ``radius``.
+
+        Args:
+            queries: ``(m, d)`` query coordinates matching the tree's dimensionality.
+            radius: Non-negative closed search radius $r \\ge 0$ (may be ``math.inf``).
+            kernel: Compactly supported radial kernel on $u = d(q, x) / r \\in [0, 1]$.
+            weights: Optional ``(n,)`` per-point weights in caller point order.
+
+        Returns:
+            ``(m,)`` evaluated kernel sums per query row.
+        """
+        r = validate_radius(radius)
+        validate_choice(kernel, CompactKernelName, "kernel")
+        q = as_points(queries, name="queries", dim=self.dim)
+        w = None if weights is None else as_float_1d(weights, name="weights", length=self.n_points)
+        return self._core.radius_kernel_sum(q, r, kernel, w)
 
     def query_box(self, low: ArrayLike, high: ArrayLike) -> Indices:
         """Return sorted indices of points inside the closed box ``[low, high]``.
@@ -228,14 +291,7 @@ class KdTree:
         Returns:
             Sorted 1D ``int64`` array of matching caller point indices.
         """
-        lo = np.ascontiguousarray(np.asarray(low, dtype=np.float64))
-        hi = np.ascontiguousarray(np.asarray(high, dtype=np.float64))
-        shape_ok = lo.shape == (self.dim,) and hi.shape == (self.dim,)
-        ensure(shape_ok, f"low and high must each have shape ({self.dim},)")
-        finite = bool(np.all(np.isfinite(lo)) and np.all(np.isfinite(hi)))
-        ensure(finite, "box bounds must contain only finite values")
-        ordered = bool(np.all(lo <= hi))
-        ensure(ordered, "box lower corner must satisfy low <= high along every axis")
+        lo, hi = as_box_bounds(low, high, self.dim)
         return self._core.query_box(lo, hi)
 
     def query_radius(self, queries: ArrayLike, radius: float) -> RadiusGraph:
@@ -251,14 +307,7 @@ class KdTree:
         Returns:
             [RadiusGraph][spatial_trees.types.RadiusGraph] storing CSR neighbors and distances.
         """
-        r = float(radius)
-        rad_ok = (not math.isnan(r)) and r >= 0.0
-        ensure(rad_ok, f"radius must be non-negative and non-NaN, got {radius}")
-        q = as_points(queries, name="queries")
-        dim_msg = f"query dimension {q.shape[1]} does not match tree dim {self.dim}"
-        ensure(q.shape[1] == self.dim, dim_msg)
-        indptr, indices, data = self._core.query_radius(q, r)
-        return RadiusGraph(indptr=indptr, indices=indices, data=data)
+        return RadiusGraph(*radius_search(self._core.query_radius, queries, radius, self.dim))
 
     def compact(self, layout: LayoutName = "veb") -> KdTree:
         """Reorder the internal node arena into ``"dfs"``, ``"bfs"``, or ``"veb"`` layout.
@@ -272,7 +321,7 @@ class KdTree:
         Returns:
             This $k$-d tree instance for chaining.
         """
-        ensure(layout in _VALID_LAYOUTS, f"layout must be 'dfs', 'bfs', or 'veb', got {layout!r}")
+        validate_choice(layout, LayoutName, "layout")
         self._core.compact(layout)
         return self
 
@@ -287,32 +336,4 @@ class KdTree:
             [KdTreeStructure][spatial_trees.types.KdTreeStructure] snapshot of the tree.
         """
         meta, arrays = self._core.structure()
-        n_points, dim, n_nodes, height = meta
-        (
-            left,
-            right,
-            parent,
-            depth,
-            counts,
-            split_dim,
-            split_val,
-            aabb_mins,
-            aabb_maxs,
-            points,
-        ) = arrays
-        return KdTreeStructure(
-            n_points=n_points,
-            dim=dim,
-            n_nodes=n_nodes,
-            height=height,
-            left=left,
-            right=right,
-            parent=parent,
-            depth=depth,
-            counts=counts,
-            split_dim=split_dim,
-            split_val=split_val,
-            aabb_mins=aabb_mins,
-            aabb_maxs=aabb_maxs,
-            points=points,
-        )
+        return KdTreeStructure(*meta, *arrays)

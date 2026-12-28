@@ -41,3 +41,38 @@ def infer_condensed_size(length: int) -> int:
     valid = root * root == disc and (1 + root) % 2 == 0
     ensure(valid, f"condensed distance vector length {length} is not a valid n*(n-1)/2")
     return (1 + root) // 2
+
+
+def validate_radius(radius: float, *, name: str = "radius") -> float:
+    """Validate and return a non-negative, non-NaN search radius (may be ``math.inf``)."""
+    r = float(radius)
+    msg = f"{name} must be non-negative and non-NaN, got {radius}"
+    ensure((not math.isnan(r)) and r >= 0.0, msg)
+    return r
+
+
+def validate_nonneg_finite(value: float, name: str) -> float:
+    """Validate and return a finite non-negative float."""
+    val = float(value)
+    ensure(math.isfinite(val) and val >= 0.0, f"{name} must be finite and >= 0, got {value}")
+    return val
+
+
+def validate_positive_finite(value: float, name: str) -> float:
+    """Validate and return a finite strictly positive float."""
+    val = float(value)
+    ensure(math.isfinite(val) and val > 0.0, f"{name} must be finite and > 0, got {value}")
+    return val
+
+
+def validate_finite_interval(
+    low: float,
+    high: float,
+    *,
+    name: str = "range bounds",
+) -> tuple[float, float]:
+    """Validate and return finite ordered scalar bounds ``(low, high)`` with ``low <= high``."""
+    lo, hi = float(low), float(high)
+    ensure(math.isfinite(lo) and math.isfinite(hi), f"{name} must be finite")
+    ensure(lo <= hi, f"low {low} must be <= high {high}")
+    return lo, hi

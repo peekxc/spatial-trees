@@ -8,17 +8,23 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from ._core import _CoverTree
-from .metrics import MetricSpec, normalize_cover_metric
+from .metrics import MetricSpec, normalize_cover_metric, parse_metric_name
 from .types import (
     CoverTreeStructure,
-    Distances,
     Indices,
     KnnResult,
+    LayoutName,
     Points,
     RadiusGraph,
+    as_indices,
+    as_point_batch,
     as_points,
+    as_precomputed_distances,
+    knn_search,
+    radius_search,
+    validate_choice,
 )
-from .utility import ensure, infer_condensed_size
+from .utility import ensure, validate_radius
 
 
 def _validate_base(base: float) -> float:
@@ -67,15 +73,15 @@ class CoverTree:
         metric: MetricSpec = "euclidean",
         p: float | None = None,
         base: float = 1.3,
-        _core: _CoverTree | None = None,
+        layout: LayoutName = "dfs",
     ) -> None:
-        if _core is not None:
-            self._core = _core
-            return
         pts = as_points(points, name="points")
         metric_name, order = normalize_cover_metric(metric, p=p)
         b = _validate_base(base)
+        validate_choice(layout, LayoutName, "layout")
         self._core = _CoverTree(pts, metric=metric_name, p=order, base=b)
+        if layout != "dfs":
+            self._core.compact(layout)
 
     @classmethod
     def from_precomputed(
@@ -84,6 +90,7 @@ class CoverTree:
         *,
         n_points: int | None = None,
         base: float = 1.3,
+        layout: LayoutName = "dfs",
     ) -> CoverTree:
         """Construct a cover tree over an arbitrary finite metric space.
 
@@ -95,30 +102,23 @@ class CoverTree:
             n_points: Optional vertex count required only to disambiguate ``n=0`` vs ``n=1``
                 for an empty condensed vector.
             base: Geometric scale base $b > 1$ (default ``1.3``).
+            layout: Contiguous arena layout (``"dfs"``, ``"bfs"``, or ``"veb"``).
 
         Returns:
             Constructed [CoverTree][spatial_trees.covertree.CoverTree] over the finite space.
         """
         b = _validate_base(base)
-        arr = np.ascontiguousarray(np.asarray(distances, dtype=np.float64))
-        all_finite = bool(np.all(np.isfinite(arr)))
-        ensure(all_finite, "distances must contain only finite values")
-        non_neg = bool(np.all(arr >= 0.0))
-        ensure(non_neg, "distances must be non-negative")
-
-        if arr.ndim == 2:
-            ensure(
-                arr.shape[0] == arr.shape[1],
-                f"square distance matrix must have shape (n, n), got {arr.shape}",
-            )
-            core = _CoverTree.from_square(arr, base=b)
-            return cls(np.zeros((0, 1)), _core=core)
-
-        ensure(arr.ndim == 1, f"distances must be 1D condensed or 2D square, got {arr.ndim}D")
-        n = infer_condensed_size(int(arr.shape[0])) if n_points is None else n_points
-        ensure(n >= 0, f"n_points must be non-negative, got {n}")
-        core = _CoverTree.from_condensed(n, arr, base=b)
-        return cls(np.zeros((0, 1)), _core=core)
+        validate_choice(layout, LayoutName, "layout")
+        arr, n = as_precomputed_distances(distances, n_points=n_points)
+        inst = cls.__new__(cls)
+        inst._core = (
+            _CoverTree.from_square(arr, base=b)
+            if n is None
+            else _CoverTree.from_condensed(n, arr, base=b)
+        )
+        if layout != "dfs":
+            inst._core.compact(layout)
+        return inst
 
     def __len__(self) -> int:
         """Return the number of indexed points."""
@@ -128,8 +128,34 @@ class CoverTree:
         """Return a concise summary representation of this cover tree."""
         return (
             f"CoverTree(n_points={self.n_points}, dim={self.dim}, "
-            f"metric={self.metric!r}, base={self.base}, n_nodes={self.n_nodes})"
+            f"metric={self.metric!r}, base={self.base}, n_nodes={self.n_nodes}, "
+            f"layout={self.layout!r})"
         )
+
+    def __getstate__(self) -> tuple[str, object, int, str, float, str]:
+        condensed = self._core.condensed_distances()
+        if condensed is not None:
+            return ("precomputed", condensed, self.n_points, self.metric, self.base, self.layout)
+        return ("coords", self.points, self.n_points, self.metric, self.base, self.layout)
+
+    def __setstate__(self, state: tuple[str, object, int, str, float, str]) -> None:
+        kind, payload, n_points, metric_str, base, layout = state
+        if kind == "precomputed":
+            self._core = _CoverTree.from_condensed(
+                n_points, np.asarray(payload, dtype=np.float64), base=base
+            )
+        else:
+            metric_name, order = parse_metric_name(metric_str)
+            self._core = _CoverTree(
+                np.asarray(payload, dtype=np.float64), metric=metric_name, p=order, base=base
+            )
+        if layout != "dfs":
+            self._core.compact(layout)
+
+    @property
+    def layout(self) -> str:
+        """Return the active arena memory layout (``"dfs"``, ``"bfs"``, or ``"veb"``)."""
+        return self._core.layout
 
     @property
     def n_points(self) -> int:
@@ -212,9 +238,7 @@ class CoverTree:
         Returns:
             Sorted 1D ``int64`` array of representative point indices.
         """
-        r = float(radius)
-        ensure((not math.isnan(r)) and r >= 0.0, f"radius must be non-negative, got {radius}")
-        return self._core.net_at_radius(r)
+        return self._core.net_at_radius(validate_radius(radius))
 
     def insert(self, points: ArrayLike) -> int | Indices:
         """Insert one coordinate point ``(d,)`` or a batch ``(m, d)`` in place.
@@ -234,15 +258,9 @@ class CoverTree:
             cover trees (not precomputed distance matrices).
         """
         ensure(self.metric != "precomputed", "insert is not supported for precomputed cover trees")
-        arr = np.ascontiguousarray(np.asarray(points, dtype=np.float64))
-        if arr.ndim == 1:
-            ensure(arr.shape[0] == self.dim, f"point length {arr.shape[0]} != tree dim {self.dim}")
-            all_finite = bool(np.all(np.isfinite(arr)))
-            ensure(all_finite, "point must contain only finite values")
-            return int(self._core.insert(arr.reshape(1, self.dim))[0])
-        pts = as_points(arr, name="points")
-        ensure(pts.shape[1] == self.dim, f"points dim {pts.shape[1]} != tree dim {self.dim}")
-        return self._core.insert(pts)
+        pts, single = as_point_batch(points, dim=self.dim)
+        ids = self._core.insert(pts)
+        return int(ids[0]) if single else ids
 
     def remove(self, indices: int | ArrayLike) -> None:
         """Remove one point index or a 1D batch of unique point indices in place.
@@ -259,22 +277,19 @@ class CoverTree:
             remain dense in ``0..len(tree)``.
         """
         ensure(self.metric != "precomputed", "remove is not supported for precomputed cover trees")
-        if isinstance(indices, (int, np.integer)):
-            idx = int(indices)
-            ensure(0 <= idx < self.n_points, f"index {idx} out of range for {self.n_points} points")
-            self._core.remove(np.array([idx], dtype=np.int64))
-            return
-        arr = np.ascontiguousarray(np.asarray(indices, dtype=np.int64))
-        ensure(arr.ndim == 1, f"indices must be an int or 1D array, got {arr.ndim}D")
-        self._core.remove(arr)
+        self._core.remove(as_indices(np.atleast_1d(indices), name="indices"))
 
-    def compact(self) -> CoverTree:
-        """Rebuild the flat contiguous dual-tree arena in $O(n)$ preorder.
+    def compact(self, layout: LayoutName = "veb") -> CoverTree:
+        """Rebuild the flat contiguous dual-tree arena in ``layout`` order.
+
+        Args:
+            layout: Target contiguous arena ordering (``"dfs"``, ``"bfs"``, or ``"veb"``).
 
         Returns:
             This cover tree instance for chaining.
         """
-        self._core.compact()
+        validate_choice(layout, LayoutName, "layout")
+        self._core.compact(layout)
         return self
 
     def verify_invariants(self) -> None:
@@ -300,15 +315,7 @@ class CoverTree:
             [KnnResult][spatial_trees.types.KnnResult] holding ``(m, k_eff)`` indices and distances.
         """
         ensure(self.metric != "precomputed", "use dual_knn for precomputed cover trees")
-        ensure(k >= 0, f"k must be non-negative, got {k}")
-        eps_f = float(eps)
-        ensure(math.isfinite(eps_f) and eps_f >= 0.0, f"eps must be finite and >= 0, got {eps}")
-        q = as_points(queries, name="queries")
-        ensure(q.shape[1] == self.dim, f"query dim {q.shape[1]} != tree dim {self.dim}")
-        indices: Indices
-        distances: Distances
-        indices, distances = self._core.query_knn(q, k, eps_f)
-        return KnnResult(indices=indices, distances=distances)
+        return knn_search(self._core.query_knn, queries, k, self.dim, eps)
 
     def count_radius(self, queries: ArrayLike, radius: float) -> Indices:
         """Count reference points within closed metric radius ``radius`` of each query.
@@ -324,12 +331,7 @@ class CoverTree:
             ``(m,)`` ``int64`` array of neighbor counts per query row.
         """
         ensure(self.metric != "precomputed", "count_radius is unsupported for precomputed trees")
-        r = float(radius)
-        rad_ok = (not math.isnan(r)) and r >= 0.0
-        ensure(rad_ok, f"radius must be non-negative and non-NaN, got {radius}")
-        q = as_points(queries, name="queries")
-        ensure(q.shape[1] == self.dim, f"query dim {q.shape[1]} != tree dim {self.dim}")
-        return self._core.count_radius(q, r)
+        return radius_search(self._core.count_radius, queries, radius, self.dim)
 
     def query_radius(self, queries: ArrayLike, radius: float) -> RadiusGraph:
         """Find all reference points within a closed metric ball around each query.
@@ -345,13 +347,7 @@ class CoverTree:
             [RadiusGraph][spatial_trees.types.RadiusGraph] storing CSR neighbors and distances.
         """
         ensure(self.metric != "precomputed", "use dual_radius_graph for precomputed cover trees")
-        r = float(radius)
-        rad_ok = (not math.isnan(r)) and r >= 0.0
-        ensure(rad_ok, f"radius must be non-negative and non-NaN, got {radius}")
-        q = as_points(queries, name="queries")
-        ensure(q.shape[1] == self.dim, f"query dim {q.shape[1]} != tree dim {self.dim}")
-        indptr, indices, data = self._core.query_radius(q, r)
-        return RadiusGraph(indptr=indptr, indices=indices, data=data)
+        return RadiusGraph(*radius_search(self._core.query_radius, queries, radius, self.dim))
 
     def structure(self) -> CoverTreeStructure:
         """Export a read-only structural snapshot of the logical cover hierarchy.
@@ -363,17 +359,4 @@ class CoverTree:
             [CoverTreeStructure][spatial_trees.types.CoverTreeStructure] snapshot of the tree.
         """
         meta, arrays = self._core.structure()
-        n_points, dim, n_nodes, base = meta
-        point_ids, parent, level, max_dist, counts, points = arrays
-        return CoverTreeStructure(
-            n_points=n_points,
-            dim=dim,
-            n_nodes=n_nodes,
-            base=base,
-            point_ids=point_ids,
-            parent=parent,
-            level=level,
-            max_dist=max_dist,
-            counts=counts,
-            points=points,
-        )
+        return CoverTreeStructure(*meta, *arrays)

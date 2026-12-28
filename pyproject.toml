@@ -58,8 +58,19 @@ module-name = "spatial_trees._core"
 features = ["pyo3/extension-module"]
 strip = true
 
+[tool.uv]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "Cargo.lock" },
+    { file = "crates/**/*.toml" },
+    { file = "crates/**/*.rs" },
+    { file = "src/**/*.py" },
+]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 addopts = ["--import-mode=importlib"]
 
 [tool.ruff]
@@ -81,11 +92,38 @@ name = "spatial_trees module layered DAG"
 type = "layers"
 layers = [
     "spatial_trees.display",
+    "spatial_trees.cluster | spatial_trees.meanshift",
+    "spatial_trees.kde",
     "spatial_trees.wspd",
     "spatial_trees.mst",
     "spatial_trees.dual_tree",
-    "spatial_trees.kdtree | spatial_trees.covertree | spatial_trees.greedy_tree | spatial_trees.split_tree | spatial_trees.quadtree | spatial_trees.segment_tree | spatial_trees.btree",
-    "spatial_trees.metrics",
+    "spatial_trees.kdtree | spatial_trees.covertree | spatial_trees.greedy_tree | spatial_trees.split_tree | spatial_trees.quadtree | spatial_trees.segment_tree | spatial_trees.btree | spatial_trees.nn_descent",
+    "spatial_trees.metrics | spatial_trees.data",
     "spatial_trees.types",
     "spatial_trees.utility",
 ]
+
+[[tool.importlinter.contracts]]
+name = "display subpackage is isolated from core modules"
+type = "forbidden"
+source_modules = [
+    "spatial_trees.cluster",
+    "spatial_trees.meanshift",
+    "spatial_trees.kde",
+    "spatial_trees.wspd",
+    "spatial_trees.mst",
+    "spatial_trees.dual_tree",
+    "spatial_trees.kdtree",
+    "spatial_trees.covertree",
+    "spatial_trees.greedy_tree",
+    "spatial_trees.split_tree",
+    "spatial_trees.quadtree",
+    "spatial_trees.segment_tree",
+    "spatial_trees.btree",
+    "spatial_trees.nn_descent",
+    "spatial_trees.metrics",
+    "spatial_trees.data",
+    "spatial_trees.types",
+    "spatial_trees.utility",
+]
+forbidden_modules = ["spatial_trees.display"]

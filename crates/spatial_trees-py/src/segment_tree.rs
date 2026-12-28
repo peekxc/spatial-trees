@@ -1,15 +1,14 @@
 //! PyO3 bindings for [`spatial_trees_core::SegmentTree`] and [`spatial_trees_core::IntervalTree`].
 
-use ndarray::Array2;
-use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
+use numpy::{PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use spatial_trees_core::{
     IntervalBoundary, IntervalIndex, IntervalTree, RangeAggregate, SegmentOp, SegmentTree,
-    union_area_2d, union_perimeter_2d,
+    TreeError, union_area_2d, union_perimeter_2d,
 };
 
-use crate::kdtree::to_py_err;
+use crate::convert::{read_fixed_rows, to_py_err, to_pyarray2, widen_u32};
 
 type SegMetaTuple = (usize, usize, String);
 type SegArrayTuple<'py> = (
@@ -30,17 +29,68 @@ type IntervalArrayTuple<'py> = (
 );
 type IntervalStructureTuple<'py> = (usize, IntervalArrayTuple<'py>);
 
-fn parse_segment_op(op: &str) -> PyResult<SegmentOp> {
-    match op {
-        "sum" => Ok(SegmentOp::Sum),
-        "min" => Ok(SegmentOp::Min),
-        "max" => Ok(SegmentOp::Max),
-        "argmin" => Ok(SegmentOp::ArgMin),
-        "argmax" => Ok(SegmentOp::ArgMax),
-        _ => Err(PyValueError::new_err(format!(
-            "unsupported SegmentTree op {op:?}; expected 'sum', 'min', 'max', 'argmin', or 'argmax'"
-        ))),
+fn parse_opt_range(low: Option<f64>, high: Option<f64>) -> PyResult<Option<(f64, f64)>> {
+    match (low, high) {
+        (None, None) => Ok(None),
+        (Some(lo), Some(hi)) => Ok(Some((lo, hi))),
+        _ => Err(PyValueError::new_err(
+            "both low and high must be supplied together, or neither",
+        )),
     }
+}
+
+fn batch_stab_csr<'py, F>(
+    py: Python<'py>,
+    xs: PyReadonlyArray1<'py, f64>,
+    err_msg: &str,
+    stab_one: F,
+) -> PyResult<CsrIndptrIndices<'py>>
+where
+    F: Fn(f64) -> Result<Vec<u32>, TreeError> + Sync,
+{
+    let slice = xs.as_slice()?.to_vec();
+    if slice.iter().any(|x| !x.is_finite()) {
+        return Err(PyValueError::new_err(err_msg.to_string()));
+    }
+    let (indptr, indices) = py
+        .allow_threads(|| {
+            let mut indptr = Vec::with_capacity(slice.len() + 1);
+            indptr.push(0i64);
+            let mut indices = Vec::new();
+            for &x in &slice {
+                for id in stab_one(x)? {
+                    indices.push(i64::from(id));
+                }
+                indptr.push(indices.len() as i64);
+            }
+            Ok::<_, TreeError>((indptr, indices))
+        })
+        .map_err(to_py_err)?;
+    Ok((
+        PyArray1::from_vec(py, indptr),
+        PyArray1::from_vec(py, indices),
+    ))
+}
+
+fn batch_eval_f64<'py, F>(
+    py: Python<'py>,
+    xs: PyReadonlyArray1<'py, f64>,
+    mut eval_one: F,
+) -> PyResult<Bound<'py, PyArray1<f64>>>
+where
+    F: FnMut(f64) -> Result<f64, TreeError> + Send,
+{
+    let slice = xs.as_slice()?.to_vec();
+    let vals = py
+        .allow_threads(|| {
+            let mut out = Vec::with_capacity(slice.len());
+            for &x in &slice {
+                out.push(eval_one(x)?);
+            }
+            Ok::<_, TreeError>(out)
+        })
+        .map_err(to_py_err)?;
+    Ok(PyArray1::from_vec(py, vals))
 }
 
 /// Compiled Rust lazy segment tree exposed as `spatial_trees._core._SegmentTree`.
@@ -54,7 +104,7 @@ impl PySegmentTree {
     #[new]
     #[pyo3(signature = (values, op="sum"))]
     fn new(py: Python<'_>, values: PyReadonlyArray1<'_, f64>, op: &str) -> PyResult<Self> {
-        let seg_op = parse_segment_op(op)?;
+        let seg_op = SegmentOp::from_name(op).map_err(to_py_err)?;
         let slice = values.as_slice()?.to_vec();
         let inner = py
             .allow_threads(|| SegmentTree::build(&slice, seg_op))
@@ -70,7 +120,7 @@ impl PySegmentTree {
         endpoints: PyReadonlyArray1<'_, f64>,
         op: &str,
     ) -> PyResult<Self> {
-        let seg_op = parse_segment_op(op)?;
+        let seg_op = SegmentOp::from_name(op).map_err(to_py_err)?;
         let slice = endpoints.as_slice()?.to_vec();
         let inner = py
             .allow_threads(|| SegmentTree::from_endpoints(&slice, seg_op))
@@ -88,16 +138,9 @@ impl PySegmentTree {
         weights: Option<PyReadonlyArray1<'_, f64>>,
         op: &str,
     ) -> PyResult<Self> {
-        let seg_op = parse_segment_op(op)?;
+        let seg_op = SegmentOp::from_name(op).map_err(to_py_err)?;
         let boundary = IntervalBoundary::from_name(closed).map_err(to_py_err)?;
-        let view = intervals.as_array();
-        if view.ncols() != 2 {
-            return Err(PyValueError::new_err(format!(
-                "intervals must have shape (m, 2), got {:?}",
-                view.dim()
-            )));
-        }
-        let ivs: Vec<[f64; 2]> = view.rows().into_iter().map(|r| [r[0], r[1]]).collect();
+        let ivs = read_fixed_rows::<2>(intervals, "intervals")?;
         let ws = match weights {
             Some(w) => Some(w.as_slice()?.to_vec()),
             None => None,
@@ -162,7 +205,7 @@ impl PySegmentTree {
                 for &(l, r) in &pairs {
                     out.push(self.inner.query(l, r)?);
                 }
-                Ok::<_, spatial_trees_core::TreeError>(out)
+                Ok::<_, TreeError>(out)
             })
             .map_err(to_py_err)?;
         let vals: Vec<f64> = results.iter().map(|r| r.value).collect();
@@ -235,28 +278,9 @@ impl PySegmentTree {
         py: Python<'py>,
         xs: PyReadonlyArray1<'py, f64>,
     ) -> PyResult<CsrIndptrIndices<'py>> {
-        let slice = xs.as_slice()?.to_vec();
-        if slice.iter().any(|x| !x.is_finite()) {
-            return Err(PyValueError::new_err("probe coordinates must be finite"));
-        }
-        let (indptr, indices) = py
-            .allow_threads(|| {
-                let mut indptr = Vec::with_capacity(slice.len() + 1);
-                indptr.push(0i64);
-                let mut indices = Vec::new();
-                for &x in &slice {
-                    for id in self.inner.stab(x)? {
-                        indices.push(i64::from(id));
-                    }
-                    indptr.push(indices.len() as i64);
-                }
-                Ok::<_, spatial_trees_core::TreeError>((indptr, indices))
-            })
-            .map_err(to_py_err)?;
-        Ok((
-            PyArray1::from_vec(py, indptr),
-            PyArray1::from_vec(py, indices),
-        ))
+        batch_stab_csr(py, xs, "probe coordinates must be finite", |x| {
+            self.inner.stab(x)
+        })
     }
 
     fn stab_count<'py>(
@@ -264,17 +288,7 @@ impl PySegmentTree {
         py: Python<'py>,
         xs: PyReadonlyArray1<'py, f64>,
     ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-        let slice = xs.as_slice()?.to_vec();
-        let vals = py
-            .allow_threads(|| {
-                let mut out = Vec::with_capacity(slice.len());
-                for &x in &slice {
-                    out.push(self.inner.stab_count(x)?);
-                }
-                Ok::<_, spatial_trees_core::TreeError>(out)
-            })
-            .map_err(to_py_err)?;
-        Ok(PyArray1::from_vec(py, vals))
+        batch_eval_f64(py, xs, |x| self.inner.stab_count(x))
     }
 
     fn value_at<'py>(
@@ -282,31 +296,14 @@ impl PySegmentTree {
         py: Python<'py>,
         xs: PyReadonlyArray1<'py, f64>,
     ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-        let slice = xs.as_slice()?.to_vec();
-        let vals = py
-            .allow_threads(|| {
-                let mut out = Vec::with_capacity(slice.len());
-                for &x in &slice {
-                    out.push(self.inner.value_at(x)?);
-                }
-                Ok::<_, spatial_trees_core::TreeError>(out)
-            })
-            .map_err(to_py_err)?;
-        Ok(PyArray1::from_vec(py, vals))
+        batch_eval_f64(py, xs, |x| self.inner.value_at(x))
     }
 
     #[pyo3(signature = (low=None, high=None))]
     fn measure(&mut self, low: Option<f64>, high: Option<f64>) -> PyResult<f64> {
-        let range = match (low, high) {
-            (None, None) => None,
-            (Some(lo), Some(hi)) => Some((lo, hi)),
-            _ => {
-                return Err(PyValueError::new_err(
-                    "both low and high must be supplied together, or neither",
-                ));
-            }
-        };
-        self.inner.measure(range).map_err(to_py_err)
+        self.inner
+            .measure(parse_opt_range(low, high)?)
+            .map_err(to_py_err)
     }
 
     fn n_components(&self) -> usize {
@@ -315,16 +312,9 @@ impl PySegmentTree {
 
     #[pyo3(signature = (low=None, high=None))]
     fn max_depth(&mut self, low: Option<f64>, high: Option<f64>) -> PyResult<(f64, Option<f64>)> {
-        let range = match (low, high) {
-            (None, None) => None,
-            (Some(lo), Some(hi)) => Some((lo, hi)),
-            _ => {
-                return Err(PyValueError::new_err(
-                    "both low and high must be supplied together, or neither",
-                ));
-            }
-        };
-        self.inner.max_depth(range).map_err(to_py_err)
+        self.inner
+            .max_depth(parse_opt_range(low, high)?)
+            .map_err(to_py_err)
     }
 
     fn find_first_ge(
@@ -343,22 +333,19 @@ impl PySegmentTree {
     }
 
     fn to_array<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
-        let vals = py.allow_threads(|| self.inner.to_vec());
-        PyArray1::from_vec(py, vals)
+        PyArray1::from_vec(py, py.allow_threads(|| self.inner.to_vec()))
     }
 
     fn structure<'py>(&self, py: Python<'py>) -> PyResult<SegStructureTuple<'py>> {
         let s = py.allow_threads(|| self.inner.structure());
         let m = s.intervals.len() / 2;
-        let iv_mat = Array2::from_shape_vec((m, 2), s.intervals)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
         Ok((
             (s.n, s.cap, s.op),
             (
                 PyArray1::from_vec(py, s.values),
                 PyArray1::from_vec(py, s.tree_values),
                 PyArray1::from_vec(py, s.endpoints),
-                iv_mat.into_pyarray(py),
+                to_pyarray2(py, m, 2, s.intervals)?,
             ),
         ))
     }
@@ -367,18 +354,7 @@ impl PySegmentTree {
 /// Computes exact 2D union area of axis-aligned rectangles `[x0, y0, x1, y1]` in $O(n \log n)$.
 #[pyfunction(name = "union_area_2d")]
 pub fn py_union_area_2d(py: Python<'_>, rectangles: PyReadonlyArray2<'_, f64>) -> PyResult<f64> {
-    let view = rectangles.as_array();
-    if view.ncols() != 4 {
-        return Err(PyValueError::new_err(format!(
-            "rectangles must have shape (n, 4), got {:?}",
-            view.dim()
-        )));
-    }
-    let rects: Vec<[f64; 4]> = view
-        .rows()
-        .into_iter()
-        .map(|r| [r[0], r[1], r[2], r[3]])
-        .collect();
+    let rects = read_fixed_rows::<4>(rectangles, "rectangles")?;
     py.allow_threads(|| union_area_2d(&rects))
         .map_err(to_py_err)
 }
@@ -389,18 +365,7 @@ pub fn py_union_perimeter_2d(
     py: Python<'_>,
     rectangles: PyReadonlyArray2<'_, f64>,
 ) -> PyResult<f64> {
-    let view = rectangles.as_array();
-    if view.ncols() != 4 {
-        return Err(PyValueError::new_err(format!(
-            "rectangles must have shape (n, 4), got {:?}",
-            view.dim()
-        )));
-    }
-    let rects: Vec<[f64; 4]> = view
-        .rows()
-        .into_iter()
-        .map(|r| [r[0], r[1], r[2], r[3]])
-        .collect();
+    let rects = read_fixed_rows::<4>(rectangles, "rectangles")?;
     py.allow_threads(|| union_perimeter_2d(&rects))
         .map_err(to_py_err)
 }
@@ -420,15 +385,8 @@ impl PyIntervalTree {
         intervals: PyReadonlyArray2<'_, f64>,
         points: Option<PyReadonlyArray1<'_, f64>>,
     ) -> PyResult<Self> {
-        let view = intervals.as_array();
-        if view.ncols() != 2 {
-            return Err(PyValueError::new_err(format!(
-                "intervals must have shape (m, 2), got {:?}",
-                view.dim()
-            )));
-        }
-        let ivs: Vec<[f64; 2]> = view.rows().into_iter().map(|r| [r[0], r[1]]).collect();
-        let pts_vec: Option<Vec<f64>> = match points {
+        let ivs = read_fixed_rows::<2>(intervals, "intervals")?;
+        let pts_vec = match points {
             Some(p) => Some(p.as_slice()?.to_vec()),
             None => None,
         };
@@ -472,26 +430,7 @@ impl PyIntervalTree {
         py: Python<'py>,
         xs: PyReadonlyArray1<'py, f64>,
     ) -> PyResult<CsrIndptrIndices<'py>> {
-        let slice = xs.as_slice()?.to_vec();
-        if slice.iter().any(|x| !x.is_finite()) {
-            return Err(PyValueError::new_err("values must be finite"));
-        }
-        let (indptr, indices) = py.allow_threads(|| {
-            let mut indptr = Vec::with_capacity(slice.len() + 1);
-            indptr.push(0i64);
-            let mut indices = Vec::new();
-            for &x in &slice {
-                for id in self.inner.stab(x) {
-                    indices.push(i64::from(id));
-                }
-                indptr.push(indices.len() as i64);
-            }
-            (indptr, indices)
-        });
-        Ok((
-            PyArray1::from_vec(py, indptr),
-            PyArray1::from_vec(py, indices),
-        ))
+        batch_stab_csr(py, xs, "values must be finite", |x| Ok(self.inner.stab(x)))
     }
 
     fn query_overlap<'py>(
@@ -501,8 +440,7 @@ impl PyIntervalTree {
         high: f64,
     ) -> PyResult<Bound<'py, PyArray1<i64>>> {
         let hits = self.inner.query_overlap(low, high).map_err(to_py_err)?;
-        let out: Vec<i64> = hits.into_iter().map(i64::from).collect();
-        Ok(PyArray1::from_vec(py, out))
+        Ok(PyArray1::from_vec(py, widen_u32(hits)))
     }
 
     fn query_points<'py>(
@@ -512,8 +450,7 @@ impl PyIntervalTree {
         high: f64,
     ) -> PyResult<Bound<'py, PyArray1<i64>>> {
         let hits = self.inner.query_points(low, high).map_err(to_py_err)?;
-        let out: Vec<i64> = hits.into_iter().map(i64::from).collect();
-        Ok(PyArray1::from_vec(py, out))
+        Ok(PyArray1::from_vec(py, widen_u32(hits)))
     }
 
     fn interval_points<'py>(
@@ -522,23 +459,17 @@ impl PyIntervalTree {
         interval_id: usize,
     ) -> PyResult<Bound<'py, PyArray1<i64>>> {
         let hits = self.inner.interval_points(interval_id).map_err(to_py_err)?;
-        let out: Vec<i64> = hits.into_iter().map(i64::from).collect();
-        Ok(PyArray1::from_vec(py, out))
+        Ok(PyArray1::from_vec(py, widen_u32(hits)))
     }
 
     fn structure<'py>(&self, py: Python<'py>) -> PyResult<IntervalStructureTuple<'py>> {
         let s = py.allow_threads(|| self.inner.structure());
-        let intervals = Array2::from_shape_vec((s.n_intervals, 2), s.intervals)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?
-            .into_pyarray(py);
-        let node_counts =
-            PyArray1::from_vec(py, s.node_counts.into_iter().map(i64::from).collect());
         Ok((
             s.n_intervals,
             (
                 PyArray1::from_vec(py, s.endpoints),
-                intervals,
-                node_counts,
+                to_pyarray2(py, s.n_intervals, 2, s.intervals)?,
+                PyArray1::from_vec(py, widen_u32(s.node_counts)),
                 PyArray1::from_vec(py, s.points),
             ),
         ))

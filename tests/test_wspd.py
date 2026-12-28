@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import heapq
+
 import numpy as np
 import pytest
 
@@ -44,6 +46,44 @@ def _all_pairs_dijkstra(n: int, edges: np.ndarray, weights: np.ndarray) -> np.nd
     return dist_mat
 
 
+def _oracle_greedy_spanner(dmat: np.ndarray, t: float) -> np.ndarray:
+    """Exact O(n^2) textbook greedy t-spanner oracle using Dijkstra."""
+    n = int(dmat.shape[0])
+    iu, iv = np.triu_indices(n, k=1)
+    dists = dmat[iu, iv]
+    order = np.lexsort((iv, iu, dists))
+    adj: list[list[tuple[int, float]]] = [[] for _ in range(n)]
+    edges: list[tuple[int, int]] = []
+    for idx in order.tolist():
+        u = int(iu[idx])
+        v = int(iv[idx])
+        d = float(dists[idx])
+        limit = t * d
+        dist = [float("inf")] * n
+        dist[u] = 0.0
+        pq: list[tuple[float, int]] = [(0.0, u)]
+        covered = False
+        while pq:
+            du, x = heapq.heappop(pq)
+            if du > limit + 1e-12:
+                break
+            if du > dist[x]:
+                continue
+            if x == v:
+                covered = True
+                break
+            for y, w in adj[x]:
+                nd = du + w
+                if nd <= limit + 1e-12 and nd < dist[y]:
+                    dist[y] = nd
+                    heapq.heappush(pq, (nd, y))
+        if not covered:
+            adj[u].append((v, d))
+            adj[v].append((u, d))
+            edges.append((u, v))
+    return np.asarray(edges, dtype=np.int64).reshape(-1, 2)
+
+
 def test_wspd_invariants_and_all_algorithms_match_oracles() -> None:
     rng = np.random.default_rng(202)
     pts = rng.uniform(-10.0, 10.0, size=(65, 2))
@@ -81,13 +121,24 @@ def test_wspd_invariants_and_all_algorithms_match_oracles() -> None:
         assert np.array_equal(res_k.pairs, true_pairs[:k])
         assert np.allclose(res_k.distances, true_dists[:k], atol=1e-12)
 
-    # 2. Geometric t-spanner verified against all-pairs shortest paths.
-    for stretch_t in (1.5, 2.0, 3.0):
-        sp = t_spanner(st, t=stretch_t)
-        assert sp.stretch <= stretch_t + 1e-12
-        g_dist = _all_pairs_dijkstra(n, sp.edges, sp.weights)
-        ratios = g_dist[iu, iv] / np.maximum(dmat[iu, iv], 1e-15)
-        assert float(np.max(ratios)) <= stretch_t + 1e-10
+    # 2. Geometric t-spanner verified against all-pairs shortest paths across all 3 methods.
+    for method in ("greedy", "pruned", "wspd"):
+        for stretch_t in (1.5, 2.0, 3.0):
+            sp = t_spanner(st, t=stretch_t, method=method)
+            assert sp.stretch <= stretch_t + 1e-12
+            g_dist = _all_pairs_dijkstra(n, sp.edges, sp.weights)
+            ratios = g_dist[iu, iv] / np.maximum(dmat[iu, iv], 1e-15)
+            assert float(np.max(ratios)) <= stretch_t + 1e-10
+            if method == "greedy":
+                oracle_e = _oracle_greedy_spanner(dmat, stretch_t)
+                assert np.array_equal(sp.edges, oracle_e)
+
+    # Prebuilt Wspd spanner dispatch: greedy works for any s > 0, pruned needs t1 < t.
+    sp_from_w = w.spanner(method="greedy", t=2.0)
+    assert np.array_equal(sp_from_w.edges, t_spanner(st, t=2.0, method="greedy").edges)
+    w_dense = Wspd(st, s=24.0)
+    sp_pruned_w = w_dense.spanner(method="pruned", t=2.0)
+    assert sp_pruned_w.edges.shape[0] < w_dense.spanner().edges.shape[0]
 
     # 3. (1 - eps)-approximate diameter with certified upper bound.
     for eps in (0.2, 0.05):
@@ -135,6 +186,27 @@ def test_wspd_metric_trees_duplicates_and_validation() -> None:
         assert res_bcp.total_weight == pytest.approx(geo_mst, abs=1e-9)
         res_app = w_m.mst(method="approx")
         assert res_app.total_weight <= (1.0 + 4.0 / 2.5) * geo_mst + 1e-9
+        # Verify exact greedy and pruned spanners on non-Euclidean haversine metric trees.
+        for meth in ("greedy", "pruned", "wspd"):
+            sp_geo = t_spanner(tree_obj, t=2.0, method=meth)
+            assert sp_geo.stretch <= 2.0 + 1e-12
+            assert sp_geo.edges.shape[0] >= geo.shape[0] - 1
+
+    # Sparsity verification on 2D point cloud (n = 250, t = 2.0).
+    pts_250 = rng.uniform(0.0, 1.0, size=(250, 2))
+    st_250 = SplitTree(pts_250)
+    sp_g = t_spanner(st_250, t=2.0, method="greedy")
+    sp_p = t_spanner(st_250, t=2.0, method="pruned")
+    sp_w = t_spanner(st_250, t=2.0, method="wspd")
+    assert sp_g.edges.shape[0] < 2.5 * 250
+    assert sp_p.edges.shape[0] < 3.5 * 250
+    assert sp_g.edges.shape[0] * 10 < sp_w.edges.shape[0]
+    # Center-representative trees (GreedyTree, CoverTree) match exact greedy oracle too.
+    dmat_small = np.linalg.norm(pts_250[:50, None, :] - pts_250[None, :50, :], axis=2)
+    oracle_50 = _oracle_greedy_spanner(dmat_small, 2.0)
+    for tree_kind in ("splittree", "greedytree", "covertree"):
+        sp_k = t_spanner(pts_250[:50], t=2.0, method="greedy", tree=tree_kind)
+        assert np.array_equal(sp_k.edges, oracle_50)
 
     # Coincident duplicates & tiny inputs.
     pts_dup = np.array([[0.0, 0.0], [0.0, 0.0], [3.0, 4.0], [3.0, 4.0]])
@@ -146,6 +218,11 @@ def test_wspd_metric_trees_duplicates_and_validation() -> None:
     assert np.allclose(kcp.distances[:2], 0.0)
     assert np.allclose(kcp.distances[2:], 5.0)
     assert w_dup.mst(method="bcp").total_weight == pytest.approx(5.0, abs=1e-12)
+    for meth in ("greedy", "pruned", "wspd"):
+        sp_dup = t_spanner(pts_dup, t=2.0, method=meth)
+        assert sp_dup.edges.shape[0] >= 3
+        assert t_spanner(np.zeros((0, 2)), t=2.0, method=meth).edges.shape == (0, 2)
+        assert t_spanner(np.array([[1.0, 2.0]]), t=2.0, method=meth).edges.shape == (0, 2)
 
     assert closest_pair(np.array([[1.0, 2.0]])) is None
     assert Wspd(np.zeros((0, 2)), s=2.5).diameter().distance == 0.0
@@ -158,6 +235,10 @@ def test_wspd_metric_trees_duplicates_and_validation() -> None:
         lambda: w_small_s.mst(method="approx"),
         lambda: w_small_s.all_nearest_neighbors(),
         lambda: t_spanner(pts_dup, t=1.0),
+        lambda: t_spanner(pts_dup, t=2.0, method="invalid"),  # pyrefly: ignore[bad-argument-type]
+        lambda: w_small_s.spanner(method="greedy"),
+        lambda: w_small_s.spanner(method="pruned", t=2.0),
+        lambda: w_small_s.spanner(method="wspd", t=2.0),
         lambda: approx_diameter(pts_dup, eps=1.0),
         lambda: approx_mst(pts_dup, eps=0.0),
     )

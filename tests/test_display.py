@@ -16,16 +16,14 @@ from spatial_trees import (
     GreedyTree,
     IntervalTree,
     KdTree,
-    MstResult,
     QuadTree,
-    RadiusGraph,
     SegmentTree,
     dual_radius_graph,
     mst,
     to_html,
     to_svg,
 )
-from spatial_trees.display import register_ipython_display
+from spatial_trees.display import Displayable, register_ipython_display
 
 
 class _StubHtmlFormatter:
@@ -46,6 +44,16 @@ class _StubShell:
         self.display_formatter = _StubDisplayFormatter(html_fmt)
 
 
+def _assert_svg(obj: Displayable, label: str | None = None, **kwargs: int) -> None:
+    root = ET.fromstring(to_svg(obj, **kwargs))
+    assert root.tag.endswith("svg")
+    assert root.attrib.get("role") == "img"
+    assert "viewBox" in root.attrib
+    if label is not None:
+        assert label in root.attrib.get("aria-label", "")
+    assert "<svg " in to_html(obj)
+
+
 def test_kdtree_svg_and_html_well_formed() -> None:
     rng = np.random.default_rng(7)
     cases = (
@@ -58,13 +66,7 @@ def test_kdtree_svg_and_html_well_formed() -> None:
         KdTree(rng.normal(size=(1200, 2)), leaf_size=16),
     )
     for tree in cases:
-        svg = to_svg(tree, width=640, height=280, max_nodes=31, max_points=200)
-        root = ET.fromstring(svg)
-        assert root.tag.endswith("svg")
-        assert root.attrib.get("role") == "img"
-        assert "KdTree" in root.attrib.get("aria-label", "")
-        assert "viewBox" in root.attrib
-
+        _assert_svg(tree, "KdTree", width=640, height=280, max_nodes=31, max_points=200)
         frag = to_html(tree)
         assert frag.startswith('<div class="spatial-trees-display">')
         assert "<svg " in frag
@@ -87,12 +89,7 @@ def test_covertree_svg_well_formed() -> None:
         ),
     )
     for tree in cases:
-        svg = to_svg(tree, width=640, height=280, max_nodes=31)
-        root = ET.fromstring(svg)
-        assert root.tag.endswith("svg")
-        assert root.attrib.get("role") == "img"
-        assert "CoverTree" in root.attrib.get("aria-label", "")
-        assert "<svg " in to_html(tree)
+        _assert_svg(tree, "CoverTree", width=640, height=280, max_nodes=31)
 
 
 def test_quadtree_svg_well_formed() -> None:
@@ -104,12 +101,7 @@ def test_quadtree_svg_well_formed() -> None:
         QuadTree(rng.normal(size=(60, 2)), weights=rng.uniform(0.5, 3.0, size=60), leaf_size=4),
     )
     for tree in cases:
-        svg = to_svg(tree, width=640, height=280, max_nodes=48)
-        root = ET.fromstring(svg)
-        assert root.tag.endswith("svg")
-        assert root.attrib.get("role") == "img"
-        assert "QuadTree" in root.attrib.get("aria-label", "")
-        assert "<svg " in to_html(tree)
+        _assert_svg(tree, "QuadTree", width=640, height=280, max_nodes=48)
 
 
 def test_mst_and_radius_graph_svg_well_formed() -> None:
@@ -128,12 +120,7 @@ def test_mst_and_radius_graph_svg_well_formed() -> None:
         tree2.query_radius(np.zeros((0, 2)), radius=1.0),
     )
     for obj in renderables:
-        svg = to_svg(obj, width=640, height=280)
-        root = ET.fromstring(svg)
-        assert root.tag.endswith("svg")
-        assert root.attrib.get("role") == "img"
-        assert "viewBox" in root.attrib
-        assert "<svg " in to_html(obj)
+        _assert_svg(obj, width=640, height=280)
 
 
 def test_register_ipython_display_detects_active_shell() -> None:
@@ -148,14 +135,10 @@ def test_register_ipython_display_detects_active_shell() -> None:
         sys.modules["IPython"] = stub_mod
 
         assert register_ipython_display() is True
-        assert KdTree in html_fmt.registered
-        assert CoverTree in html_fmt.registered
-        assert QuadTree in html_fmt.registered
-        assert SegmentTree in html_fmt.registered
-        assert IntervalTree in html_fmt.registered
-        assert BTree in html_fmt.registered
-        assert MstResult in html_fmt.registered
-        assert RadiusGraph in html_fmt.registered
+        from spatial_trees.display import _RENDERERS
+
+        for cls, _ in _RENDERERS:
+            assert cls in html_fmt.registered
         sample = KdTree([[0.0, 0.0], [1.0, 1.0]], leaf_size=1)
         rendered = html_fmt.registered[KdTree](sample)
         assert "<svg " in rendered
@@ -193,9 +176,4 @@ def test_segment_interval_and_btree_svg_well_formed() -> None:
         GreedyTree(rng.normal(size=(30, 4))),
     )
     for obj in objs:
-        svg = to_svg(obj, width=640, height=280, max_nodes=32)
-        root = ET.fromstring(svg)
-        assert root.tag.endswith("svg")
-        assert root.attrib.get("role") == "img"
-        assert "viewBox" in root.attrib
-        assert "<svg " in to_html(obj)
+        _assert_svg(obj, width=640, height=280, max_nodes=32)

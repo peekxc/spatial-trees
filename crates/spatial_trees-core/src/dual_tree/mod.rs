@@ -4,26 +4,35 @@
 //! a reference [`crate::tree::MetricTree`], a [`TraversalOrder`], and a [`DualTreeRule`].
 
 pub mod barnes_hut;
+pub mod fmm;
 pub mod knn;
 pub mod mst;
 pub mod radius;
 pub mod traverser;
 
 pub use barnes_hut::{
-    BarnesHutStats, CauchyKernel, CellSummary, CentroidSummary, GaussianKernel,
-    InverseDistanceKernel, InverseSquareKernel, KernelSum, LaplaceKernel, LogarithmicKernel,
-    Matern32Kernel, QuadraticSummary, ScalarCauchyKernel, build_summaries, evaluate_barnes_hut,
-    evaluate_direct,
+    BarnesHutStats, BuiltinScalarKernel, BuiltinVectorKernel, CauchyKernel, CellSummary,
+    CentroidSummary, GaussianKernel, InverseDistanceKernel, InverseSquareKernel, KernelSum,
+    LaplaceKernel, LogarithmicKernel, Matern32Kernel, QuadraticSummary, ScalarCauchyKernel,
+    build_summaries, evaluate_barnes_hut, evaluate_direct,
+};
+pub use fmm::{
+    ConstantScalarModel, ConstantVectorModel, DualKernelConfig, DualKernelStats, DualKernelSum,
+    LinearScalarModel, LinearVectorModel, LocalModel, evaluate_dual_kernel_sum,
+    evaluate_dual_kernel_sum_dfs,
 };
 pub use knn::dual_tree_knn;
+#[cfg(feature = "ndarray")]
+pub use mst::prim_mst_coords;
 pub use mst::{
-    MstResult, MutualReachabilityTreeMetric, dual_tree_mst, dual_tree_mst_with_metric,
-    dual_tree_mutual_reachability_mst, prim_mst_coords, prim_mst_precomputed,
+    MstResult, MutualReachabilityTreeMetric, dual_tree_mst, dual_tree_mst_dfs,
+    dual_tree_mst_with_metric, dual_tree_mutual_reachability_mst,
+    dual_tree_mutual_reachability_mst_dfs, prim_mst_flat, prim_mst_precomputed,
 };
 pub use radius::dual_tree_radius;
-pub use traverser::traverse_dual;
+pub use traverser::{traverse_dual, traverse_dual_dfs, traverse_dual_from};
 
-use crate::types::{Distance, NodeId, PointId, TreeError};
+use crate::types::{Distance, NodeId, TreeError, ensure_eps};
 
 /// Node-pair visit order used by the generic dual-tree traverser.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -47,16 +56,6 @@ impl TraversalOrder {
             other => Err(TreeError::InvalidParameter(format!(
                 "traversal must be 'dfs', 'best_first', or 'bfs', got '{other}'"
             ))),
-        }
-    }
-
-    /// Returns the canonical string identifier for this traversal order.
-    #[must_use]
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::DepthFirst => "dfs",
-            Self::BestFirst => "best_first",
-            Self::BreadthFirst => "bfs",
         }
     }
 }
@@ -88,12 +87,7 @@ impl Default for TraversalConfig {
 impl TraversalConfig {
     /// Validates `eps` is finite and non-negative.
     pub fn validate(&self) -> Result<(), TreeError> {
-        if !self.eps.is_finite() || self.eps < 0.0 {
-            return Err(TreeError::InvalidParameter(format!(
-                "eps must be finite and non-negative, got {}",
-                self.eps
-            )));
-        }
+        ensure_eps!(self.eps);
         Ok(())
     }
 }
@@ -112,6 +106,17 @@ pub struct TraversalStats {
 }
 
 impl TraversalStats {
+    /// Returns zeroed counters for a single traversal round.
+    #[must_use]
+    pub const fn one_round() -> Self {
+        Self {
+            base_cases: 0,
+            node_scores: 0,
+            prunes: 0,
+            rounds: 1,
+        }
+    }
+
     /// Accumulates another traversal's counters into `self`.
     pub fn accumulate(&mut self, other: Self) {
         self.base_cases += other.base_cases;
@@ -123,9 +128,6 @@ impl TraversalStats {
 
 /// Base-case and pruning interface defining a dual-tree algorithm.
 pub trait DualTreeRule {
-    /// Evaluates the pairwise base case between query point `q_pt` and reference point `r_pt`.
-    fn base_case(&mut self, q_pt: PointId, r_pt: PointId) -> Distance;
-
     /// Evaluates all base cases between leaf nodes `q_node` and `r_node`, returning the
     /// number of point-to-point distance computations performed.
     fn eval_leaf_pair(&mut self, q_node: NodeId, r_node: NodeId) -> u64;

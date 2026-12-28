@@ -1,63 +1,83 @@
+---
+icon: lucide/list-ordered
+---
+
 # Ordered & Interval Tree Benchmarks
 
 --8<-- "docs/_includes/attribution.html"
 
-Scaling benchmarks ($n = 5{,}000 \dots 100{,}000$) for [SegmentTree][spatial_trees.segment_tree.SegmentTree], [IntervalTree][spatial_trees.segment_tree.IntervalTree], [BTree][spatial_trees.btree.BTree], and dynamic [SpatialBTree][spatial_trees.btree.SpatialBTree], with every query output validated against reference baselines[^env].
+<p class="mt-page-badges">
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/blob/main/crates/spatial_trees-core/benches/ordered_bench.rs" title="Rust module spatial_trees_core::{segment_tree,btree}"><span class="mt-badge-key"></span><span class="mt-badge-val">segment_tree·btree</span></a>
+--8<-- "docs/_includes/badges/wasm_segment_tree.html"
+--8<-- "docs/_includes/badges/wasm_btree.html"
+</p>
 
-## 1D folds, stabbing, and order statistics
+This page benchmarks the ordered and interval indices in `spatial-trees`—[SegmentTree][spatial_trees.segment_tree.SegmentTree], [IntervalTree][spatial_trees.segment_tree.IntervalTree], [BTree][spatial_trees.btree.BTree], and dynamic [SpatialBTree][spatial_trees.btree.SpatialBTree]—from $n = 5{,}000$ to $100{,}000$. Compiled-Rust vs. Python/NumPy comparisons are separated from compiled-Rust vs. Rust crate comparisons so language overhead is never confused with algorithmic scaling, and you can expand **Data table** beneath any plot for exact timings[^env].
 
-$q = 1{,}000$ random range queries, stabbing probes, or key windows.
+```python exec="on" html="1" session="ord"
+# markdown-exec: hide
+import importlib
 
-| $n$ | `SegmentTree` / NumPy (ms) | `IntervalTree` / NumPy (ms) | `BTree` scan / `count_range` / `bisect` (ms) |
-|---:|---:|---:|---:|
-| 5,000 | **0.07** / 0.54 ($7.7\times$) | **0.49** / 5.97 ($12.2\times$) | **0.63** / 1.23 / 1.02 |
-| 20,000 | **0.06** / 0.75 ($12.5\times$) | **1.88** / 19.20 ($10.2\times$) | 1.55 / 1.28 / **1.14** |
-| 100,000 | **0.07** / 2.01 (**$28.7\times$**) | **9.96** / 89.08 ($8.9\times$) | 8.18 / 1.38 / **1.28** |
+import docs._bench_charts as _bc
+import docs._suite_views as _sv
 
-## Dynamic 2D box queries (`SpatialBTree`)
+importlib.reload(_bc)
+importlib.reload(_sv)
 
-$200$ closed rectangles over $n$ uniform points in $[0, 100]^2$. Dynamic `SpatialBTree` matches static `QuadTree` and runs **$153\times$ faster than NumPy masking** at $n = 100{,}000$.
-
-| $n$ | `SpatialBTree` (dynamic, ms) | `QuadTree` (static, ms) | `KdTree` (static, ms) | NumPy mask (ms) |
-|---:|---:|---:|---:|---:|
-| 5,000 | **0.33** | 0.71 | 0.87 | 14.41 |
-| 20,000 | **0.61** | 0.91 | 1.07 | 56.02 |
-| 100,000 | 1.78 | **1.74** | 2.01 | 272.15 |
-
-```python exec="on" html="1"
-from docs._viz_gallery import render_bar_chart
-
-print(
-    render_bar_chart(
-        "2D Rectangular Box Range Queries (n=100,000, 200 boxes — NumPy: 272.15 ms)",
-        [
-            ("QuadTree.query_box (static)", 1.74, "#0d9488"),
-            ("SpatialBTree.query_box (dynamic)", 1.78, "#dc2626"),
-            ("KdTree.query_box (static)", 2.01, "#2563eb"),
-        ],
-    )
+from docs._suite_views import (
+    render_ordered_1d_numpy,
+    render_ordered_1d_pypi,
+    render_ordered_box_2d,
+    render_ordered_rust_crates,
 )
 ```
 
-## Python ecosystem comparison (`intervaltree`, `sortedcontainers`)
+## 1D ordered & interval queries
 
-$q = 1{,}000$ probes or windows (`benchmarks/bench_ecosystem.py`; hit sets and sorted key slices verified identical). At $n = 100{,}000$, `IntervalTree` builds **$35.7\times$ faster** and stabs **$43.8\times$ faster** than PyPI `intervaltree`, while `BTree.range_scan` runs **$2.6\times$–$3.5\times$ faster** than `SortedList.irange`.
+For 1D range folds, interval stabbing, and ordered key scans ($q = 1{,}000$ random queries, single-threaded), logarithmic trees avoid the $O(n)$ scan cost of NumPy slices and masks while keeping memory flat and cache-local compared to pure-Python object trees (`intervaltree` and `sortedcontainers`). For read-only 1D range counts on a static array, standard-library `bisect` remains competitive with dynamic `BTree`.
 
-| $n$ | `IntervalTree` / PyPI build (ms) | `IntervalTree` / PyPI stab (ms) | `BTree` / `SortedList` scan (ms) |
-|---:|---:|---:|---:|
-| 5,000 | **0.74** / 18.39 | **0.53** / 19.95 | **0.59** / 1.85 |
-| 20,000 | **2.95** / 97.40 | **1.91** / 80.91 | **1.58** / 5.49 |
-| 100,000 | **15.14** / 540.62 | **10.31** / 451.96 | **8.27** / 21.84 |
+=== "vs. NumPy & `bisect`"
 
-## Rust crate comparison (`quadtree_rs`, `rstar`)
+    ```python exec="on" html="1" session="ord"
+    # markdown-exec: hide
+    print(render_ordered_1d_numpy())
+    ```
 
-Pure-Rust 2D box range queries ($n = 20{,}000$ uniform planar points, $q = 500$ boxes; exact hit counts verified across `QuadTree`, `KdTree`, and `rstar`).
+=== "vs. PyPI packages"
 
-| Crate / structure | Coordinate domain | Build (ms) | 500 box queries (ms) |
-|---|---|---:|---:|
-| `rstar 0.12` (`RTree::bulk_load`) | Continuous `f64` | **2.11** | **0.68** |
-| `spatial_trees::KdTree` | Continuous `f64` | 2.62 | 0.92 |
-| `spatial_trees::QuadTree` | Continuous `f64` | 2.80 | 1.06 |
-| `quadtree_rs 0.1` (`Quadtree`) | Discrete `u64` grid | 34.57 | 13.55 |
+    ```python exec="on" html="1" session="ord"
+    # markdown-exec: hide
+    print(render_ordered_1d_pypi())
+    ```
 
-[^env]: Measured on Apple Silicon (macOS arm64, 18 logical cores), Python 3.12, Rust `--release`; single-threaded execution.
+## Dynamic 2D box queries
+
+When planar points arrive or leave dynamically, Morton-keyed `SpatialBTree` answers exact rectangular box queries while supporting live insertions and deletions. On 200 closed rectangles over uniform points in $[0, 100]^2$, it tracks static `QuadTree` and `KdTree` closely while avoiding linear NumPy mask scans.
+
+```python exec="on" html="1" session="ord"
+# markdown-exec: hide
+print(render_ordered_box_2d())
+```
+
+## Pure-Rust crates
+
+To compare compiled Rust directly against compiled Rust without Python overhead, the bars below measure build and query times on 20,000 uniform planar points and 500 rectangular box queries (`float64`, single-threaded). Note that `rstar`, `KdTree`, and `QuadTree` index continuous `float64` coordinates, whereas `quadtree_rs` indexes a discrete `u64` grid.
+
+```python exec="on" html="1" session="ord"
+# markdown-exec: hide
+print(render_ordered_rust_crates())
+```
+
+??? info "Benchmark setup & reproduction"
+    All query workloads verify exact output equivalence against reference scans before recording timings (`q = 1,000` for 1D queries, `200` rectangles for Python 2D box queries, `500` rectangles for Rust crate benchmarks).
+
+    Reproduce `benchmarks/results/ordered.json`, rebuild tables/plots, or compare against the saved baseline:
+
+    ```bash
+    just bench-data ordered                    # Regenerate ordered.json
+    just bench-docs ordered                    # Regenerate ordered.json and rebuild docs tables/figures
+    just bench-tables                          # Rebuild docs tables/figures from existing JSON snapshots
+    just baseline-compare --suite ordered      # Compare against benchmarks/results/baseline.json
+    ```
+
+[^env]: Measured on Apple Silicon (macOS arm64, 18 logical cores), Python 3.12, Rust `--release`; single-threaded execution rendered from `benchmarks/results/ordered.json`.

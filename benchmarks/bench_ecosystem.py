@@ -1,10 +1,8 @@
 """Cross-library Python CPU benchmark with mandatory exactness validation.
 
-Run in an isolated environment without adding runtime dependencies to `pyproject.toml`:
+Run via the standalone `just` recipe (isolated `uv` environment, no changes to `pyproject.toml`):
 
-    uv run --no-project --with-editable . --with scipy --with pykdtree \\
-        --with scikit-learn --with pykeops --with intervaltree \\
-        --with sortedcontainers --with fast-hdbscan python benchmarks/bench_ecosystem.py
+    just bench-data ecosystem
 """
 
 from __future__ import annotations

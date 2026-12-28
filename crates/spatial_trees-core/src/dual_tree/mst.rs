@@ -6,13 +6,18 @@
 //! density-weighted metrics such as [`MutualReachabilityTreeMetric`] plug in cleanly as
 //! ordinary [`TreeMetric`] implementations.
 
+#[cfg(feature = "ndarray")]
 use ndarray::ArrayView2;
 
 use crate::dsu::DisjointSet;
-use crate::dual_tree::{DualTreeRule, TraversalConfig, TraversalStats, traverse_dual};
+use crate::dual_tree::{
+    DualTreeRule, TraversalConfig, TraversalStats, traverse_dual, traverse_dual_dfs,
+};
 use crate::metrics::{Metric, Precomputed};
 use crate::tree::{BaseTreeMetric, MetricTree, TreeMetric, tree_postorder};
-use crate::types::{Distance, NULL_NODE, NodeId, PointId, TreeError, ensure_all_finite};
+use crate::types::{
+    Distance, FlatMatrix, NULL_NODE, NodeId, PointId, TreeError, ensure_all_finite,
+};
 
 /// Sentinel component ID indicating a node's descendants belong to two or more DSU components.
 const UNMIXED: u32 = u32::MAX;
@@ -52,8 +57,8 @@ impl MstResult {
 /// $\max\{\min_{q \in u} c(q), \min_{r \in v} c(r), d_{\min}(u, v)\}$ evaluate in $O(1)$.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MutualReachabilityTreeMetric {
-    core_distances: Vec<Distance>,
-    node_min_core: Vec<Distance>,
+    core_raw: Vec<Distance>,
+    node_min_core_raw: Vec<Distance>,
 }
 
 impl MutualReachabilityTreeMetric {
@@ -74,34 +79,100 @@ impl MutualReachabilityTreeMetric {
         }
         let postorder = tree_postorder(tree);
         let node_min_core = compute_node_min_core(tree, &postorder, core_distances);
+        let core_raw: Vec<Distance> = core_distances
+            .iter()
+            .map(|&c| tree.raw_from_distance(c))
+            .collect();
+        let node_min_core_raw: Vec<Distance> = node_min_core
+            .iter()
+            .map(|&c| tree.raw_from_distance(c))
+            .collect();
         Ok(Self {
-            core_distances: core_distances.to_vec(),
-            node_min_core,
+            core_raw,
+            node_min_core_raw,
         })
     }
 }
 
 impl<T: MetricTree> TreeMetric<T> for MutualReachabilityTreeMetric {
     #[inline]
-    fn point_distance(&self, tree: &T, p: PointId, q: PointId) -> Distance {
+    fn raw_point_distance(&self, tree: &T, p: PointId, q: PointId) -> Distance {
         if p == q {
             return 0.0;
         }
-        tree.point_distance(p, tree, q)
-            .max(self.core_distances[p as usize])
-            .max(self.core_distances[q as usize])
+        tree.raw_point_distance(p, tree, q)
+            .max(self.core_raw[p as usize])
+            .max(self.core_raw[q as usize])
     }
 
     #[inline]
-    fn min_node_distance(&self, tree: &T, q_node: NodeId, r_node: NodeId) -> Distance {
-        tree.min_distance(q_node, tree, r_node)
-            .max(self.node_min_core[q_node as usize])
-            .max(self.node_min_core[r_node as usize])
+    fn raw_point_distance_at_leaf_pos(
+        &self,
+        tree: &T,
+        q_node: NodeId,
+        q_offset: usize,
+        p: PointId,
+        r_node: NodeId,
+        r_offset: usize,
+        q: PointId,
+    ) -> Distance {
+        if p == q {
+            return 0.0;
+        }
+        tree.raw_point_distance_at_leaf_pos(q_node, q_offset, p, tree, r_node, r_offset, q)
+            .max(self.core_raw[p as usize])
+            .max(self.core_raw[q as usize])
+    }
+
+    #[inline]
+    fn raw_min_node_distance(&self, tree: &T, q_node: NodeId, r_node: NodeId) -> Distance {
+        tree.raw_min_distance(q_node, tree, r_node)
+            .max(self.node_min_core_raw[q_node as usize])
+            .max(self.node_min_core_raw[r_node as usize])
+    }
+
+    #[inline]
+    fn finalize_distance(&self, tree: &T, raw: Distance) -> Distance {
+        tree.finalize_distance(raw)
+    }
+
+    #[inline]
+    fn boruvka_leaf_fast_path(
+        &self,
+        tree: &T,
+        q_node: NodeId,
+        r_node: NodeId,
+        dsu: &DisjointSet,
+        node_comp: &[u32],
+        comp_best_dist: &mut [Distance],
+        comp_best_edge: &mut [[PointId; 2]],
+    ) -> Option<u64> {
+        tree.boruvka_eval_leaf_pair(
+            q_node,
+            r_node,
+            dsu,
+            node_comp,
+            comp_best_dist,
+            comp_best_edge,
+            Some(&self.core_raw),
+        )
     }
 }
 
 /// Computes the exact minimum spanning tree over `tree` under any [`TreeMetric`] `metric`.
 pub fn dual_tree_mst_with_metric<T, D>(
+    tree: &T,
+    metric: &D,
+    config: TraversalConfig,
+) -> Result<MstResult, TreeError>
+where
+    T: MetricTree,
+    D: TreeMetric<T>,
+{
+    dual_tree_mst_with_metric_inner::<false, T, D>(tree, metric, config)
+}
+
+fn dual_tree_mst_with_metric_inner<const DFS_ONLY: bool, T, D>(
     tree: &T,
     metric: &D,
     config: TraversalConfig,
@@ -130,23 +201,60 @@ where
     let mut candidates: Vec<(Distance, PointId, PointId)> = Vec::new();
     let mut children_buf: Vec<NodeId> = Vec::with_capacity(8);
 
+    #[cfg(feature = "parallel")]
+    let par_frontier: Vec<NodeId> = {
+        let n_threads = rayon::current_num_threads();
+        if n >= 512 && n_threads > 1 {
+            let _ = tree.furthest_descendant_dist(tree.root());
+            let target_chunks = (n_threads * 4).max(8);
+            crate::dual_tree::traverser::collect_query_frontier(tree, target_chunks)
+        } else {
+            Vec::new()
+        }
+    };
+
     while dsu.num_components() > 1 {
+        dsu.flatten();
         refresh_node_components(tree, &postorder, &dsu, &mut node_comp, &mut children_buf);
         comp_best_dist.fill(f64::INFINITY);
         comp_best_edge.fill([NULL_NODE, NULL_NODE]);
-        node_bounds.fill(f64::INFINITY);
 
-        let mut rule = BoruvkaRule {
-            tree,
-            metric,
-            dsu: &dsu,
-            node_comp: &node_comp,
-            comp_best_dist: &mut comp_best_dist,
-            comp_best_edge: &mut comp_best_edge,
-            node_bounds: &mut node_bounds,
-            children_buf: &mut children_buf,
+        #[cfg(feature = "parallel")]
+        let par_stats = (par_frontier.len() > 1).then(|| {
+            run_boruvka_round_parallel(
+                tree,
+                metric,
+                &dsu,
+                &node_comp,
+                &par_frontier,
+                config,
+                &mut comp_best_dist,
+                &mut comp_best_edge,
+            )
+        });
+        #[cfg(not(feature = "parallel"))]
+        let par_stats: Option<TraversalStats> = None;
+        let round_stats = if let Some(s) = par_stats {
+            s
+        } else {
+            node_bounds.fill(f64::INFINITY);
+            let mut rule = BoruvkaRule {
+                tree,
+                metric,
+                dsu: &dsu,
+                node_comp: &node_comp,
+                stop_root: tree.root(),
+                comp_best_dist: &mut comp_best_dist,
+                comp_best_edge: &mut comp_best_edge,
+                node_bounds: &mut node_bounds,
+                children_buf: &mut children_buf,
+            };
+            if DFS_ONLY {
+                traverse_dual_dfs(tree, tree, &mut rule, config.pruning)
+            } else {
+                traverse_dual(tree, tree, &mut rule, config)
+            }
         };
-        let round_stats = traverse_dual(tree, tree, &mut rule, config);
         total_stats.accumulate(round_stats);
 
         candidates.clear();
@@ -165,10 +273,10 @@ where
         });
 
         let mut merged = 0usize;
-        for &(w, u, v) in &candidates {
+        for &(raw_w, u, v) in &candidates {
             if dsu.union(u, v) {
                 edges.push([u, v]);
-                weights.push(w);
+                weights.push(metric.finalize_distance(tree, raw_w));
                 merged += 1;
             }
         }
@@ -193,6 +301,15 @@ pub fn dual_tree_mst<T: MetricTree>(
     dual_tree_mst_with_metric(tree, &BaseTreeMetric, config)
 }
 
+/// Depth-first variant of [`dual_tree_mst`] avoiding `BestFirst`/`BreadthFirst` traverser codegen.
+pub fn dual_tree_mst_dfs<T: MetricTree>(tree: &T) -> Result<MstResult, TreeError> {
+    dual_tree_mst_with_metric_inner::<true, T, BaseTreeMetric>(
+        tree,
+        &BaseTreeMetric,
+        TraversalConfig::default(),
+    )
+}
+
 /// Computes the exact mutual-reachability MST via [`MutualReachabilityTreeMetric`].
 pub fn dual_tree_mutual_reachability_mst<T: MetricTree>(
     tree: &T,
@@ -203,9 +320,33 @@ pub fn dual_tree_mutual_reachability_mst<T: MetricTree>(
     dual_tree_mst_with_metric(tree, &metric, config)
 }
 
+/// Depth-first variant of [`dual_tree_mutual_reachability_mst`] for compact WebAssembly bundles.
+pub fn dual_tree_mutual_reachability_mst_dfs<T: MetricTree>(
+    tree: &T,
+    core_distances: &[Distance],
+) -> Result<MstResult, TreeError> {
+    let metric = MutualReachabilityTreeMetric::new(tree, core_distances)?;
+    dual_tree_mst_with_metric_inner::<true, T, MutualReachabilityTreeMetric>(
+        tree,
+        &metric,
+        TraversalConfig::default(),
+    )
+}
+
 /// Reference exact MST via Prim's algorithm computing pairwise distances on demand ($O(n^2)$ time, $O(n)$ memory).
+#[cfg(feature = "ndarray")]
 pub fn prim_mst_coords<M: Metric>(
     points: ArrayView2<'_, f64>,
+    metric: &M,
+) -> Result<MstResult, TreeError> {
+    let (_n, d) = points.dim();
+    let coords = crate::types::borrow_array_view(points)?;
+    prim_mst_flat(FlatMatrix::from_slice(&coords, d)?, metric)
+}
+
+/// Reference exact MST via Prim's algorithm over a [`FlatMatrix`] without `ndarray`.
+pub fn prim_mst_flat<M: Metric>(
+    points: FlatMatrix<'_>,
     metric: &M,
 ) -> Result<MstResult, TreeError> {
     let (n, d) = points.dim();
@@ -214,26 +355,15 @@ pub fn prim_mst_coords<M: Metric>(
             "points must have at least 1 dimension".to_string(),
         ));
     }
-    let coords: Vec<f64> = if let Some(s) = points.as_slice() {
-        ensure_all_finite(s, "points")?;
-        s.to_vec()
-    } else {
-        let mut buf = Vec::with_capacity(n * d);
-        for row in points.rows() {
-            for &v in row {
-                if !v.is_finite() {
-                    return Err(TreeError::NonFiniteValue(
-                        "points contains NaN or infinite values".to_string(),
-                    ));
-                }
-                buf.push(v);
-            }
-        }
-        buf
-    };
-    Ok(run_prim(n, |i, j| {
-        metric.distance(&coords[i * d..(i + 1) * d], &coords[j * d..(j + 1) * d])
-    }))
+    let coords = points.as_slice();
+    ensure_all_finite(coords, "points")?;
+    let mut res = run_prim(n, |i, j| {
+        metric.raw_distance(&coords[i * d..(i + 1) * d], &coords[j * d..(j + 1) * d])
+    });
+    for w in &mut res.weights {
+        *w = metric.finalize_distance(*w);
+    }
+    Ok(res)
 }
 
 /// Reference exact MST via Prim's algorithm over a precomputed finite distance matrix ($O(n^2)$ time & space).
@@ -301,9 +431,7 @@ where
         weights,
         stats: TraversalStats {
             base_cases,
-            node_scores: 0,
-            prunes: 0,
-            rounds: 1,
+            ..TraversalStats::one_round()
         },
     }
 }
@@ -349,8 +477,8 @@ fn refresh_node_components<T: MetricTree>(
                 node_comp[u as usize] = UNMIXED;
                 continue;
             };
-            let c0 = dsu.find_const(first);
-            let same = pts[1..].iter().all(|&p| dsu.find_const(p) == c0);
+            let c0 = dsu.parent_of(first);
+            let same = pts[1..].iter().all(|&p| dsu.parent_of(p) == c0);
             node_comp[u as usize] = if same { c0 } else { UNMIXED };
         } else {
             children.clear();
@@ -384,11 +512,95 @@ fn sort_mst_edges(edges: &mut Vec<[PointId; 2]>, weights: &mut Vec<Distance>) {
     }
 }
 
+#[cfg(feature = "parallel")]
+#[allow(clippy::too_many_arguments)]
+fn run_boruvka_round_parallel<T: MetricTree, D: TreeMetric<T>>(
+    tree: &T,
+    metric: &D,
+    dsu: &DisjointSet,
+    node_comp: &[u32],
+    frontier: &[NodeId],
+    config: TraversalConfig,
+    comp_best_dist: &mut [Distance],
+    comp_best_edge: &mut [[PointId; 2]],
+) -> TraversalStats {
+    use rayon::prelude::*;
+
+    use crate::dual_tree::traverser::traverse_dual_from;
+
+    struct BoruvkaScratch {
+        comp_best_dist: Vec<Distance>,
+        comp_best_edge: Vec<[PointId; 2]>,
+        node_bounds: Vec<Distance>,
+        children_buf: Vec<NodeId>,
+        stats: TraversalStats,
+    }
+
+    let n = tree.num_points();
+    let n_nodes = tree.num_nodes();
+    let r_root = tree.root();
+
+    let make_scratch = || BoruvkaScratch {
+        comp_best_dist: vec![f64::INFINITY; n],
+        comp_best_edge: vec![[NULL_NODE, NULL_NODE]; n],
+        node_bounds: vec![f64::INFINITY; n_nodes],
+        children_buf: Vec::with_capacity(8),
+        stats: TraversalStats::default(),
+    };
+
+    let merged = frontier
+        .par_iter()
+        .fold(make_scratch, |mut st, &q_sub| {
+            let mut rule = BoruvkaRule {
+                tree,
+                metric,
+                dsu,
+                node_comp,
+                stop_root: q_sub,
+                comp_best_dist: &mut st.comp_best_dist,
+                comp_best_edge: &mut st.comp_best_edge,
+                node_bounds: &mut st.node_bounds,
+                children_buf: &mut st.children_buf,
+            };
+            let chunk_stats = traverse_dual_from(tree, tree, q_sub, r_root, &mut rule, config);
+            st.stats.accumulate(chunk_stats);
+            st
+        })
+        .reduce(make_scratch, |mut a, b| {
+            for c in 0..n {
+                let bd = b.comp_best_dist[c];
+                if !bd.is_finite() {
+                    continue;
+                }
+                let ad = a.comp_best_dist[c];
+                let better = match bd.total_cmp(&ad) {
+                    std::cmp::Ordering::Less => true,
+                    std::cmp::Ordering::Equal => b.comp_best_edge[c] < a.comp_best_edge[c],
+                    std::cmp::Ordering::Greater => false,
+                };
+                if better {
+                    a.comp_best_dist[c] = bd;
+                    a.comp_best_edge[c] = b.comp_best_edge[c];
+                }
+            }
+            a.stats.accumulate(b.stats);
+            a
+        });
+
+    comp_best_dist.copy_from_slice(&merged.comp_best_dist);
+    comp_best_edge.copy_from_slice(&merged.comp_best_edge);
+    TraversalStats {
+        rounds: 1,
+        ..merged.stats
+    }
+}
+
 struct BoruvkaRule<'a, T: MetricTree, D: TreeMetric<T>> {
     tree: &'a T,
     metric: &'a D,
     dsu: &'a DisjointSet,
     node_comp: &'a [u32],
+    stop_root: NodeId,
     comp_best_dist: &'a mut [Distance],
     comp_best_edge: &'a mut [[PointId; 2]],
     node_bounds: &'a mut [Distance],
@@ -407,15 +619,24 @@ impl<T: MetricTree, D: TreeMetric<T>> BoruvkaRule<'_, T, D> {
     }
 
     fn tighten_q_bounds(&mut self, q_leaf: NodeId) {
-        let mut leaf_max = 0.0_f64;
-        for &p in self.tree.point_slice(q_leaf) {
-            let cp = self.dsu.find_const(p) as usize;
-            leaf_max = leaf_max.max(self.comp_best_dist[cp]);
-        }
+        let qc = self.node_comp[q_leaf as usize];
+        let leaf_max = if qc != UNMIXED {
+            self.comp_best_dist[qc as usize]
+        } else {
+            let mut m = 0.0_f64;
+            for &p in self.tree.point_slice(q_leaf) {
+                let cp = self.dsu.parent_of(p) as usize;
+                m = m.max(self.comp_best_dist[cp]);
+            }
+            m
+        };
         if leaf_max >= self.node_bounds[q_leaf as usize] {
             return;
         }
         self.node_bounds[q_leaf as usize] = leaf_max;
+        if q_leaf == self.stop_root {
+            return;
+        }
 
         let mut curr = self.tree.parent(q_leaf);
         while curr != NULL_NODE {
@@ -429,6 +650,9 @@ impl<T: MetricTree, D: TreeMetric<T>> BoruvkaRule<'_, T, D> {
                 break;
             }
             self.node_bounds[curr as usize] = parent_max;
+            if curr == self.stop_root {
+                break;
+            }
             curr = self.tree.parent(curr);
         }
     }
@@ -436,6 +660,9 @@ impl<T: MetricTree, D: TreeMetric<T>> BoruvkaRule<'_, T, D> {
     #[inline]
     fn consider_edge(&mut self, cp: usize, u: PointId, v: PointId, dist: Distance) {
         let cur_d = self.comp_best_dist[cp];
+        if dist > cur_d {
+            return;
+        }
         let (lo, hi) = if u < v { (u, v) } else { (v, u) };
         let better = match dist.total_cmp(&cur_d) {
             std::cmp::Ordering::Less => true,
@@ -453,30 +680,52 @@ impl<T: MetricTree, D: TreeMetric<T>> BoruvkaRule<'_, T, D> {
 }
 
 impl<T: MetricTree, D: TreeMetric<T>> DualTreeRule for BoruvkaRule<'_, T, D> {
-    #[inline]
-    fn base_case(&mut self, q_pt: PointId, r_pt: PointId) -> Distance {
-        let cp = self.dsu.find_const(q_pt);
-        let cr = self.dsu.find_const(r_pt);
-        if cp == cr {
-            return f64::INFINITY;
-        }
-        let d = self.metric.point_distance(self.tree, q_pt, r_pt);
-        self.consider_edge(cp as usize, q_pt, r_pt, d);
-        self.consider_edge(cr as usize, q_pt, r_pt, d);
-        d
-    }
-
     fn eval_leaf_pair(&mut self, q_node: NodeId, r_node: NodeId) -> u64 {
+        if let Some(count) = self.metric.boruvka_leaf_fast_path(
+            self.tree,
+            q_node,
+            r_node,
+            self.dsu,
+            self.node_comp,
+            self.comp_best_dist,
+            self.comp_best_edge,
+        ) {
+            self.tighten_q_bounds(q_node);
+            return count;
+        }
         let q_pts = self.tree.point_slice(q_node);
         let r_pts = self.tree.point_slice(r_node);
+        let qc_node = self.node_comp[q_node as usize];
+        let rc_node = self.node_comp[r_node as usize];
         let mut count = 0u64;
-        for &qp in q_pts {
-            let cp = self.dsu.find_const(qp);
-            for &rp in r_pts {
-                if self.dsu.find_const(rp) == cp {
+        let same_leaf = q_node == r_node;
+        for (qi, &qp) in q_pts.iter().enumerate() {
+            let cp = if qc_node != UNMIXED {
+                qc_node
+            } else {
+                self.dsu.parent_of(qp)
+            } as usize;
+            let mut cp_best = self.comp_best_dist[cp];
+            let ri_start = if same_leaf { qi + 1 } else { 0 };
+            for (ri, &rp) in r_pts.iter().enumerate().skip(ri_start) {
+                let cr = if rc_node != UNMIXED {
+                    rc_node
+                } else {
+                    self.dsu.parent_of(rp)
+                } as usize;
+                if cp == cr {
                     continue;
                 }
-                self.base_case(qp, rp);
+                let d = self
+                    .metric
+                    .raw_point_distance_at_leaf_pos(self.tree, q_node, qi, qp, r_node, ri, rp);
+                if d <= cp_best {
+                    self.consider_edge(cp, qp, rp, d);
+                    cp_best = self.comp_best_dist[cp];
+                }
+                if d <= self.comp_best_dist[cr] {
+                    self.consider_edge(cr, qp, rp, d);
+                }
                 count += 1;
             }
         }
@@ -490,7 +739,7 @@ impl<T: MetricTree, D: TreeMetric<T>> DualTreeRule for BoruvkaRule<'_, T, D> {
         if qc != UNMIXED && qc == self.node_comp[r_node as usize] {
             return f64::INFINITY;
         }
-        let d_min = self.metric.min_node_distance(self.tree, q_node, r_node);
+        let d_min = self.metric.raw_min_node_distance(self.tree, q_node, r_node);
         let bound = self.current_q_bound(q_node);
         if d_min > bound { f64::INFINITY } else { d_min }
     }

@@ -16,49 +16,9 @@ from spatial_trees import (
     mst,
     prim_mst,
 )
-from spatial_trees.metrics import MetricSpec, normalize_lp_metric
+from spatial_trees.metrics import MetricSpec
 from spatial_trees.types import Edges, Points, TraversalOrderName, Weights
-
-
-def _dmat(a: Points, b: Points, metric: MetricSpec) -> Points:
-    diff = np.abs(a[:, None, :] - b[None, :, :])
-    name, p = normalize_lp_metric(metric)
-    if name == "euclidean":
-        return np.sqrt(np.sum(diff * diff, axis=2))
-    if name == "manhattan":
-        return np.sum(diff, axis=2)
-    if name == "chebyshev":
-        return np.max(diff, axis=2)
-    order = 2.0 if p is None else p
-    return np.power(np.sum(np.power(diff, order), axis=2), 1.0 / order)
-
-
-def _kruskal_oracle(dmat: Points) -> tuple[Edges, Weights]:
-    n = dmat.shape[0]
-    iu, iv = np.triu_indices(n, k=1)
-    w = dmat[iu, iv]
-    order = np.lexsort((iv, iu, w))
-    parent = list(range(n))
-
-    def _find(x: int) -> int:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    out_edges: list[tuple[int, int]] = []
-    out_weights: list[float] = []
-    for idx in order:
-        u = int(iu[idx])
-        v = int(iv[idx])
-        ru, rv = _find(u), _find(v)
-        if ru != rv:
-            parent[rv] = ru
-            out_edges.append((u, v))
-            out_weights.append(float(w[idx]))
-    if not out_edges:
-        return np.zeros((0, 2), dtype=np.int64), np.zeros(0, dtype=np.float64)
-    return np.array(out_edges, dtype=np.int64), np.array(out_weights, dtype=np.float64)
+from tests._oracles import knn_oracle, kruskal, pairwise
 
 
 def _verify_mst_graph_and_cycle_property(
@@ -136,9 +96,8 @@ def test_dual_knn_and_radius_pruning_soundness() -> None:
     r_tree = KdTree(pts, leaf_size=6)
     q_tree = KdTree(queries, leaf_size=6)
 
-    dmat_bi = _dmat(queries, pts, "euclidean")
-    exp_knn_idx = np.argsort(dmat_bi, axis=1, kind="stable")[:, :5]
-    exp_knn_dist = np.take_along_axis(dmat_bi, exp_knn_idx, axis=1)
+    dmat_bi = pairwise(queries, pts)
+    exp_knn_idx, exp_knn_dist = knn_oracle(dmat_bi, 5)
 
     unpruned_knn = dual_knn(q_tree, r_tree, k=5, traversal="dfs", pruning=False)
     unpruned_rad = dual_radius_graph(q_tree, r_tree, radius=1.2, traversal="dfs", pruning=False)
@@ -181,8 +140,8 @@ def test_mst_and_mutual_reachability_match_kruskal_oracle() -> None:
     metrics: tuple[MetricSpec, ...] = ("euclidean", "manhattan", "chebyshev", Minkowski(3.0))
 
     for metric in metrics:
-        dmat = _dmat(pts, pts, metric)
-        _, oracle_w = _kruskal_oracle(dmat)
+        dmat = pairwise(pts, pts, metric)
+        _, oracle_w = kruskal(dmat)
         oracle_total = float(np.sum(oracle_w))
 
         unpruned = mst(pts, metric=metric, leaf_size=6, pruning=False)
@@ -195,7 +154,7 @@ def test_mst_and_mutual_reachability_match_kruskal_oracle() -> None:
         _verify_mst_graph_and_cycle_property(pts.shape[0], pruned.edges, pruned.weights, dmat)
 
     # Precomputed Prim (square and condensed) matches Euclidean EMST.
-    dmat_euc = _dmat(pts, pts, "euclidean")
+    dmat_euc = pairwise(pts, pts)
     iu, iv = np.triu_indices(pts.shape[0], k=1)
     prim_sq = prim_mst(dmat_euc, precomputed=True)
     prim_cond = prim_mst(dmat_euc[iu, iv], precomputed=True)
@@ -207,7 +166,7 @@ def test_mst_and_mutual_reachability_match_kruskal_oracle() -> None:
     cores = sorted_d[:, k - 1]
     mr_dmat = np.maximum(dmat_euc, np.maximum(cores[:, None], cores[None, :]))
     np.fill_diagonal(mr_dmat, 0.0)
-    _, oracle_mr_w = _kruskal_oracle(mr_dmat)
+    _, oracle_mr_w = kruskal(mr_dmat)
     oracle_mr_total = float(np.sum(oracle_mr_w))
 
     mr_auto = mst(pts, metric=MutualReachability(k=k), leaf_size=6)

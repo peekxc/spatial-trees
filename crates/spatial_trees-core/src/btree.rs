@@ -13,7 +13,7 @@ use std::cmp::Ordering;
 use std::collections::VecDeque;
 
 use crate::inspect::BTreeStructure;
-use crate::types::{NULL_NODE, NodeId, TreeError};
+use crate::types::{NULL_NODE, NodeId, TreeError, ensure_finite_values, ensure_u32_capacity};
 
 /// Trait for ordered 1D indexes supporting order statistics and range scans.
 pub trait OrderedIndex<K> {
@@ -811,7 +811,7 @@ impl<K: Copy + Ord> BTree<K> {
         let node = &self.nodes[nid as usize];
         let klen = node.keys.len();
         if klen > self.max_keys() || (!is_root && klen < self.min_keys()) {
-            return Err(TreeError::InvalidParameter(format!(
+            return Err(TreeError::InvariantViolation(format!(
                 "BTree occupancy violation at node {nid}: {klen} keys (allowed {}..={})",
                 if is_root { 0 } else { self.min_keys() },
                 self.max_keys()
@@ -820,7 +820,7 @@ impl<K: Copy + Ord> BTree<K> {
         if node.is_leaf {
             if let Some(ld) = *leaf_depth {
                 if ld != depth {
-                    return Err(TreeError::InvalidParameter(
+                    return Err(TreeError::InvariantViolation(
                         "BTree leaf depth mismatch".to_string(),
                     ));
                 }
@@ -828,7 +828,7 @@ impl<K: Copy + Ord> BTree<K> {
                 *leaf_depth = Some(depth);
             }
         } else if node.children.len() != klen + 1 {
-            return Err(TreeError::InvalidParameter(
+            return Err(TreeError::InvariantViolation(
                 "BTree internal child count mismatch".to_string(),
             ));
         }
@@ -841,7 +841,7 @@ impl<K: Copy + Ord> BTree<K> {
             if let Some(p) = *prev
                 && cur < p
             {
-                return Err(TreeError::InvalidParameter(
+                return Err(TreeError::InvariantViolation(
                     "BTree sort-order violation".to_string(),
                 ));
             }
@@ -852,7 +852,7 @@ impl<K: Copy + Ord> BTree<K> {
             total += self.check_node(last_c, depth + 1, false, leaf_depth, prev)?;
         }
         if total != node.subtree_size {
-            return Err(TreeError::InvalidParameter(format!(
+            return Err(TreeError::InvariantViolation(format!(
                 "BTree subtree_size mismatch at node {nid}: stored {} vs computed {total}",
                 node.subtree_size
             )));
@@ -1219,6 +1219,7 @@ pub struct SpatialBTree {
     tree: BTree<u64>,
     coords: Vec<Option<[f64; 2]>>,
     keys: Vec<u64>,
+    free_ids: Vec<u32>,
 }
 
 impl SpatialBTree {
@@ -1228,13 +1229,8 @@ impl SpatialBTree {
         bounds: Option<([f64; 2], [f64; 2])>,
         order: usize,
     ) -> Result<Self, TreeError> {
-        for &[x, y] in points {
-            if !x.is_finite() || !y.is_finite() {
-                return Err(TreeError::NonFiniteValue(
-                    "coordinates must be finite".to_string(),
-                ));
-            }
-        }
+        ensure_finite_values!(points.as_flattened(), "coordinates must be finite");
+        ensure_u32_capacity(points.len())?;
         let (bmin, bmax) = match bounds {
             Some((lo, hi)) => {
                 if !lo[0].is_finite()
@@ -1268,6 +1264,7 @@ impl SpatialBTree {
             tree,
             coords,
             keys,
+            free_ids: Vec::new(),
         })
     }
 
@@ -1316,20 +1313,27 @@ impl SpatialBTree {
 
     /// Atomically validates and inserts one or more planar points, returning assigned IDs.
     pub fn insert(&mut self, points: &[[f64; 2]]) -> Result<Vec<u32>, TreeError> {
-        for &[x, y] in points {
-            if !x.is_finite() || !y.is_finite() {
-                return Err(TreeError::NonFiniteValue(
-                    "coordinates must be finite".to_string(),
-                ));
-            }
-        }
+        ensure_finite_values!(points.as_flattened(), "coordinates must be finite");
+        let new_slots = points.len().saturating_sub(self.free_ids.len());
+        let target_len = self.coords.len().checked_add(new_slots).ok_or_else(|| {
+            TreeError::InvalidParameter("point count exceeds u32 capacity".into())
+        })?;
+        ensure_u32_capacity(target_len)?;
         let mut ids = Vec::with_capacity(points.len());
         for &pt in points {
-            let id = self.coords.len() as u32;
             let code = encode_point_2d(pt, self.bounds_min, self.bounds_max);
+            let id = if let Some(reused) = self.free_ids.pop() {
+                let idx = reused as usize;
+                self.coords[idx] = Some(pt);
+                self.keys[idx] = code;
+                reused
+            } else {
+                let fresh = self.coords.len() as u32;
+                self.coords.push(Some(pt));
+                self.keys.push(code);
+                fresh
+            };
             self.tree.insert(&[(code, id)]);
-            self.coords.push(Some(pt));
-            self.keys.push(code);
             ids.push(id);
         }
         Ok(ids)
@@ -1337,7 +1341,7 @@ impl SpatialBTree {
 
     /// Removes one or more point identifiers, returning a per-item removal mask.
     pub fn remove(&mut self, point_ids: &[u32]) -> Vec<bool> {
-        point_ids
+        let mask: Vec<bool> = point_ids
             .iter()
             .map(|&pid| {
                 let idx = pid as usize;
@@ -1348,10 +1352,17 @@ impl SpatialBTree {
                 let removed = self.tree.remove(&[(code, Some(pid))])[0];
                 if removed {
                     self.coords[idx] = None;
+                    self.free_ids.push(pid);
                 }
                 removed
             })
-            .collect()
+            .collect();
+        if self.tree.is_empty() {
+            self.coords.clear();
+            self.keys.clear();
+            self.free_ids.clear();
+        }
+        mask
     }
 
     /// Evaluates one or more closed rectangular range queries, returning CSR `(indptr, indices)`.
@@ -1377,15 +1388,10 @@ impl SpatialBTree {
     }
 
     fn query_box_one(&self, low: [f64; 2], high: [f64; 2]) -> Result<Vec<u32>, TreeError> {
-        if !low[0].is_finite()
-            || !low[1].is_finite()
-            || !high[0].is_finite()
-            || !high[1].is_finite()
-        {
-            return Err(TreeError::NonFiniteValue(
-                "coordinates must be finite".to_string(),
-            ));
-        }
+        ensure_finite_values!(
+            &[low[0], low[1], high[0], high[1]],
+            "coordinates must be finite",
+        );
         if low[0] > high[0] || low[1] > high[1] {
             return Err(TreeError::InvalidParameter(
                 "box lower corner exceeds upper corner".to_string(),

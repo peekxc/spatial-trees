@@ -1,6 +1,15 @@
+---
+icon: lucide/book-a
+---
+
 # Glossary
 
 --8<-- "docs/_includes/attribution.html"
+
+<p class="mt-page-badges">
+  <a class="mt-badge mt-badge-rust" href="https://github.com/peekxc/spatial-trees/tree/main/crates/spatial_trees-core/src" title="Rust module spatial_trees_core"><span class="mt-badge-key"></span><span class="mt-badge-val">core</span></a>
+--8<-- "docs/_includes/badges/wasm_modular_root.html"
+</p>
 
 This glossary consolidates the shared mathematical definitions and symbol conventions used across the guides and API reference of `spatial_trees`.
 

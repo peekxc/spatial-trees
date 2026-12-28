@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, TypeAliasType, get_args
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from .utility import ensure
+from .utility import ensure, infer_condensed_size, validate_nonneg_finite, validate_radius
 
 type Points = NDArray[np.float64]
 """Row-major coordinate array of shape ``(n, d)`` storing ``float64`` coordinates."""
@@ -43,8 +44,28 @@ type BoundaryName = Literal["both", "left", "right", "neither"]
 type LayoutName = Literal["dfs", "bfs", "veb"]
 """Contiguous arena memory layout strategy for static spatial and metric trees."""
 
+type GreedyMethodName = Literal["auto", "gonzalez", "clarkson", "fvm"]
+"""Builder algorithm for greedy permutations and `GreedyTree` construction."""
+
 type WspdMstMethod = Literal["approx", "bcp"]
 """Spanning-tree extraction method over a well-separated pair decomposition."""
+
+type SpannerMethod = Literal["greedy", "pruned", "wspd"]
+"""Geometric $t$-spanner construction method (linear-space greedy, pruned WSPD, or raw WSPD)."""
+
+type CompactKernelName = Literal[
+    "uniform",
+    "boxcar",
+    "flat",
+    "triangular",
+    "epanechnikov",
+    "biweight",
+    "quartic",
+    "triweight",
+    "tricube",
+    "cosine",
+]
+"""Compactly supported radial kernel identifiers on $u = d(q, x) / h \\in [0, 1]$."""
 
 
 @dataclass(frozen=True)
@@ -107,9 +128,14 @@ class RadiusGraph:
     points: Points | None = None
 
     @property
-    def num_rows(self) -> int:
+    def n_rows(self) -> int:
         """Return the number of query rows encoded in this graph."""
         return max(0, int(self.indptr.shape[0]) - 1)
+
+    @property
+    def num_rows(self) -> int:
+        """Return the number of query rows encoded in this graph (alias of ``n_rows``)."""
+        return self.n_rows
 
     @property
     def nnz(self) -> int:
@@ -405,6 +431,29 @@ class BarnesHutResult:
 
 
 @dataclass(frozen=True)
+class DualKernelResult:
+    """Output of a dual-tree Taylor FMM hierarchical kernel summation.
+
+    This container holds the per-target evaluated kernel sums (2D vectors or scalar
+    values) together with exact point-to-point, cell-to-cell, cell-to-point, and
+    dual-tree traversal counters.
+
+    Attributes:
+        values: ``(m, 2)`` vector sums or ``(m,)`` scalar sums for the target tree.
+        p2p_evals: Total exact point-to-point leaf kernel evaluations performed.
+        m2l_evals: Total cell-to-cell far-field translations accumulated into target cells.
+        m2p_evals: Total cell-to-point hybrid far-field evaluations on small target leaves.
+        stats: Underlying [TraversalStats][spatial_trees.types.TraversalStats] diagnostics.
+    """
+
+    values: Points
+    p2p_evals: int
+    m2l_evals: int
+    m2p_evals: int
+    stats: TraversalStats
+
+
+@dataclass(frozen=True)
 class MstResult:
     """Minimum spanning tree output returned by Dual-Tree Borůvka.
 
@@ -495,7 +544,9 @@ class SpannerResult:
     Attributes:
         edges: ``(e, 2)`` deduplicated undirected edges with ``u < v``.
         weights: ``(e,)`` exact edge lengths matching ``edges``.
-        stretch: Certified worst-case stretch $(s + 4) / (s - 4)$ when $s > 4$, else ``inf``.
+        stretch: Certified worst-case stretch bound (at most $t$ for greedy and pruned spanners,
+            or $(s + c) / (s - c)$ for raw WSPD spanners with $c = 2$ on center-representative
+            trees and $c = 4$ on split trees).
         points: Optional ``(n, d)`` vertex coordinates attached for planar rendering.
     """
 
@@ -522,7 +573,56 @@ class DiameterResult:
     approx_ratio: float
 
 
-def as_points(data: ArrayLike, *, name: str = "points") -> Points:
+@dataclass(frozen=True)
+class NNDescentStats:
+    """Diagnostic counters collected during NN-Descent graph construction.
+
+    Attributes:
+        iterations: Number of local-join iterations executed.
+        distance_evals: Total pairwise distance evaluations performed.
+        graph_updates: Total heap insertions and replacements accepted.
+        n_trees: Number of random-projection initialization trees built.
+        search_graph_edges: Directed edge count in the diversified search graph.
+    """
+
+    iterations: int
+    distance_evals: int
+    graph_updates: int
+    n_trees: int
+    search_graph_edges: int
+
+
+@dataclass(frozen=True)
+class NNDescentStructure:
+    """Read-only structural snapshot of an NN-Descent proximity graph.
+
+    This container exposes the approximate neighbor graph, diversified search-graph
+    out-degrees, build diagnostics, and optional planar coordinates for visualization.
+
+    Attributes:
+        n_points: Number of indexed points.
+        dim: Ambient coordinate dimensionality (``0`` for precomputed spaces).
+        k: Built neighbor-graph degree.
+        metric: Canonical metric name.
+        neighbor_indices: ``(n_points, k)`` approximate neighbor IDs.
+        neighbor_distances: ``(n_points, k)`` approximate neighbor distances.
+        search_degrees: ``(n_points,)`` out-degrees in the diversified search graph.
+        stats: [NNDescentStats][spatial_trees.types.NNDescentStats] diagnostics.
+        points: Optional ``(n_points, 2)`` coordinates when ``dim == 2``.
+    """
+
+    n_points: int
+    dim: int
+    k: int
+    metric: str
+    neighbor_indices: Indices
+    neighbor_distances: Distances
+    search_degrees: Indices
+    stats: NNDescentStats
+    points: Points | None = None
+
+
+def as_points(data: ArrayLike, *, name: str = "points", dim: int | None = None) -> Points:
     """Normalize an array-like point cloud into a contiguous two-dimensional float64 array.
 
     This function validates rank, positive dimensionality, and numerical finiteness so
@@ -531,6 +631,7 @@ def as_points(data: ArrayLike, *, name: str = "points") -> Points:
     Args:
         data: Two-dimensional array-like of numeric point coordinates.
         name: Label included in validation error messages.
+        dim: Optional required column count (raises ``ValueError`` on mismatch).
 
     Returns:
         ``(n, d)`` C-contiguous ``float64`` coordinate array.
@@ -538,6 +639,134 @@ def as_points(data: ArrayLike, *, name: str = "points") -> Points:
     arr = np.asarray(data, dtype=np.float64)
     ensure(arr.ndim == 2, f"{name} must be a 2D array, got {arr.ndim}D")
     ensure(arr.shape[1] >= 1, f"{name} must have at least 1 column, got shape {arr.shape}")
+    if dim is not None:
+        ensure(arr.shape[1] == dim, f"{name} dimension {arr.shape[1]} != expected dim {dim}")
     all_finite = bool(np.all(np.isfinite(arr)))
     ensure(all_finite, f"{name} must contain only finite values")
     return np.ascontiguousarray(arr, dtype=np.float64)
+
+
+def as_float_1d(
+    data: ArrayLike,
+    *,
+    name: str = "values",
+    length: int | None = None,
+) -> Distances:
+    """Normalize a 1D array-like into a finite C-contiguous ``float64`` vector."""
+    arr = np.ascontiguousarray(np.asarray(data, dtype=np.float64))
+    ensure(arr.ndim == 1, f"{name} must be a 1D array, got {arr.ndim}D")
+    if length is not None:
+        ensure(arr.shape[0] == length, f"{name} length {arr.shape[0]} != expected {length}")
+    ensure(bool(np.all(np.isfinite(arr))), f"{name} must contain only finite values")
+    return arr
+
+
+def as_box_bounds(low: ArrayLike, high: ArrayLike, dim: int) -> tuple[Distances, Distances]:
+    """Validate and normalize axis-aligned box corners ``(low, high)`` of shape ``(dim,)``."""
+    lo = np.ascontiguousarray(np.asarray(low, dtype=np.float64))
+    hi = np.ascontiguousarray(np.asarray(high, dtype=np.float64))
+    ensure(lo.shape == (dim,) and hi.shape == (dim,), f"low and high must have shape ({dim},)")
+    finite = bool(np.all(np.isfinite(lo)) and np.all(np.isfinite(hi)))
+    ensure(finite, "box bounds must contain only finite values")
+    ensure(bool(np.all(lo <= hi)), "box bounds must satisfy low <= high along every axis")
+    return lo, hi
+
+
+def as_precomputed_distances(
+    distances: ArrayLike,
+    *,
+    n_points: int | None = None,
+) -> tuple[Distances, int | None]:
+    """Normalize a square ``(n, n)`` or condensed ``(n*(n-1)/2,)`` distance array.
+
+    Returns ``(arr, None)`` for a 2D square matrix, or ``(arr, n)`` for a 1D condensed vector.
+    """
+    arr = np.ascontiguousarray(np.asarray(distances, dtype=np.float64))
+    valid = bool(np.all(np.isfinite(arr)) and np.all(arr >= 0.0))
+    ensure(valid, "precomputed distances must be finite and non-negative")
+    if arr.ndim == 2:
+        ensure(arr.shape[0] == arr.shape[1], f"distance matrix must be square, got {arr.shape}")
+        return arr, None
+    ensure(arr.ndim == 1, f"precomputed distances must be 1D or 2D, got {arr.ndim}D")
+    n = infer_condensed_size(int(arr.shape[0])) if n_points is None else n_points
+    ensure(n >= 0, f"n_points must be non-negative, got {n}")
+    return arr, n
+
+
+def validate_choice(value: object, alias: TypeAliasType, name: str) -> None:
+    """Validate that ``value`` is one of the options enumerated by a ``Literal`` alias.
+
+    Args:
+        value: Caller-supplied option.
+        alias: ``type`` alias of a ``Literal`` listing the accepted options.
+        name: Parameter label included in the error message.
+    """
+    choices = get_args(alias.__value__)
+    options = ", ".join(map(repr, choices))
+    ensure(value in choices, f"{name} must be one of {options}, got {value!r}")
+
+
+def as_point_batch(data: ArrayLike, *, dim: int, name: str = "points") -> tuple[Points, bool]:
+    """Normalize one ``(dim,)`` point or an ``(m, dim)`` batch, flagging single-point input.
+
+    Returns:
+        Tuple ``(points, single)`` of the ``(m, dim)`` batch (``m == 1`` for a single point)
+        and whether ``data`` was one-dimensional.
+    """
+    arr = np.asarray(data, dtype=np.float64)
+    single = arr.ndim == 1
+    return as_points(arr.reshape(1, -1) if single else arr, name=name, dim=dim), single
+
+
+def as_indices(data: ArrayLike, *, name: str) -> Indices:
+    """Normalize a 1D array-like of non-negative integer identifiers into ``int64``."""
+    arr = np.ascontiguousarray(np.asarray(data, dtype=np.int64))
+    ensure(arr.ndim == 1, f"{name} must be a 1D array, got {arr.ndim}D")
+    ensure(bool(np.all(arr >= 0)), f"{name} must contain non-negative integer identifiers")
+    return arr
+
+
+def knn_search(
+    search: Callable[..., tuple[Indices, Distances]],
+    queries: ArrayLike,
+    k: int,
+    dim: int,
+    eps: float | None = None,
+) -> KnnResult:
+    """Validate a batch $k$-nearest-neighbor query and wrap a compiled kernel's output.
+
+    Args:
+        search: Compiled kernel called as ``search(queries, k)`` or ``search(queries, k, eps)``.
+        queries: ``(m, dim)`` query coordinates.
+        k: Requested number of nearest neighbors per query (non-negative integer).
+        dim: Required query dimensionality.
+        eps: Optional non-negative relative approximation factor forwarded to ``search``.
+
+    Returns:
+        [KnnResult][spatial_trees.types.KnnResult] holding the kernel's indices and distances.
+    """
+    ensure(k >= 0, f"k must be non-negative, got {k}")
+    extra = () if eps is None else (validate_nonneg_finite(eps, "eps"),)
+    q = as_points(queries, name="queries", dim=dim)
+    return KnnResult(*search(q, k, *extra))
+
+
+def radius_search[T](
+    search: Callable[[Points, float], T],
+    queries: ArrayLike,
+    radius: float,
+    dim: int,
+) -> T:
+    """Validate a batch closed-ball query and return ``search(queries, radius)``.
+
+    Args:
+        search: Compiled radius kernel (CSR neighbor listing or neighbor counting).
+        queries: ``(m, dim)`` query coordinates.
+        radius: Non-negative closed search radius (may be ``math.inf``).
+        dim: Required query dimensionality.
+
+    Returns:
+        Output of ``search`` on the validated queries and radius.
+    """
+    r = validate_radius(radius)
+    return search(as_points(queries, name="queries", dim=dim), r)

@@ -1,0 +1,79 @@
+{
+  "name": "spatial-trees",
+  "version": "0.1.0",
+  "description": "Spatial, metric, and ordered indexing trees compiled from pure Rust to tree-shakable WebAssembly submodules.",
+  "license": "Apache-2.0",
+  "author": "Matt Piekenbrock <matt.piekenbrock@gmail.com>",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/peekxc/spatial-trees.git",
+    "directory": "packages/spatial_trees"
+  },
+  "homepage": "https://peekxc.github.io/spatial-trees/",
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist/",
+    "README.md",
+    "LICENSE"
+  ],
+  "main": "./dist/all/spatial_trees_wasm.js",
+  "types": "./dist/all/spatial_trees_wasm.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/all/spatial_trees_wasm.d.ts",
+      "import": "./dist/all/spatial_trees_wasm.js"
+    },
+    "./segment-tree": {
+      "types": "./dist/segment-tree/spatial_trees_wasm.d.ts",
+      "import": "./dist/segment-tree/spatial_trees_wasm.js"
+    },
+    "./btree": {
+      "types": "./dist/btree/spatial_trees_wasm.d.ts",
+      "import": "./dist/btree/spatial_trees_wasm.js"
+    },
+    "./kdtree": {
+      "types": "./dist/kdtree/spatial_trees_wasm.d.ts",
+      "import": "./dist/kdtree/spatial_trees_wasm.js"
+    },
+    "./quadtree": {
+      "types": "./dist/quadtree/spatial_trees_wasm.d.ts",
+      "import": "./dist/quadtree/spatial_trees_wasm.js"
+    },
+    "./kernels": {
+      "types": "./dist/kernels/spatial_trees_wasm.d.ts",
+      "import": "./dist/kernels/spatial_trees_wasm.js"
+    },
+    "./metric-trees": {
+      "types": "./dist/metric-trees/spatial_trees_wasm.d.ts",
+      "import": "./dist/metric-trees/spatial_trees_wasm.js"
+    },
+    "./wspd": {
+      "types": "./dist/wspd/spatial_trees_wasm.d.ts",
+      "import": "./dist/wspd/spatial_trees_wasm.js"
+    },
+    "./mst": {
+      "types": "./dist/mst/spatial_trees_wasm.d.ts",
+      "import": "./dist/mst/spatial_trees_wasm.js"
+    }
+  },
+  "scripts": {
+    "build": "just wasm-build-submodules packages/spatial_trees/dist npm",
+    "test": "node test/smoke.mjs dist"
+  },
+  "keywords": [
+    "kdtree",
+    "quadtree",
+    "covertree",
+    "segment-tree",
+    "interval-tree",
+    "btree",
+    "wspd",
+    "emst",
+    "barnes-hut",
+    "fmm",
+    "spatial-index",
+    "wasm",
+    "webassembly"
+  ]
+}

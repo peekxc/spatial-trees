@@ -8,7 +8,7 @@
  *      query range [l, r), lazy range_add/range_assign, and find_first_ge.
  */
 
-import initWasm, { SegmentTree } from "../assets/wasm/spatial_trees_wasm.js";
+import initWasm, { SegmentTree } from "../assets/wasm/segment-tree/spatial_trees_wasm.js";
 
 const INTERVAL_COLORS = [
   "#d63031",

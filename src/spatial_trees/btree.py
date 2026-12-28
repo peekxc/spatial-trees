@@ -17,24 +17,29 @@ from ._core import (
     py_morton_encode_2d,
     py_morton_encode_3d,
 )
-from .types import BTreeStructure, Distances, Indices, Indptr, Points, as_points
-from .utility import ensure
+from .types import (
+    BTreeStructure,
+    Distances,
+    Indices,
+    Indptr,
+    Points,
+    as_float_1d,
+    as_indices,
+    as_point_batch,
+    as_points,
+)
+from .utility import ensure, validate_finite_interval
 
 
-def _as_1d_float(data: ArrayLike, *, name: str) -> Distances:
-    arr = np.ascontiguousarray(np.asarray(data, dtype=np.float64))
-    ensure(arr.ndim == 1, f"{name} must be a 1D array, got {arr.ndim}D")
-    all_finite = bool(np.all(np.isfinite(arr)))
-    ensure(all_finite, f"{name} must contain only finite values")
-    return arr
-
-
-def _as_1d_i64(data: ArrayLike, *, name: str) -> Indices:
-    arr = np.ascontiguousarray(np.asarray(data, dtype=np.int64))
-    ensure(arr.ndim == 1, f"{name} must be a 1D array, got {arr.ndim}D")
-    nonneg = bool(np.all(arr >= 0)) if arr.size > 0 else True
-    ensure(nonneg, f"{name} must contain non-negative integer identifiers")
-    return arr
+def _normalize_kv_arrays(
+    keys: ArrayLike,
+    values: ArrayLike | None,
+) -> tuple[Distances, Indices | None]:
+    k_arr = as_float_1d(np.atleast_1d(keys), name="keys")
+    v_arr = None if values is None else as_indices(np.atleast_1d(values), name="values")
+    if v_arr is not None:
+        ensure(v_arr.shape[0] == k_arr.shape[0], "values length must match keys length")
+    return k_arr, v_arr
 
 
 class BTree:
@@ -67,10 +72,7 @@ class BTree:
             ensure(values is None, "values cannot be provided without keys")
             self._core = _BTree(None, None, order=order)
             return
-        k_arr = _as_1d_float(keys, name="keys")
-        v_arr = None if values is None else _as_1d_i64(values, name="values")
-        if v_arr is not None:
-            ensure(v_arr.shape[0] == k_arr.shape[0], "values length must match keys length")
+        k_arr, v_arr = _normalize_kv_arrays(keys, values)
         self._core = _BTree(k_arr, v_arr, order=order)
 
     def __len__(self) -> int:
@@ -80,9 +82,7 @@ class BTree:
     def __contains__(self, key: float) -> bool:
         """Return whether ``key`` is currently stored in this B-tree."""
         val = float(key)
-        if not math.isfinite(val):
-            return False
-        return self._core.contains(val)
+        return math.isfinite(val) and self._core.contains(val)
 
     def __repr__(self) -> str:
         """Return a concise summary representation of this B-tree."""
@@ -90,6 +90,21 @@ class BTree:
             f"BTree(n_entries={len(self)}, order={self.order}, "
             f"n_nodes={self.n_nodes}, height={self.height})"
         )
+
+    def __getstate__(self) -> tuple[Distances, Indices, int]:
+        keys, values = self.entries()
+        return (keys, values, self.order)
+
+    def __setstate__(self, state: tuple[Distances, Indices, int]) -> None:
+        keys, values, order = state
+        k_arg = keys if len(keys) else None
+        v_arg = values if len(keys) else None
+        self._core = _BTree(k_arg, v_arg, order=order)
+
+    @property
+    def n_entries(self) -> int:
+        """Return the number of stored entries."""
+        return self._core.n_entries
 
     @property
     def order(self) -> int:
@@ -137,17 +152,7 @@ class BTree:
             values: Optional scalar payload (default ``0``) or ``(m,)`` non-negative
                 integer payloads matching ``keys``.
         """
-        if isinstance(keys, (int, float, np.number)):
-            k = float(keys)
-            ensure(math.isfinite(k), f"key must be finite, got {keys}")
-            v = 0 if values is None else int(values)  # pyrefly: ignore[bad-argument-type]
-            ensure(v >= 0, f"value must be non-negative, got {v}")
-            self._core.insert(np.array([k], dtype=np.float64), np.array([v], dtype=np.int64))
-            return
-        k_arr = _as_1d_float(keys, name="keys")
-        v_arr = None if values is None else _as_1d_i64(values, name="values")
-        if v_arr is not None:
-            ensure(v_arr.shape[0] == k_arr.shape[0], "values length must match keys length")
+        k_arr, v_arr = _normalize_kv_arrays(keys, values)
         self._core.insert(k_arr, v_arr)
 
     def remove(
@@ -164,20 +169,9 @@ class BTree:
         Returns:
             ``bool`` for a single key, or ``(m,)`` boolean array for a 1D batch.
         """
-        if isinstance(keys, (int, float, np.number)):
-            k = float(keys)
-            ensure(math.isfinite(k), f"key must be finite, got {keys}")
-            v_arr: Indices | None = None
-            if values is not None:
-                v_int = int(values)  # pyrefly: ignore[bad-argument-type]
-                ensure(v_int >= 0, f"value must be non-negative, got {v_int}")
-                v_arr = np.array([v_int], dtype=np.int64)
-            return bool(self._core.remove(np.array([k], dtype=np.float64), v_arr)[0])
-        k_arr = _as_1d_float(keys, name="keys")
-        v_arr = None if values is None else _as_1d_i64(values, name="values")
-        if v_arr is not None:
-            ensure(v_arr.shape[0] == k_arr.shape[0], "values length must match keys length")
-        return self._core.remove(k_arr, v_arr)
+        k_arr, v_arr = _normalize_kv_arrays(keys, values)
+        mask = self._core.remove(k_arr, v_arr)
+        return bool(mask[0]) if np.ndim(keys) == 0 else mask
 
     def count_range(self, low: float, high: float) -> int:
         """Count stored entries satisfying ``low <= key <= high`` in $O(\\log_B n)$ time.
@@ -191,9 +185,7 @@ class BTree:
         Returns:
             Number of stored entries inside ``[low, high]``.
         """
-        lo, hi = float(low), float(high)
-        ensure(math.isfinite(lo) and math.isfinite(hi), "range bounds must be finite")
-        ensure(lo <= hi, f"low {low} must be <= high {high}")
+        lo, hi = validate_finite_interval(low, high)
         return self._core.count_range(lo, hi)
 
     def rank(self, key: float) -> int:
@@ -262,18 +254,14 @@ class BTree:
             ``(keys, values)`` for scalar bounds, or CSR ``(indptr, keys, values)`` for 1D arrays.
         """
         if isinstance(low, (int, float, np.number)) and isinstance(high, (int, float, np.number)):
-            lo, hi = float(low), float(high)
-            ensure(math.isfinite(lo) and math.isfinite(hi), "range bounds must be finite")
-            ensure(lo <= hi, f"low {low} must be <= high {high}")
+            lo, hi = validate_finite_interval(float(low), float(high))
             _, ks, vs = self._core.range_scan(
                 np.array([lo], dtype=np.float64), np.array([hi], dtype=np.float64)
             )
             return ks, vs
-        lo_arr = _as_1d_float(low, name="low")
-        hi_arr = _as_1d_float(high, name="high")
-        ensure(lo_arr.shape[0] == hi_arr.shape[0], "low and high must have equal length")
-        ordered = bool(np.all(lo_arr <= hi_arr)) if lo_arr.size > 0 else True
-        ensure(ordered, "every range must satisfy low <= high")
+        lo_arr = as_float_1d(low, name="low")
+        hi_arr = as_float_1d(high, name="high", length=lo_arr.shape[0])
+        ensure(bool(np.all(lo_arr <= hi_arr)), "every range must satisfy low <= high")
         return self._core.range_scan(lo_arr, hi_arr)
 
     def entries(self) -> tuple[Distances, Indices]:
@@ -286,20 +274,8 @@ class BTree:
 
     def structure(self) -> BTreeStructure:
         """Export a read-only structural snapshot for inspection and visualization."""
-        (n_entries, n_nodes, order, height), arrays = self._core.structure()
-        parent, depth, key_counts, subtree_sizes, min_keys, max_keys = arrays
-        return BTreeStructure(
-            n_entries=n_entries,
-            n_nodes=n_nodes,
-            order=order,
-            height=height,
-            parent=parent,
-            depth=depth,
-            key_counts=key_counts,
-            subtree_sizes=subtree_sizes,
-            min_keys=min_keys,
-            max_keys=max_keys,
-        )
+        meta, arrays = self._core.structure()
+        return BTreeStructure(*meta, *arrays)
 
 
 def morton_encode(coords: ArrayLike) -> NDArray[np.uint64]:
@@ -318,21 +294,15 @@ def morton_encode(coords: ArrayLike) -> NDArray[np.uint64]:
     shape_ok = arr.ndim == 2 and arr.shape[1] in (2, 3)
     ensure(shape_ok, f"coords must have shape (n, 2) or (n, 3), got {arr.shape}")
     ensure(np.issubdtype(arr.dtype, np.integer), "coords must have an integer dtype")
-    nonneg = bool(np.all(arr >= 0)) if arr.size > 0 else True
-    ensure(nonneg, "coords must be non-negative")
+    ensure(bool(np.all(arr >= 0)), "coords must be non-negative")
     if arr.shape[1] == 2:
-        max_ok = bool(np.all(arr <= 0xFFFF_FFFF)) if arr.size > 0 else True
-        ensure(max_ok, "2D Morton coordinates must fit in uint32")
-        u = np.ascontiguousarray(arr, dtype=np.uint32)
-        return py_morton_encode_2d(np.ascontiguousarray(u[:, 0]), np.ascontiguousarray(u[:, 1]))
-    max_ok = bool(np.all(arr <= 0x001F_FFFF)) if arr.size > 0 else True
-    ensure(max_ok, "3D Morton coordinates must fit in 21-bit unsigned integers")
-    u = np.ascontiguousarray(arr, dtype=np.uint32)
-    return py_morton_encode_3d(
-        np.ascontiguousarray(u[:, 0]),
-        np.ascontiguousarray(u[:, 1]),
-        np.ascontiguousarray(u[:, 2]),
-    )
+        limit, encode = 0xFFFF_FFFF, py_morton_encode_2d
+        msg = "2D Morton coordinates must fit in uint32"
+    else:
+        limit, encode = 0x001F_FFFF, py_morton_encode_3d
+        msg = "3D Morton coordinates must fit in 21-bit unsigned integers"
+    ensure(bool(np.all(arr <= limit)), msg)
+    return encode(*np.ascontiguousarray(arr.T, dtype=np.uint32))
 
 
 def morton_decode(codes: ArrayLike, *, dim: int = 2) -> NDArray[np.uint32]:
@@ -348,11 +318,8 @@ def morton_decode(codes: ArrayLike, *, dim: int = 2) -> NDArray[np.uint32]:
     ensure(dim in (2, 3), f"dim must be 2 or 3, got {dim}")
     arr = np.ascontiguousarray(np.asarray(codes, dtype=np.uint64))
     ensure(arr.ndim == 1, f"codes must be 1D, got {arr.ndim}D")
-    if dim == 2:
-        xs, ys = py_morton_decode_2d(arr)
-        return np.column_stack((xs, ys))
-    xs, ys, zs = py_morton_decode_3d(arr)
-    return np.column_stack((xs, ys, zs))
+    decode = py_morton_decode_2d if dim == 2 else py_morton_decode_3d
+    return np.column_stack(decode(arr))
 
 
 def hilbert_encode(coords: ArrayLike, *, bits: int = 16) -> NDArray[np.uint64]:
@@ -370,10 +337,10 @@ def hilbert_encode(coords: ArrayLike, *, bits: int = 16) -> NDArray[np.uint64]:
     ensure(arr.ndim == 2 and arr.shape[1] == 2, f"coords must have shape (n, 2), got {arr.shape}")
     ensure(np.issubdtype(arr.dtype, np.integer), "coords must have an integer dtype")
     limit = 1 << bits
-    in_bounds = bool(np.all((arr >= 0) & (arr < limit))) if arr.size > 0 else True
+    in_bounds = bool(np.all((arr >= 0) & (arr < limit)))
     ensure(in_bounds, f"coords must lie in [0, {limit}) for bits={bits}")
-    u = np.ascontiguousarray(arr, dtype=np.uint32)
-    return py_hilbert_encode_2d(np.ascontiguousarray(u[:, 0]), np.ascontiguousarray(u[:, 1]), bits)
+    u = np.ascontiguousarray(arr.T, dtype=np.uint32)
+    return py_hilbert_encode_2d(u[0], u[1], bits)
 
 
 def hilbert_decode(codes: ArrayLike, *, bits: int = 16) -> NDArray[np.uint32]:
@@ -416,8 +383,7 @@ class SpatialBTree:
         bounds: tuple[float, float, float, float] | None = None,
         order: int = 16,
     ) -> None:
-        pts = as_points(points, name="points")
-        ensure(pts.shape[1] == 2, f"points must have shape (n, 2), got {pts.shape}")
+        pts = as_points(points, name="points", dim=2)
         ensure(order >= 4, f"order must be at least 4, got {order}")
         if bounds is not None:
             x0, y0, x1, y1 = (float(v) for v in bounds)
@@ -433,6 +399,29 @@ class SpatialBTree:
     def __repr__(self) -> str:
         """Return a concise summary representation of this spatial B-tree."""
         return f"SpatialBTree(n_points={len(self)}, order={self.order})"
+
+    def __getstate__(self) -> tuple[Indices, Points, tuple[float, float, float, float], int]:
+        ids, pts = self.active_points()
+        return (ids, pts, self.bounds, self.order)
+
+    def __setstate__(
+        self,
+        state: tuple[Indices, Points, tuple[float, float, float, float], int],
+    ) -> None:
+        ids, pts, bounds, order = state
+        if len(ids) == 0 or int(ids[-1]) == len(ids) - 1:
+            self._core = _SpatialBTree(pts, bounds=bounds, order=order)
+            return
+        max_id = int(ids[-1])
+        dense = np.zeros((max_id + 1, 2), dtype=np.float64)
+        dense[ids] = pts
+        core = _SpatialBTree(dense, bounds=bounds, order=order)
+        mask = np.ones(max_id + 1, dtype=np.bool_)
+        mask[ids] = False
+        dead = np.flatnonzero(mask).astype(np.int64)
+        if len(dead):
+            core.remove(dead)
+        self._core = core
 
     @property
     def n_points(self) -> int:
@@ -477,14 +466,9 @@ class SpatialBTree:
         Returns:
             Zero-based integer ID for a single point, or ``(m,)`` ``int64`` IDs for a batch.
         """
-        arr = np.ascontiguousarray(np.asarray(points, dtype=np.float64))
-        if arr.ndim == 1:
-            valid = arr.shape == (2,) and bool(np.all(np.isfinite(arr)))
-            ensure(valid, "point must be a finite (2,) array")
-            return int(self._core.insert(arr.reshape(1, 2))[0])
-        pts = as_points(arr, name="points")
-        ensure(pts.shape[1] == 2, f"points must have shape (m, 2), got {pts.shape}")
-        return self._core.insert(pts)
+        pts, single = as_point_batch(points, dim=2)
+        ids = self._core.insert(pts)
+        return int(ids[0]) if single else ids
 
     def remove(self, point_ids: int | ArrayLike) -> bool | NDArray[np.bool_]:
         """Remove one active point ID or a 1D batch of point identifiers.
@@ -495,12 +479,8 @@ class SpatialBTree:
         Returns:
             ``bool`` for a single ID, or ``(m,)`` boolean removal mask for a 1D batch.
         """
-        if isinstance(point_ids, (int, np.integer)):
-            pid = int(point_ids)
-            ensure(pid >= 0, f"point_id must be non-negative, got {pid}")
-            return bool(self._core.remove(np.array([pid], dtype=np.int64))[0])
-        ids = _as_1d_i64(point_ids, name="point_ids")
-        return self._core.remove(ids)
+        mask = self._core.remove(as_indices(np.atleast_1d(point_ids), name="point_ids"))
+        return bool(mask[0]) if np.ndim(point_ids) == 0 else mask
 
     def query_box(
         self,
@@ -516,22 +496,10 @@ class SpatialBTree:
         Returns:
             Sorted ``int64`` point IDs for a single box, or CSR ``(indptr, indices)`` for a batch.
         """
-        lo_arr = np.ascontiguousarray(np.asarray(low, dtype=np.float64))
-        hi_arr = np.ascontiguousarray(np.asarray(high, dtype=np.float64))
-        if lo_arr.ndim == 1 and hi_arr.ndim == 1:
-            ensure(
-                lo_arr.shape == (2,) and hi_arr.shape == (2,),
-                "low and high must each have shape (2,)",
-            )
-            finite = bool(np.all(np.isfinite(lo_arr)) and np.all(np.isfinite(hi_arr)))
-            ordered = bool(lo_arr[0] <= hi_arr[0] and lo_arr[1] <= hi_arr[1])
-            ensure(finite and ordered, "box bounds must be finite with low <= high")
-            _, ids = self._core.query_box(lo_arr.reshape(1, 2), hi_arr.reshape(1, 2))
-            return ids
-        lo = as_points(lo_arr, name="low")
-        hi = as_points(hi_arr, name="high")
-        shape_ok = lo.shape == hi.shape and lo.shape[1] == 2
-        ensure(shape_ok, "low and high must both have matching shape (m, 2)")
-        ordered = bool(np.all(lo <= hi)) if lo.shape[0] > 0 else True
-        ensure(ordered, "every box must satisfy low <= high along both axes")
-        return self._core.query_box(lo, hi)
+        lo, single = as_point_batch(low, dim=2, name="low")
+        hi, hi_single = as_point_batch(high, dim=2, name="high")
+        same = lo.shape == hi.shape and single == hi_single
+        ensure(same, "low and high must both have matching shape (2,) or (m, 2)")
+        ensure(bool(np.all(lo <= hi)), "every box must satisfy low <= high along both axes")
+        indptr, ids = self._core.query_box(lo, hi)
+        return ids if single else (indptr, ids)

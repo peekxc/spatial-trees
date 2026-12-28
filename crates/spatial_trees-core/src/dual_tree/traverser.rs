@@ -5,7 +5,7 @@ use std::collections::{BinaryHeap, VecDeque};
 
 use crate::dual_tree::{DualTreeRule, TraversalConfig, TraversalOrder, TraversalStats};
 use crate::tree::MetricTree;
-use crate::types::{Distance, NULL_NODE, NodeId};
+use crate::types::{Distance, NULL_NODE, NodeId, impl_total_ord};
 
 /// Executes a dual-tree traversal over `(q_tree, r_tree)` using `rule` and `config`.
 pub fn traverse_dual<Q, R, Rule>(
@@ -19,21 +19,110 @@ where
     R: MetricTree,
     Rule: DualTreeRule,
 {
-    let q_root = q_tree.root();
-    let r_root = r_tree.root();
-    if q_root == NULL_NODE || r_root == NULL_NODE {
-        return TraversalStats {
-            rounds: 1,
-            ..TraversalStats::default()
-        };
+    traverse_dual_from(q_tree, r_tree, q_tree.root(), r_tree.root(), rule, config)
+}
+
+/// Executes a dual-tree traversal starting from subtree pair `(q_start, r_start)`.
+pub fn traverse_dual_from<Q, R, Rule>(
+    q_tree: &Q,
+    r_tree: &R,
+    q_start: NodeId,
+    r_start: NodeId,
+    rule: &mut Rule,
+    config: TraversalConfig,
+) -> TraversalStats
+where
+    Q: MetricTree,
+    R: MetricTree,
+    Rule: DualTreeRule,
+{
+    if q_start == NULL_NODE || r_start == NULL_NODE {
+        return TraversalStats::one_round();
     }
     let mut ctx = DualCtx::new(q_tree, r_tree, rule, config.pruning);
     match config.order {
-        TraversalOrder::DepthFirst => ctx.run_dfs(),
-        TraversalOrder::BestFirst => ctx.run_best_first(),
-        TraversalOrder::BreadthFirst => ctx.run_bfs(),
+        TraversalOrder::DepthFirst => ctx.run_dfs(q_start, r_start),
+        TraversalOrder::BestFirst => ctx.run_best_first(q_start, r_start),
+        TraversalOrder::BreadthFirst => ctx.run_bfs(q_start, r_start),
     }
     ctx.stats
+}
+
+/// Executes a depth-first dual-tree traversal over `(q_tree, r_tree)` without instantiating
+/// priority-queue (`BestFirst`) or FIFO (`BreadthFirst`) traversal engines.
+pub fn traverse_dual_dfs<Q, R, Rule>(
+    q_tree: &Q,
+    r_tree: &R,
+    rule: &mut Rule,
+    pruning: bool,
+) -> TraversalStats
+where
+    Q: MetricTree,
+    R: MetricTree,
+    Rule: DualTreeRule,
+{
+    traverse_dual_dfs_from(q_tree, r_tree, q_tree.root(), r_tree.root(), rule, pruning)
+}
+
+/// Executes a depth-first dual-tree traversal starting from subtree pair `(q_start, r_start)`.
+///
+/// Kept as a separate (private) function: folding it into [`traverse_dual_dfs`] changes LLVM
+/// inlining under `opt-level = "z"` and grows the `kernels` WASM bundle by ~0.4 KB gzip.
+fn traverse_dual_dfs_from<Q, R, Rule>(
+    q_tree: &Q,
+    r_tree: &R,
+    q_start: NodeId,
+    r_start: NodeId,
+    rule: &mut Rule,
+    pruning: bool,
+) -> TraversalStats
+where
+    Q: MetricTree,
+    R: MetricTree,
+    Rule: DualTreeRule,
+{
+    if q_start == NULL_NODE || r_start == NULL_NODE {
+        return TraversalStats::one_round();
+    }
+    let mut ctx = DualCtx::new(q_tree, r_tree, rule, pruning);
+    ctx.run_dfs(q_start, r_start);
+    ctx.stats
+}
+
+/// Splits `q_tree` into up to `target_chunks` disjoint query subtrees for lock-free
+/// parallel dual-tree execution by greedily expanding the largest non-leaf frontier node.
+#[cfg(feature = "parallel")]
+pub(crate) fn collect_query_frontier<Q: MetricTree>(
+    q_tree: &Q,
+    target_chunks: usize,
+) -> Vec<NodeId> {
+    let root = q_tree.root();
+    if root == NULL_NODE {
+        return Vec::new();
+    }
+    let mut frontier = vec![root];
+    let mut children = Vec::with_capacity(8);
+    while frontier.len() < target_chunks {
+        let mut best_pos = usize::MAX;
+        let mut best_size = 0usize;
+        for (idx, &nid) in frontier.iter().enumerate() {
+            if !q_tree.is_leaf(nid) {
+                let sz = q_tree.num_descendants(nid);
+                if sz > best_size {
+                    best_size = sz;
+                    best_pos = idx;
+                }
+            }
+        }
+        if best_pos == usize::MAX {
+            break;
+        }
+        let nid = frontier.swap_remove(best_pos);
+        children.clear();
+        q_tree.children(nid, &mut children);
+        frontier.extend_from_slice(&children);
+    }
+    frontier
 }
 
 #[inline]
@@ -72,10 +161,7 @@ impl<'a, Q: MetricTree, R: MetricTree, Rule: DualTreeRule> DualCtx<'a, Q, R, Rul
             r_tree,
             rule,
             pruning,
-            stats: TraversalStats {
-                rounds: 1,
-                ..TraversalStats::default()
-            },
+            stats: TraversalStats::one_round(),
             children_buf: Vec::with_capacity(8),
             r_children_buf: Vec::with_capacity(8),
             scored_buf: Vec::with_capacity(8),
@@ -120,7 +206,11 @@ impl<'a, Q: MetricTree, R: MetricTree, Rule: DualTreeRule> DualCtx<'a, Q, R, Rul
         let q_leaf = self.q_tree.is_leaf(q_node);
         let r_leaf = self.r_tree.is_leaf(r_node);
 
-        if !q_leaf && !r_leaf && q_node == r_node {
+        let same_tree = std::ptr::eq(
+            std::ptr::from_ref(self.q_tree).cast::<()>(),
+            std::ptr::from_ref(self.r_tree).cast::<()>(),
+        );
+        if same_tree && !q_leaf && !r_leaf && q_node == r_node {
             self.q_tree.children(q_node, &mut self.children_buf);
             self.r_children_buf.clear();
             self.r_tree.children(r_node, &mut self.r_children_buf);
@@ -168,13 +258,12 @@ impl<'a, Q: MetricTree, R: MetricTree, Rule: DualTreeRule> DualCtx<'a, Q, R, Rul
         }
     }
 
-    fn run_dfs(&mut self) {
-        let (q_root, r_root) = (self.q_tree.root(), self.r_tree.root());
-        let Some(root_score) = self.eval_score(q_root, r_root) else {
+    fn run_dfs(&mut self, q_start: NodeId, r_start: NodeId) {
+        let Some(root_score) = self.eval_score(q_start, r_start) else {
             return;
         };
         let mut stack: Vec<(Distance, NodeId, NodeId)> = Vec::with_capacity(128);
-        stack.push((root_score, q_root, r_root));
+        stack.push((root_score, q_start, r_start));
 
         while let Some((old_score, q_node, r_node)) = stack.pop() {
             if !self.process_popped(old_score, q_node, r_node) {
@@ -182,25 +271,34 @@ impl<'a, Q: MetricTree, R: MetricTree, Rule: DualTreeRule> DualCtx<'a, Q, R, Rul
             }
             self.expand_pair(q_node, r_node);
             // Push off-diagonal and higher-scored pairs first so self-pairs and nearer pairs run first.
-            self.scored_buf.sort_unstable_by(|a, b| {
+            if self.scored_buf.len() == 2 {
+                let a = self.scored_buf[0];
+                let b = self.scored_buf[1];
                 let a_off = a.1 != a.2;
                 let b_off = b.1 != b.2;
-                b.0.total_cmp(&a.0).then_with(|| b_off.cmp(&a_off))
-            });
+                if a.0.total_cmp(&b.0).then_with(|| a_off.cmp(&b_off)) == Ordering::Less {
+                    self.scored_buf.swap(0, 1);
+                }
+            } else if self.scored_buf.len() > 2 {
+                self.scored_buf.sort_unstable_by(|a, b| {
+                    let a_off = a.1 != a.2;
+                    let b_off = b.1 != b.2;
+                    b.0.total_cmp(&a.0).then_with(|| b_off.cmp(&a_off))
+                });
+            }
             stack.extend(self.scored_buf.iter().copied());
         }
     }
 
-    fn run_best_first(&mut self) {
-        let (q_root, r_root) = (self.q_tree.root(), self.r_tree.root());
-        let Some(root_score) = self.eval_score(q_root, r_root) else {
+    fn run_best_first(&mut self, q_start: NodeId, r_start: NodeId) {
+        let Some(root_score) = self.eval_score(q_start, r_start) else {
             return;
         };
         let mut heap: BinaryHeap<MinQueueItem> = BinaryHeap::with_capacity(128);
         heap.push(MinQueueItem {
             score: root_score,
-            q_node: q_root,
-            r_node: r_root,
+            q_node: q_start,
+            r_node: r_start,
         });
 
         while let Some(item) = heap.pop() {
@@ -218,13 +316,12 @@ impl<'a, Q: MetricTree, R: MetricTree, Rule: DualTreeRule> DualCtx<'a, Q, R, Rul
         }
     }
 
-    fn run_bfs(&mut self) {
-        let (q_root, r_root) = (self.q_tree.root(), self.r_tree.root());
-        let Some(root_score) = self.eval_score(q_root, r_root) else {
+    fn run_bfs(&mut self, q_start: NodeId, r_start: NodeId) {
+        let Some(root_score) = self.eval_score(q_start, r_start) else {
             return;
         };
         let mut queue: VecDeque<(Distance, NodeId, NodeId)> = VecDeque::with_capacity(128);
-        queue.push_back((root_score, q_root, r_root));
+        queue.push_back((root_score, q_start, r_start));
 
         while let Some((old_score, q_node, r_node)) = queue.pop_front() {
             if !self.process_popped(old_score, q_node, r_node) {
@@ -244,28 +341,8 @@ struct MinQueueItem {
     r_node: NodeId,
 }
 
-impl PartialEq for MinQueueItem {
-    fn eq(&self, other: &Self) -> bool {
-        self.score.to_bits() == other.score.to_bits()
-            && self.q_node == other.q_node
-            && self.r_node == other.r_node
-    }
-}
-
-impl Eq for MinQueueItem {}
-
-impl PartialOrd for MinQueueItem {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for MinQueueItem {
-    fn cmp(&self, other: &Self) -> Ordering {
-        other
-            .score
-            .total_cmp(&self.score)
-            .then_with(|| other.q_node.cmp(&self.q_node))
-            .then_with(|| other.r_node.cmp(&self.r_node))
-    }
-}
+impl_total_ord!(MinQueueItem, |a, b| b
+    .score
+    .total_cmp(&a.score)
+    .then_with(|| b.q_node.cmp(&a.q_node))
+    .then_with(|| b.r_node.cmp(&a.r_node)));

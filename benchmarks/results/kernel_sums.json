@@ -1,0 +1,154 @@
+{
+  "metadata": {
+    "generated_at": "2026-12-25T00:54:05.917459+00:00",
+    "platform": "macOS-26.7.3-arm64-arm-64bit",
+    "machine": "arm64",
+    "cpu_count": 18,
+    "python": "3.12.13",
+    "spatial_trees_parallel": true
+  },
+  "scaling_direct": [
+    {
+      "n": 1000,
+      "direct_ms": 1.8992,
+      "order0_ms": 0.3391,
+      "order2_ms": 0.3475,
+      "order0_err": 0.0010020274195776575,
+      "order2_err": 0.00013211066156861058
+    },
+    {
+      "n": 2000,
+      "direct_ms": 7.4647,
+      "order0_ms": 0.9807,
+      "order2_ms": 1.1598,
+      "order0_err": 0.002144055493967766,
+      "order2_err": 0.0002833455188347246
+    },
+    {
+      "n": 5000,
+      "direct_ms": 52.1047,
+      "order0_ms": 3.3778,
+      "order2_ms": 3.4536,
+      "order0_err": 0.00363785146312631,
+      "order2_err": 0.000432941204467698
+    },
+    {
+      "n": 10000,
+      "direct_ms": null,
+      "order0_ms": 8.3554,
+      "order2_ms": 8.9824,
+      "order0_err": null,
+      "order2_err": null
+    }
+  ],
+  "accuracy_tradeoff": [
+    {
+      "theta": 0.8,
+      "order": 0,
+      "ms": 1.0256,
+      "rel_l2": 0.010672052326480245
+    },
+    {
+      "theta": 0.8,
+      "order": 2,
+      "ms": 1.1143,
+      "rel_l2": 0.0029873738009449377
+    },
+    {
+      "theta": 0.5,
+      "order": 0,
+      "ms": 1.5629,
+      "rel_l2": 0.0027900137829621123
+    },
+    {
+      "theta": 0.5,
+      "order": 2,
+      "ms": 1.6415,
+      "rel_l2": 0.0003574862641035659
+    },
+    {
+      "theta": 0.3,
+      "order": 0,
+      "ms": 2.609,
+      "rel_l2": 0.0006411117054566807
+    },
+    {
+      "theta": 0.3,
+      "order": 2,
+      "ms": 2.7595,
+      "rel_l2": 3.831416262013017e-05
+    }
+  ],
+  "pykeops_kernels": [
+    {
+      "kernel": "Gaussian",
+      "bh0_ms": 1.7862,
+      "bh0_err": 0.015416281898246748,
+      "bh2_ms": 1.8725,
+      "bh2_err": 0.0007571540776155094,
+      "keops_ms": 45.948
+    },
+    {
+      "kernel": "Laplace",
+      "bh0_ms": 1.9495,
+      "bh0_err": 0.012210254446848662,
+      "bh2_ms": 1.9639,
+      "bh2_err": 0.00023840335044698349,
+      "keops_ms": 53.0348
+    },
+    {
+      "kernel": "ScalarCauchy",
+      "bh0_ms": 1.5254,
+      "bh0_err": 0.0076687727009282095,
+      "bh2_ms": 1.5755,
+      "bh2_err": 0.00015401980332561607,
+      "keops_ms": 27.6127
+    },
+    {
+      "kernel": "Matern32",
+      "bh0_ms": 1.9072,
+      "bh0_err": 0.013773465507889568,
+      "bh2_ms": 1.951,
+      "bh2_err": 0.0003803830251054787,
+      "keops_ms": 59.4908
+    }
+  ],
+  "pykeops_scaling": [
+    {
+      "n": 1000,
+      "gauss_bh2_ms": 1.0045,
+      "gauss_bh2_err": 0.00041447321597791513,
+      "gauss_keops_ms": 3.3996,
+      "invsq_bh2_ms": 0.6024,
+      "invsq_bh2_err": 0.00013707261431239776,
+      "invsq_keops_ms": 1.8734
+    },
+    {
+      "n": 2000,
+      "gauss_bh2_ms": 1.5261,
+      "gauss_bh2_err": 0.00028884634714945696,
+      "gauss_keops_ms": 8.199,
+      "invsq_bh2_ms": 1.0083,
+      "invsq_bh2_err": 0.00024403759805588507,
+      "invsq_keops_ms": 4.7232
+    },
+    {
+      "n": 5000,
+      "gauss_bh2_ms": 4.5666,
+      "gauss_bh2_err": 0.0002827863506586443,
+      "gauss_keops_ms": 45.6794,
+      "invsq_bh2_ms": 3.4176,
+      "invsq_bh2_err": 0.00047680501572373233,
+      "invsq_keops_ms": 28.2525
+    },
+    {
+      "n": 10000,
+      "gauss_bh2_ms": 10.7928,
+      "gauss_bh2_err": 0.00026739136205229414,
+      "gauss_keops_ms": 183.6869,
+      "invsq_bh2_ms": 8.6969,
+      "invsq_bh2_err": 0.0006849828736980104,
+      "invsq_keops_ms": 113.4472
+    }
+  ]
+}
